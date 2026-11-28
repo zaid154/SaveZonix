@@ -225,7 +225,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   async function handleSendRegisterOtp(e) {
     e?.preventDefault();
     if (!ageAndTermsAccepted) {
-      setError('Aapko confirm karna hoga ki aap 18+ hain aur Terms & Privacy Policy se sehmat hain.');
+      setError('Please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
       return;
     }
     setError('');
@@ -503,7 +503,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                     required
                     style={{ marginTop: '2px', accentColor: '#2563eb' }}
                   />
-                  <span>Main 18+ hoon aur Terms / Privacy Policy se sehmat hoon (required).</span>
+                  <span>I confirm I am 18+ and agree to the Terms / Privacy Policy (required).</span>
                 </label>
                 <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
                   <input
@@ -512,7 +512,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                     onChange={(e) => setMarketingOptIn(e.target.checked)}
                     style={{ marginTop: '2px', accentColor: '#2563eb' }}
                   />
-                  <span>Updates aur feature alerts email par paane ke liye opt-in karein (optional).</span>
+                  <span>Opt in to receive product updates and feature alerts via email (optional).</span>
                 </label>
               </div>
 

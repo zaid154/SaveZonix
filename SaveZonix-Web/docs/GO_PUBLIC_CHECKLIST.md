@@ -1,46 +1,46 @@
 # Go-Public Checklist (Before Switching `PRIVATE_MODE=false` or `ALLOW_LIVE_PAYMENTS=true`)
 
-Yeh checklist follow kiye bina **kabhi bhi** `PRIVATE_MODE=false` aur `ALLOW_LIVE_PAYMENTS=true` enable na karein.
+Never enable `PRIVATE_MODE=false` or `ALLOW_LIVE_PAYMENTS=true` without completing every verification step in this checklist.
 
 ---
 
 ## 1. Business Registration & Tax Compliance
-- [ ] Business legal entity name confirm aur site footer/legal pages par update karein (`[TODO: Legal Entity Name]`).
-- [ ] Business type (`Proprietorship` / `LLP` / `Private Limited`) verify karein.
-- [ ] GST registration check karein: agar applicable ho to valid GSTIN Footer/Invoices par add karein; nahi to `"GST unregistered (below threshold)"` threshold compliance confirm karein.
-- [ ] Registered Indian physical address aur active customer support phone number update karein.
+- [ ] Confirm the legal business entity name and update the site footer and legal pages (`[TODO: Business Legal Name]`).
+- [ ] Verify the business entity type (`Proprietorship` / `LLP` / `Private Limited`).
+- [ ] Check GST registration status: if applicable, add a valid GSTIN to the Footer and invoices; otherwise confirm `"Not GST registered (below threshold)"` compliance.
+- [ ] Update the registered Indian physical address and active customer support phone number.
 
 ## 2. Payment Gateway & Financial Readiness (Razorpay)
-- [ ] Razorpay Merchant KYC 100% approve karwayein (Website compliance review including Privacy, Terms, Refund, Contact details).
-- [ ] Test Mode (`rzp_test_*`) par poora end-to-end payment + webhook flow verify karein.
-- [ ] Live keys (`rzp_live_*`) aur live `RAZORPAY_WEBHOOK_SECRET` sirf Render / server environment mein set karein — kabhi frontend ya git mein nahi.
-- [ ] `ALLOW_LIVE_PAYMENTS=true` tabhi set karein jab upar aur neeche ke sabhi steps verify ho jayein.
+- [ ] Complete 100% Razorpay Merchant KYC approval (including website compliance review for Privacy, Terms, Refund, and Contact pages).
+- [ ] Verify the full end-to-end payment + webhook flow in Test Mode (`rzp_test_*`).
+- [ ] Configure Live keys (`rzp_live_*`) and Live `RAZORPAY_WEBHOOK_SECRET` strictly in the Render / server environment — never in frontend code or git.
+- [ ] Only set `ALLOW_LIVE_PAYMENTS=true` once all preceding and following checks are verified.
 
 ## 3. Mandatory Consumer & Legal Policies
-- [ ] **Refund & Cancellation Policy:** Exact refund window (`[TODO: Refund window days]`), processing timeline, non-refundable cases, aur double-charge resolution site par publish karein (`/refund`).
-- [ ] **Privacy Policy (`18+` & DPDP Compliance):** Data collection, hashed IPs, retention table (exact days), third-party vendors, user rights (export, edit, delete, withdraw consent), aur 72-hour breach protocol publish karein.
-- [ ] **Terms of Service:** Indian governing law, permitted-content usage rule, one-time (no auto-renew) billing explanation, aur 12-month reasonable liability cap update karein.
-- [ ] **Seller Details Footer & Contact Page:** Legal Name, Registered Address, Phone, GST status, Support Email, aur **Grievance Officer Name + Email + Address** dikhna chahiye.
+- [ ] **Refund & Cancellation Policy:** Publish exact refund window (`[TODO: Refund window (days)]`), processing timeline, non-refundable cases, and duplicate-charge resolution at `/refund`.
+- [ ] **Privacy Policy (`18+` & DPDP Compliance):** Publish exact data collection details, hashed IPs, retention schedule (exact days), third-party processors, user rights (export, edit, delete, consent withdrawal), and 72-hour breach protocol.
+- [ ] **Terms of Service:** Update Indian governing law, permitted-content usage rules, one-time (no auto-renewal) billing disclosure, and 12-month aggregate liability cap.
+- [ ] **Seller Details Footer & Contact Page:** Display Legal Name, Registered Address, Phone, GST status, Support Email, and **Grievance Officer Name + Email + Address**.
 
 ## 4. Grievance Officer & Support Operations
-- [ ] Named Grievance Officer assign karein (`[TODO: Grievance Officer Name]`).
-- [ ] Contact form (`POST /api/contact`) live email delivery (SMTP / Brevo) verify karein.
-- [ ] 48-hour acknowledgement aur 30-day resolution SLA follow karne ka process ready rakhein.
+- [ ] Designate a named Grievance Officer (`[TODO: Grievance Officer Name]`).
+- [ ] Verify live email delivery for the contact form (`POST /api/contact`) via SMTP / Brevo.
+- [ ] Establish internal workflow to meet the 48-hour acknowledgement and 30-day resolution SLA.
 
 ## 5. Consent, Age Gate & Cookie Compliance
-- [ ] Signup aur Checkout dono par **unchecked** `18+ & Terms/Privacy` required consent checkbox live verify karein.
-- [ ] Optional **unchecked** marketing consent checkbox verify karein.
-- [ ] Agar analytics/GA4 future mein add karein to Accept/Reject Cookie Consent banner ke bina scripts load na hone dein.
+- [ ] Verify that required **unchecked** `18+ & Terms/Privacy` checkboxes appear on both Signup and Checkout flows.
+- [ ] Verify that optional marketing consent checkboxes remain **unchecked** by default.
+- [ ] If analytics/GA4 is added in the future, ensure scripts never load before obtaining explicit Accept/Reject Cookie Consent banner confirmation.
 
 ## 6. Dark Pattern & Platform Honesty Audit
-- [ ] `docs/DARK_PATTERN_SELF_AUDIT.md` ke 13 CCPA points dubara check aur sign-off karein.
-- [ ] Ensure karein koi fake ratings, fake reviews, fake urgency timers, pre-selected annual upsells, ya unimplemented platform claims website par na hon.
+- [ ] Re-verify and sign off against India's CCPA Dark Patterns guidelines (ensure zero false urgency/scarcity, zero basket sneaking, zero subscription traps).
+- [ ] Confirm no fake ratings, fake reviews, fake countdown timers, pre-selected annual upsells, or unsupported platform claims exist anywhere on the site.
 
 ## 7. Security, Indexing & SEO Cutover
-- [ ] Sabhi secrets (`JWT_SECRET`, `ADMIN_KEY`, `OTP_SECRET`, `SMTP_PASS`, `BREVO_API_KEY`, `RAZORPAY_KEY_SECRET`, Admin password) rotate karein (`docs/SECRET_ROTATION_CHECKLIST.md`).
-- [ ] `PRIVATE_MODE=false` set karne ke saath-saath:
-  - `client/public/robots.txt` ko `Allow: /` (sirf `/admin`, `/api/` disallow) par update karein.
-  - `vercel.json` aur `client/vercel.json` (root + `SaveZonix-Web/`) se `X-Robots-Tag: noindex, nofollow` header hata kar redeploy karein.
+- [ ] Rotate all production secrets (`JWT_SECRET`, `ADMIN_KEY`, `OTP_SECRET`, `SMTP_PASS`, `BREVO_API_KEY`, `RAZORPAY_KEY_SECRET`, Admin password) before public launch.
+- [ ] Alongside setting `PRIVATE_MODE=false`:
+  - Update `client/public/robots.txt` to `Allow: /` (disallowing `/admin` and `/api/`).
+  - Remove `X-Robots-Tag: noindex, nofollow` headers from `vercel.json` and `client/vercel.json` (root + `SaveZonix-Web/`) and redeploy.
 
-## 8. Professional Advocate (Vakeel) Review
-- [ ] Live public launch aur real user payments shuru karne se pehle kisi **Indian Cyber / IT & Consumer Law Advocate** se Privacy Policy, Terms of Service, Refund Policy, aur Copyright/YouTube licensing risks ka final legal review karwayein.
+## 8. Professional Advocate (Legal Counsel) Review
+- [ ] Before opening public access or accepting live user payments, obtain final legal review of the Privacy Policy, Terms of Service, Refund Policy, and Copyright/YouTube licensing risk from an **Indian Cyber / IT & Consumer Law Advocate**.

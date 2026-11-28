@@ -49,7 +49,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
   async function handleCheckout() {
     setError('');
     if (!ageAndTermsAccepted) {
-      setError('Checkout se pehle confirm karein ki aap 18+ hain aur Terms / Privacy Policy se sehmat hain.');
+      setError('Before checkout, please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
       return;
     }
     setLoading(true);
@@ -292,7 +292,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                   fontSize: '12.5px',
                   fontWeight: 700
                 }}>
-                  Demo mode: koi asli paisa nahi katega.
+                  Demo mode: no real money will be charged.
                 </div>
               )}
             </div>
@@ -463,7 +463,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                   onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
                   style={{ marginTop: '2px', accentColor: '#2563eb' }}
                 />
-                <span>Main 18+ hoon aur Terms / Refund / Privacy Policy se sehmat hoon (required).</span>
+                <span>I confirm I am 18+ and agree to the Terms / Refund / Privacy Policy (required).</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
                 <input
@@ -472,7 +472,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                   onChange={(e) => setMarketingOptIn(e.target.checked)}
                   style={{ marginTop: '2px', accentColor: '#2563eb' }}
                 />
-                <span>Updates aur offer alerts email par paana chahta hoon (optional).</span>
+                <span>I want to receive product updates and offer alerts via email (optional).</span>
               </label>
             </div>
 

@@ -115,7 +115,7 @@ async function enforceDownloadLimits(req, res, next) {
       return res.status(403).json({
         success: false,
         code: 'PRIVATE_MODE',
-        message: 'Ye ek private project hai. Please sign in.'
+        message: 'This is a private project. Please sign in.'
       });
     }
 

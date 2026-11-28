@@ -96,7 +96,7 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
     }
 
     if (!ageAndTermsAccepted) {
-      alert('Checkout se pehle confirm karein ki aap 18+ hain aur Terms/Privacy Policy se sehmat hain.');
+      alert('Before checkout, please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
       return;
     }
 
@@ -241,7 +241,7 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
             fontSize: '13.5px',
             fontWeight: 700
           }}>
-            Demo mode: koi asli paisa nahi katega.
+            Demo mode: no real money will be charged.
           </div>
         )}
 
@@ -366,7 +366,7 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
             onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
             style={{ marginTop: '2px', accentColor: '#38bdf8' }}
           />
-          <span>Main 18+ hoon aur Terms of Service, Refund Policy &amp; Privacy Policy se sehmat hoon (checkout ke liye zaroori).</span>
+          <span>I confirm I am 18+ and agree to the Terms of Service, Refund Policy &amp; Privacy Policy (required for checkout).</span>
         </label>
         <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '12.5px', color: '#94a3b8', cursor: 'pointer' }}>
           <input
@@ -375,7 +375,7 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
             onChange={(e) => setMarketingOptIn(e.target.checked)}
             style={{ marginTop: '2px', accentColor: '#38bdf8' }}
           />
-          <span>Service updates aur promotional emails receive karna chahta hoon (optional).</span>
+          <span>I want to receive service updates and promotional emails (optional).</span>
         </label>
       </div>
 

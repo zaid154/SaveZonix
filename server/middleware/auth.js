@@ -208,8 +208,8 @@ async function requireAuthInPrivateMode(req, res, next) {
     return res.status(403).json({
       success: false,
       code: 'PRIVATE_MODE',
-      error: 'Ye ek private project hai. Please sign in.',
-      message: 'Ye ek private project hai. Please sign in.'
+      error: 'This is a private project. Please sign in.',
+      message: 'This is a private project. Please sign in.'
     });
   }
   try {
@@ -229,8 +229,8 @@ async function requireAuthInPrivateMode(req, res, next) {
     return res.status(403).json({
       success: false,
       code: 'PRIVATE_MODE',
-      error: 'Ye ek private project hai. Invalid or expired session.',
-      message: 'Ye ek private project hai. Invalid or expired session.'
+      error: 'This is a private project. Invalid or expired session.',
+      message: 'This is a private project. Invalid or expired session.'
     });
   }
 }

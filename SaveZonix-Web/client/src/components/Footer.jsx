@@ -144,9 +144,9 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
         <div style={{ borderTop: '1px solid #1e293b', paddingTop: '16px', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', fontSize: '11.5px', color: '#94a3b8', lineHeight: '1.6' }}>
           <div>
             <strong style={{ color: '#e2e8f0' }}>Seller Disclosure:</strong><br />
-            Business: [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / abhi nahi])<br />
+            Business: [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / not yet registered])<br />
             Address: [TODO: Registered Address (India)]<br />
-            Phone: [TODO: Phone Number] | GST: [TODO: GST number ya "GST registered nahi"]
+            Phone: [TODO: Phone Number] | GST: [TODO: GST number or "Not GST registered"]
           </div>
           <div>
             <strong style={{ color: '#e2e8f0' }}>Grievance Officer &amp; Support:</strong><br />

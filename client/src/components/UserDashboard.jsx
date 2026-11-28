@@ -138,7 +138,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   async function handleUpdateProfile(e) {
     e.preventDefault();
     if (!editName.trim() || editName.trim().length < 2) {
-      setProfileStatus({ loading: false, success: null, error: 'Name kam se kam 2 characters ka hona chahiye.' });
+      setProfileStatus({ loading: false, success: null, error: 'Name must be at least 2 characters long.' });
       return;
     }
     setProfileStatus({ loading: true, success: null, error: null });
@@ -215,11 +215,11 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   async function handleDeleteAccount(e) {
     e.preventDefault();
     if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
-      setDeleteStatus({ loading: false, success: null, error: 'Confirm karne ke liye box mein DELETE likhein.' });
+      setDeleteStatus({ loading: false, success: null, error: 'Please type DELETE in the confirmation box.' });
       return;
     }
     if (!deletePassword && !deleteOtp) {
-      setDeleteStatus({ loading: false, success: null, error: 'Password ya Email OTP dein.' });
+      setDeleteStatus({ loading: false, success: null, error: 'Please enter your current password or Email OTP.' });
       return;
     }
     setDeleteStatus({ loading: true, success: null, error: null });
@@ -787,7 +787,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
               Profile Information
             </h3>
             <p style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
-              Apna display name update karein (Right to Correction under DPDP Act).
+              Update your display name (Right to Correction under DPDP Act).
             </p>
             {profileStatus.success && (
               <div style={{ padding: '10px 14px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34d399', fontSize: '13.5px', marginBottom: '12px' }}>
@@ -910,7 +910,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
               Download My Data (JSON)
             </h3>
             <p style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
-              Apne account profile, download history, payment receipts aur feedback records ki JSON copy download karein.
+              Download a JSON copy of your account profile, download history, payment receipts, and feedback records.
             </p>
             {exportStatus.error && (
               <div style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f87171', fontSize: '13.5px', marginBottom: '12px' }}>
@@ -939,7 +939,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
               Delete Account Permanently
             </h3>
             <p style={{ color: '#cbd5e1', fontSize: '13px', lineHeight: 1.5, marginBottom: '14px' }}>
-              Isse aapka account, download history aur usage logs permanently delete ho jayenge. Tax/audit compliance ke liye anonymized payment receipts bina naam/email ke preserve kiye jate hain.
+              This will permanently delete your account, download history, and usage logs. For tax and audit compliance, anonymized payment receipts are preserved without your name or email.
             </p>
             {deleteStatus.success && (
               <div style={{ padding: '10px 14px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34d399', fontSize: '13px', marginBottom: '12px' }}>
@@ -968,7 +968,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
                 type="password"
                 value={deletePassword}
                 onChange={(e) => setDeletePassword(e.target.value)}
-                placeholder="Current Password (agar email/password account hai)"
+                placeholder="Current Password (if using an email/password account)"
                 style={{ width: '100%', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f8fafc', fontSize: '13.5px' }}
               />
               {deleteOtpSent && (
@@ -985,7 +985,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
                 type="text"
                 value={deleteConfirmText}
                 onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder="Confirm karne ke liye DELETE type karein"
+                placeholder="Type DELETE to confirm"
                 required
                 style={{ width: '100%', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f8fafc', fontSize: '13.5px' }}
               />

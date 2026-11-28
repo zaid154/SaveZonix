@@ -74,7 +74,7 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>7. Grievance Officer &amp; Data Fiduciary Contact</h3>
             <div className="legal-contact-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
-              <div><strong>Legal Entity:</strong> [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / abhi nahi])</div>
+              <div><strong>Legal Entity:</strong> [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / not yet registered])</div>
               <div><strong>Grievance Officer:</strong> [TODO: Grievance Officer Name]</div>
               <div><strong>Registered Address:</strong> [TODO: Registered Address (India)]</div>
               <div><strong>Phone:</strong> [TODO: Phone Number] | <strong>Email:</strong> <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a></div>
@@ -163,9 +163,9 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           </section>
 
           <section className="legal-block">
-            <h3>2. Refund Eligibility Window ([TODO: Refund window (din)] Days)</h3>
+            <h3>2. Refund Eligibility Window ([TODO: Refund window (days)] Days)</h3>
             <p>
-              You may request a refund within <strong>[TODO: Refund window (din)] days</strong> of a live transaction ONLY if one of the following verified conditions applies:
+              You may request a refund within <strong>[TODO: Refund window (days)] days</strong> of a live transaction ONLY if one of the following verified conditions applies:
             </p>
             <ul>
               <li>Duplicate charge or accidental multiple billing for the same pass.</li>
@@ -179,14 +179,14 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>3. How to Request a Refund</h3>
             <p>
-              Email <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a> from your registered account email with your Razorpay Order ID / Payment ID and reason within [TODO: Refund window (din)] days. Approved refunds are credited back to the original payment method via Razorpay within 5–7 business days.
+              Email <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a> from your registered account email with your Razorpay Order ID / Payment ID and reason within [TODO: Refund window (days)] days. Approved refunds are credited back to the original payment method via Razorpay within 5–7 business days.
             </p>
           </section>
 
           <section className="legal-block">
             <h3>4. Grievance Escalation</h3>
             <div className="legal-contact-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
-              <div><strong>Seller:</strong> [TODO: Business Legal Name] | <strong>GST:</strong> [TODO: GST number ya "GST registered nahi"]</div>
+              <div><strong>Seller:</strong> [TODO: Business Legal Name] | <strong>GST:</strong> [TODO: GST number or "Not GST registered"]</div>
               <div><strong>Grievance Officer:</strong> [TODO: Grievance Officer Name] (<a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a>)</div>
               <div><strong>SLA:</strong> Acknowledged within 48 hours; resolved within 30 days.</div>
             </div>

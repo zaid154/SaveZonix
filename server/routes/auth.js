@@ -120,7 +120,7 @@ router.post(
       }
 
       if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
-        return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
+        return res.status(403).json({ success: false, error: 'This is a private project.' });
       }
 
       const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
@@ -234,7 +234,7 @@ router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSche
     }
 
     if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
-      return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
+      return res.status(403).json({ success: false, error: 'This is a private project.' });
     }
 
     const freePlan = await getFreePlanCached();
@@ -307,7 +307,7 @@ router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), 
 
     if (record.type === 'register') {
       if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
-        return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
+        return res.status(403).json({ success: false, error: 'This is a private project.' });
       }
 
       const consumed = await OtpToken.findOneAndDelete({ _id: record._id });
@@ -872,8 +872,8 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
       if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
         return res.status(403).json({
           success: false,
-          message: 'Ye ek private project hai.',
-          error: 'Ye ek private project hai.'
+          message: 'This is a private project.',
+          error: 'This is a private project.'
         });
       }
       if (req.body.ageAndTermsAccepted !== true) {

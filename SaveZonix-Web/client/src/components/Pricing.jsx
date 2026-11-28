@@ -36,7 +36,7 @@ export default function Pricing({ appConfig, onSelectVip }) {
           fontWeight: 700,
           textAlign: 'center'
         }}>
-          Demo mode: koi asli paisa nahi katega.
+          Demo mode: no real money will be charged.
         </div>
       )}
 

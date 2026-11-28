@@ -169,7 +169,7 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
   try {
     const { planId, plan: legacyPlanName, email, name, couponCode, billingCycle, ageAndTermsAccepted, marketingOptIn } = req.body;
     if (ageAndTermsAccepted !== true) {
-      return res.status(400).json({ error: 'Checkout ke liye 18+ age aur Terms/Privacy consent confirm karna zaroori hai.' });
+      return res.status(400).json({ error: 'You must confirm 18+ age eligibility and accept the Terms & Privacy Policy before checkout.' });
     }
     const { keyId, keySecret, config } = await getRazorpayKeys();
 
