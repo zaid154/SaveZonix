@@ -1,3 +1,5 @@
+const { getClientIp } = require('./auth');
+
 let upstashRedis = null;
 
 if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
@@ -7,16 +9,25 @@ if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) 
       url: process.env.UPSTASH_REDIS_REST_URL,
       token: process.env.UPSTASH_REDIS_REST_TOKEN
     });
-    console.log('[RateLimiter] 🚀 Upstash Redis connected for distributed rate limiting');
+    console.log('[RateLimiter] Upstash Redis connected for distributed rate limiting');
   } catch (err) {
     console.warn('[RateLimiter] Upstash Redis initialization warning:', err.message);
   }
 }
 
-// In-Memory sliding-window store fallback
+const MAX_MEMORY_ENTRIES = 10000;
 const memoryStore = new Map();
 
-// Periodic cleanup of stale in-memory entries every 5 minutes
+function touchMemoryEntry(key, record) {
+  memoryStore.delete(key);
+  memoryStore.set(key, record);
+  while (memoryStore.size > MAX_MEMORY_ENTRIES) {
+    const oldestKey = memoryStore.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryStore.delete(oldestKey);
+  }
+}
+
 setInterval(() => {
   const now = Date.now();
   for (const [key, record] of memoryStore.entries()) {
@@ -24,20 +35,21 @@ setInterval(() => {
       memoryStore.delete(key);
     }
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
-function createRateLimiter({ windowMs = 60 * 1000, max = 30, message = 'Too many requests, please try again later.' }) {
+function createRateLimiter({
+  windowMs = 60 * 1000,
+  max = 30,
+  message = 'Too many requests, please try again later.',
+  keyGenerator = null
+} = {}) {
   return async function rateLimiterMiddleware(req, res, next) {
-    const ip = (
-      req.headers['cf-connecting-ip'] ||
-      req.headers['x-forwarded-for'] ||
-      req.socket.remoteAddress ||
-      '127.0.0.1'
-    ).toString().split(',')[0].trim();
+    const ip = getClientIp(req);
+    const routePattern = `${req.baseUrl || ''}${req.route?.path || req.path || ''}`.slice(0, 120);
+    const key = typeof keyGenerator === 'function'
+      ? `ratelimit:${routePattern}:${keyGenerator(req, ip)}`
+      : `ratelimit:${routePattern}:${ip}`;
 
-    const key = `ratelimit:${req.baseUrl || ''}:${req.path}:${ip}`;
-
-    // 1. If Upstash Redis is configured
     if (upstashRedis) {
       try {
         const count = await upstashRedis.incr(key);
@@ -61,7 +73,6 @@ function createRateLimiter({ windowMs = 60 * 1000, max = 30, message = 'Too many
       }
     }
 
-    // 2. Fallback to in-memory sliding window
     const now = Date.now();
     let record = memoryStore.get(key);
 
@@ -70,10 +81,10 @@ function createRateLimiter({ windowMs = 60 * 1000, max = 30, message = 'Too many
         count: 1,
         resetTime: now + windowMs
       };
-      memoryStore.set(key, record);
     } else {
       record.count += 1;
     }
+    touchMemoryEntry(key, record);
 
     res.setHeader('X-RateLimit-Limit', max);
     res.setHeader('X-RateLimit-Remaining', Math.max(0, max - record.count));
@@ -93,6 +104,39 @@ function createRateLimiter({ windowMs = 60 * 1000, max = 30, message = 'Too many
 
 module.exports = {
   createRateLimiter,
-  authLimiter: createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10, message: 'Too many authentication attempts. Please try again after 15 minutes.' }),
-  downloadApiLimiter: createRateLimiter({ windowMs: 60 * 1000, max: 30, message: 'Too many download requests. Please pace your requests.' })
+  authLimiter: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: 'Too many authentication attempts. Please try again after 15 minutes.'
+  }),
+  otpVerifyLimiter: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 12,
+    message: 'Too many verification attempts. Please try again after 15 minutes.'
+  }),
+  adminLoginLimiter: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 8,
+    message: 'Too many admin sign-in attempts. Please wait 15 minutes before retrying.'
+  }),
+  paymentLimiter: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: 'Too many payment requests. Please wait a few minutes and try again.'
+  }),
+  feedbackLimiter: createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: 'Too many feedback submissions. Please try again later.'
+  }),
+  downloadApiLimiter: createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 30,
+    message: 'Too many download requests. Please pace your requests.'
+  }),
+  publicApiLimiter: createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 180,
+    message: 'Rate limit exceeded. Please slow down your requests.'
+  })
 };

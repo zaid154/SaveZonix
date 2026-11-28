@@ -26,6 +26,10 @@ const CouponSchema = new mongoose.Schema({
     type: Number,
     default: 0
   },
+  redeemedBy: [{
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
+  }],
   expiresAt: {
     type: Date,
     default: null

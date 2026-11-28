@@ -1,24 +1,27 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Feedback = require('../models/Feedback');
+const { adminAuth, getClientIp } = require('../middleware/auth');
+const { feedbackLimiter } = require('../middleware/rateLimiter');
+const { validateBody, feedbackSchema } = require('../middleware/validate');
 
-// POST /api/feedback — Record uninstallation or general feedback
-router.post('/', async (req, res) => {
+// POST /api/feedback — Rate-limited & Zod-validated feedback submission
+router.post('/', feedbackLimiter, validateBody(feedbackSchema), async (req, res) => {
   try {
-    const { source, rating, reasons, comment, email } = req.body;
+    const { source, rating, reasons, comment, message, email } = req.body;
+    const combinedComment = (comment || message || '').trim().slice(0, 2000);
     const feedback = new Feedback({
-      source: source || 'web',
+      source: (source || 'web').slice(0, 40),
       rating: Number(rating) || 0,
-      reasons: Array.isArray(reasons) ? reasons : [],
-      comment: comment ? String(comment).slice(0, 2000) : '',
-      email: email ? String(email).slice(0, 200) : '',
-      userAgent: req.headers['user-agent'] || '',
-      ip: req.ip || ''
+      reasons: Array.isArray(reasons) ? reasons.map((r) => String(r).slice(0, 120)).slice(0, 20) : [],
+      comment: combinedComment,
+      email: email ? String(email).trim().slice(0, 160) : '',
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
+      ip: getClientIp(req)
     });
 
     await feedback.save();
-    console.log(`[Feedback] 📥 New feedback received from [${feedback.source}], rating: ${feedback.rating}`);
-
     return res.status(201).json({
       success: true,
       message: 'Feedback received successfully. Thank you!'
@@ -32,24 +35,30 @@ router.post('/', async (req, res) => {
   }
 });
 
-// GET /api/feedback — Admin view recent feedback list
-router.get('/', async (req, res) => {
+// GET /api/feedback — Admin-only view of feedback list
+router.get('/', adminAuth, async (req, res) => {
   try {
-    const list = await Feedback.find().sort({ createdAt: -1 }).limit(100);
+    const list = await Feedback.find().sort({ createdAt: -1 }).limit(100).lean();
     return res.json({ success: true, count: list.length, feedbacks: list });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to load feedback entries' });
   }
 });
 
-// DELETE /api/feedback/:id — Admin delete a feedback entry
-router.delete('/:id', async (req, res) => {
+// DELETE /api/feedback/:id — Admin-only delete feedback entry
+router.delete('/:id', adminAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    await Feedback.findByIdAndDelete(id);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid feedback ID' });
+    }
+    const deleted = await Feedback.findByIdAndDelete(id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Feedback entry not found' });
+    }
     return res.json({ success: true, message: 'Feedback entry deleted.' });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to delete feedback entry' });
   }
 });
 

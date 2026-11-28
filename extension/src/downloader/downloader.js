@@ -905,7 +905,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function showError(msg) {
         if (elStatusHeading) elStatusHeading.textContent = 'Download failed';
-        if (elErrorMessage) elErrorMessage.innerHTML = msg;
+        if (elErrorMessage) elErrorMessage.textContent = msg;
         if (elErrorBox) elErrorBox.classList.remove('hidden');
         if (elBtnPause) elBtnPause.classList.add('hidden');
         if (elBtnCancel) elBtnCancel.classList.add('hidden');

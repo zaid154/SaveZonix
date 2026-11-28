@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
@@ -114,11 +115,15 @@ async function seedPlansAndAdmin() {
   const freePlan = await Plan.findOne({ slug: 'free' });
   const ultimatePlan = await Plan.findOne({ slug: 'ultimate' });
 
-  // 2. Seed Superadmin User (zaidm1323@gmail.com)
+  // 2. Seed Superadmin User (configurable via ADMIN_EMAIL / ADMIN_PASSWORD)
   const adminEmail = (process.env.ADMIN_EMAIL || 'zaidm1323@gmail.com').toLowerCase();
   const existingAdmin = await User.findOne({ email: adminEmail });
   if (!existingAdmin) {
-    const passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD || 'Admin@SaveZonix2026', 10);
+    const rawPassword = (process.env.ADMIN_PASSWORD || '').trim() || crypto.randomBytes(16).toString('hex');
+    if (!process.env.ADMIN_PASSWORD) {
+      console.warn(`[Seed] ADMIN_PASSWORD env missing; generated random bootstrap password for ${adminEmail}.`);
+    }
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
     await User.create({
       name: 'Super Admin',
       email: adminEmail,

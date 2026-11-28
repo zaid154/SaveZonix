@@ -1,11 +1,15 @@
-const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Plan = require('../models/Plan');
 const AppConfig = require('../models/AppConfig');
 const UsageLog = require('../models/UsageLog');
 const { checkUserSubscription } = require('../services/subscriptionService');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'savezonix_default_jwt_secret';
+const { publicCache } = require('../utils/cache');
+const {
+  getClientIp,
+  getUserRole,
+  extractBearerOrCookieToken,
+  resolveVerifiedUserFromToken
+} = require('./auth');
 
 const QUALITY_RANKS = {
   '360p': 1,
@@ -17,6 +21,15 @@ const QUALITY_RANKS = {
   '4K': 6,
   '8k': 7,
   '8K': 7
+};
+
+const DEFAULT_PUBLIC_CONFIG = {
+  guestDailyLimit: 3,
+  guestMaxQuality: '720p',
+  freeDailyLimit: 3,
+  freeMaxQuality: '720p',
+  onQualityExceeded: 'popup',
+  maintenanceMode: false
 };
 
 /**
@@ -35,59 +48,70 @@ function getNextMidnightIST() {
   return new Date(midnight.getTime() + 24 * 60 * 60 * 1000);
 }
 
+async function getCachedAppConfig() {
+  return publicCache.getOrLoad(
+    'config:public',
+    async () => {
+      const doc = await AppConfig.findOne().lean();
+      return doc || null;
+    },
+    { ttlMs: 60 * 1000, staleTtlMs: 45 * 1000, skipCacheIf: (v) => !v }
+  ) || DEFAULT_PUBLIC_CONFIG;
+}
+
+async function getCachedPlan({ planId, planSlug }) {
+  if (planId) {
+    const byId = await publicCache.getOrLoad(
+      `plan:id:${String(planId)}`,
+      async () => Plan.findById(planId).lean(),
+      { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+    );
+    if (byId) return byId;
+  }
+  const slug = String(planSlug || 'free').toLowerCase();
+  return publicCache.getOrLoad(
+    `plan:slug:${slug}`,
+    async () => Plan.findOne({ slug }).lean(),
+    { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+  );
+}
+
 /**
  * Core Server-Side Usage Enforcement Gatekeeper Middleware
  */
 async function enforceDownloadLimits(req, res, next) {
   try {
-    const ip = (
-      req.headers['cf-connecting-ip'] ||
-      req.headers['x-forwarded-for'] ||
-      req.socket.remoteAddress ||
-      '127.0.0.1'
-    ).toString().split(',')[0].trim();
+    const ip = getClientIp(req);
+    const fingerprint = String(req.headers['x-guest-fingerprint'] || req.query.fingerprint || '').trim().slice(0, 128);
 
-    const fingerprint = (req.headers['x-guest-fingerprint'] || req.query.fingerprint || '').trim();
-
-    // 1. Identify User via JWT
+    // 1. Identify User via verified JWT or auth cookie
     let user = null;
-    const authHeader = req.headers['authorization'];
-    const token = (authHeader && authHeader.split(' ')[1]) || req.cookies?.savezonix_token;
+    const token = extractBearerOrCookieToken(req);
 
     if (token) {
       try {
-        const decoded = jwt.verify(token, JWT_SECRET);
-        if (decoded && decoded.userId) {
-          user = await User.findById(decoded.userId);
-          if (user) {
-            await checkUserSubscription(user);
+        const authResult = await resolveVerifiedUserFromToken(token);
+        if (authResult.error) {
+          if (authResult.code === 'ACCOUNT_BANNED' || authResult.code === 'ACCOUNT_SUSPENDED') {
+            return res.status(403).json({
+              success: false,
+              code: authResult.code,
+              message: authResult.error
+            });
           }
+        } else if (authResult.user) {
+          user = authResult.user;
+          await checkUserSubscription(user);
         }
       } catch {
-        // Token invalid or expired, continue as guest
+        // Token invalid or expired -> continue as guest
       }
     }
 
-    // 2. Load Global Config
-    let config = await AppConfig.findOne();
-    if (!config) {
-      config = {
-        guestDailyLimit: 3,
-        guestMaxQuality: '720p',
-        freeDailyLimit: 3,
-        freeMaxQuality: '720p',
-        onQualityExceeded: 'popup'
-      };
-    }
+    // 2. Load Cached Global Config (Singleflight + SWR)
+    const config = await getCachedAppConfig();
 
-    // Check Maintenance Mode (Admins bypass)
-    const isAdmin = Boolean(
-      user && (
-        user.role === 'admin' ||
-        user.role === 'Admin' ||
-        user.email === 'zaidm1323@gmail.com'
-      )
-    );
+    const isAdmin = Boolean(user && getUserRole(user) === 'admin');
 
     if (config.maintenanceMode && !isAdmin) {
       return res.status(503).json({
@@ -97,7 +121,6 @@ async function enforceDownloadLimits(req, res, next) {
       });
     }
 
-    // Check Banned User
     if (user && user.isBanned) {
       return res.status(403).json({
         success: false,
@@ -115,25 +138,21 @@ async function enforceDownloadLimits(req, res, next) {
     let planSlug = 'guest';
 
     if (isAdmin) {
-      dailyLimit = -1; // Unlimited
+      dailyLimit = -1;
       maxVideoQuality = '4K';
       maxAudioQuality = 320;
       playlistAllowed = true;
       planName = 'Admin';
       planSlug = 'admin';
     } else if (user) {
-      let plan = null;
-      if (user.planId) {
-        plan = await Plan.findById(user.planId);
-      }
-      if (!plan) {
-        plan = await Plan.findOne({ slug: user.planSlug || 'free' });
-      }
+      const plan = await getCachedPlan({ planId: user.planId, planSlug: user.planSlug || 'free' });
 
       planName = plan?.name || 'Free';
       planSlug = plan?.slug || 'free';
 
-      const rawFreeLimit = (plan?.dailyDownloadLimit === 5 || plan?.dailyDownloadLimit === 10) ? 3 : (plan?.dailyDownloadLimit ?? config.freeDailyLimit ?? 3);
+      const rawFreeLimit = (plan?.dailyDownloadLimit === 5 || plan?.dailyDownloadLimit === 10)
+        ? 3
+        : (plan?.dailyDownloadLimit ?? config.freeDailyLimit ?? 3);
       dailyLimit = user.customDailyLimit !== null && user.customDailyLimit !== undefined
         ? user.customDailyLimit
         : rawFreeLimit;
@@ -142,7 +161,6 @@ async function enforceDownloadLimits(req, res, next) {
       maxAudioQuality = plan?.maxAudioQuality || 128;
       playlistAllowed = Boolean(plan?.playlistDownload);
     } else {
-      // Guest: Align with free daily trial (default: 3 downloads)
       const rawGuest = config.guestDailyLimit || config.guestDailyDownloadLimit;
       dailyLimit = (rawGuest === 2 || rawGuest === 10 || !rawGuest) ? 3 : rawGuest;
       maxVideoQuality = config.guestMaxQuality || config.freeMaxQuality || '720p';
@@ -154,7 +172,7 @@ async function enforceDownloadLimits(req, res, next) {
 
     // 4. Calculate Downloads Used Today since Midnight IST
     const midnightIST = getMidnightIST();
-    let usageQuery = {
+    const usageQuery = {
       status: 'completed',
       timestamp: { $gte: midnightIST }
     };
@@ -196,7 +214,9 @@ async function enforceDownloadLimits(req, res, next) {
 
     if (reqRank > maxRank) {
       if (config.onQualityExceeded === 'downgrade') {
-        req.body.quality = maxVideoQuality;
+        if (req.body && typeof req.body === 'object') {
+          req.body.quality = maxVideoQuality;
+        }
         req.qualityDowngraded = true;
       } else {
         return res.status(403).json({
@@ -210,7 +230,6 @@ async function enforceDownloadLimits(req, res, next) {
       }
     }
 
-    // Attach verified Auth Metadata to request
     req.authMeta = {
       user,
       isGuest: !user,
@@ -234,9 +253,6 @@ async function enforceDownloadLimits(req, res, next) {
   }
 }
 
-/**
- * Record a completed download to UsageLog
- */
 async function recordUsageLog(authMeta, downloadDetails) {
   try {
     const doc = new UsageLog({

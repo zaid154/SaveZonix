@@ -1,14 +1,16 @@
 const express = require('express');
 const router = express.Router();
 const { importTabQueue, loadPlaylist } = require('../controllers/playlistController');
+const { downloadApiLimiter } = require('../middleware/rateLimiter');
+const { validateBody, playlistImportSchema } = require('../middleware/validate');
 
 // Tab Queue Import from Chrome Extension
-router.post('/import-tab-queue', importTabQueue);
+router.post('/import-tab-queue', downloadApiLimiter, validateBody(playlistImportSchema), importTabQueue);
 
 // Load and Fetch Playlist endpoints
-router.post('/load', loadPlaylist);
-router.get('/load', loadPlaylist);
-router.post('/fetch', loadPlaylist);
-router.get('/fetch', loadPlaylist);
+router.post('/load', downloadApiLimiter, loadPlaylist);
+router.get('/load', downloadApiLimiter, loadPlaylist);
+router.post('/fetch', downloadApiLimiter, loadPlaylist);
+router.get('/fetch', downloadApiLimiter, loadPlaylist);
 
 module.exports = router;

@@ -78,19 +78,14 @@ async function runAllFeatureTests() {
     // ── TEST 3: Admin Dashboard Management & Analytics ──
     console.log('\n[3/8] 3. Admin Dashboard (Overview, Users, Downloads, Diagnostics)...');
     try {
-        const statsRes = await makeRequest('GET', '/api/admin/stats', null, {
-            'x-admin-key': 'savezonix_admin_2026'
-        });
+        const adminHeaders = process.env.ADMIN_KEY ? { 'x-admin-key': process.env.ADMIN_KEY } : {};
+        const statsRes = await makeRequest('GET', '/api/admin/stats', null, adminHeaders);
         assert('Admin stats returns total users & downloads', statsRes.status === 200 && statsRes.body.totalDownloads > 0);
 
-        const usersRes = await makeRequest('GET', '/api/admin/users', null, {
-            'x-admin-key': 'savezonix_admin_2026'
-        });
+        const usersRes = await makeRequest('GET', '/api/admin/users', null, adminHeaders);
         assert('Admin users list retrieved', usersRes.status === 200 && (Array.isArray(usersRes.body) || typeof usersRes.body === 'string'));
 
-        const diagRes = await makeRequest('GET', '/api/admin/diagnostics', null, {
-            'x-admin-key': 'savezonix_admin_2026'
-        });
+        const diagRes = await makeRequest('GET', '/api/admin/diagnostics', null, adminHeaders);
         assert('Admin diagnostics & hardware/FFmpeg status active', diagRes.status === 200 && diagRes.body.ffmpegStatus.includes('Active'));
     } catch (e) {
         assert('Admin dashboard test', false, e.message);

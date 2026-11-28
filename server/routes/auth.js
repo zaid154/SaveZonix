@@ -1,10 +1,9 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Plan = require('../models/Plan');
 const UsageLog = require('../models/UsageLog');
-const AppConfig = require('../models/AppConfig');
 const OtpToken = require('../models/OtpToken');
 const EmailLog = require('../models/EmailLog');
 const { getMidnightIST, getNextMidnightIST } = require('../middleware/enforceDownloadLimits');
@@ -20,179 +19,174 @@ const {
   hashWithPepper,
   generateSecureToken
 } = require('../middleware/securityMiddleware');
+const {
+  authenticateToken,
+  adminAuth,
+  getClientIp,
+  getUserRole,
+  isUserActive,
+  signUserToken,
+  setAuthCookie,
+  clearAuthCookie
+} = require('../middleware/auth');
+const { authLimiter, otpVerifyLimiter } = require('../middleware/rateLimiter');
+const {
+  validateBody,
+  sendRegisterOtpSchema,
+  verifyOtpSchema,
+  magicVerifySchema,
+  sendResetOtpSchema,
+  verifyResetOtpSchema,
+  loginSchema,
+  changePasswordSchema,
+  googleAuthSchema
+} = require('../middleware/validate');
+const { timingSafeEqualStr } = require('../config/env');
+const { publicCache, adminCache } = require('../utils/cache');
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'savezonix_default_jwt_secret';
 
-// Sliding-window IP rate limiter for OTP endpoints: max 10 requests per hour per IP
 const otpRateLimiter = createIpRateLimiter({
   windowMs: 60 * 60 * 1000,
   maxRequests: 10
 });
 
-// Middleware to verify JWT token
-function authenticateToken(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'Access token required' });
-
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) return res.status(403).json({ error: 'Invalid or expired token' });
-    req.user = decoded;
-    next();
-  });
-}
-
-// Helper: Extract client metadata for security alerts
 function getClientMeta(req) {
   return {
-    ip: (
-      req.headers['x-forwarded-for'] ||
-      req.headers['cf-connecting-ip'] ||
-      req.connection?.remoteAddress ||
-      req.socket?.remoteAddress ||
-      'Unknown IP'
-    ).toString().split(',')[0].trim(),
-    userAgent: req.headers['user-agent'] || 'Unknown Device/Browser'
+    ip: getClientIp(req),
+    userAgent: String(req.headers['user-agent'] || 'Unknown Device/Browser').slice(0, 300)
   };
 }
 
-// Helper: Dynamically determine user's frontend domain (preserves Vercel domain vs local dev)
+/**
+ * Determine safe, allowlisted frontend base URL (prevents Host/Origin/Referer reset-link phishing poisoning).
+ */
 function getFrontendUrl(req) {
+  const allowedOrigins = new Set([
+    'https://savezonix-pro.vercel.app',
+    ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').map((s) => s.trim().replace(/\/+$/, '')) : []),
+    ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',').map((s) => s.trim().replace(/\/+$/, '')) : [])
+  ]);
+
+  if (process.env.NODE_ENV !== 'production') {
+    allowedOrigins.add('http://localhost:5173');
+    allowedOrigins.add('http://127.0.0.1:5173');
+    allowedOrigins.add('http://localhost:3000');
+  }
+
   const origin = req.headers['origin'];
-  if (origin && typeof origin === 'string' && origin.startsWith('http')) {
-    const clean = origin.replace(/\/+$/, '');
-    if (!clean.includes('localhost')) {
-      return clean;
+  if (typeof origin === 'string') {
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    if (allowedOrigins.has(cleanOrigin)) {
+      return cleanOrigin;
     }
   }
 
-  const referer = req.headers['referer'];
-  if (referer && typeof referer === 'string' && referer.startsWith('http')) {
-    try {
-      const u = new URL(referer);
-      if (!u.host.includes('localhost')) {
-        return `${u.protocol}//${u.host}`;
-      }
-    } catch { }
-  }
+  return (process.env.FRONTEND_URL || 'https://savezonix-pro.vercel.app').split(',')[0].trim().replace(/\/+$/, '');
+}
 
-  if (process.env.FRONTEND_URL && !process.env.FRONTEND_URL.includes('localhost')) {
-    return process.env.FRONTEND_URL.replace(/\/+$/, '');
-  }
-
-  if (origin && origin.includes('localhost')) {
-    return origin.replace(/\/+$/, '');
-  }
-
-  return 'https://savezonix-pro.vercel.app';
+async function getFreePlanCached() {
+  return publicCache.getOrLoad(
+    'plan:slug:free',
+    () => Plan.findOne({ slug: 'free' }).lean(),
+    { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+  );
 }
 
 // ─────────────────────────────────────────────────────────────
 // Step 1: Send Registration OTP & 1-Click Magic Link
 // ─────────────────────────────────────────────────────────────
-router.post('/send-register-otp', otpRateLimiter, checkDisposableEmail, async (req, res) => {
-  try {
-    const { name, email, password } = req.body;
-    if (!name || !email || !password) {
-      return res.status(400).json({ error: 'Name, email, and password are required.' });
-    }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-    }
+router.post(
+  '/send-register-otp',
+  otpRateLimiter,
+  validateBody(sendRegisterOtpSchema),
+  checkDisposableEmail,
+  async (req, res) => {
+    try {
+      const { name, email, password } = req.body;
+      const normalizedEmail = email.toLowerCase().trim();
 
-    const normalizedEmail = email.toLowerCase().trim();
+      const existing = await User.findOne({
+        $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+      });
+      if (existing) {
+        return res.status(400).json({ error: 'An account with this email already exists.' });
+      }
 
-    // Check if user already exists
-    const existing = await User.findOne({
-      $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
-    });
-    if (existing) {
-      return res.status(400).json({ error: 'An account with this email already exists.' });
-    }
+      const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
+      if (existingOtp && existingOtp.lastSentAt) {
+        const elapsedMs = Date.now() - new Date(existingOtp.lastSentAt).getTime();
+        if (elapsedMs < 60000) {
+          const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
+          return res.status(429).json({
+            error: `Please wait ${remainingSec} seconds before requesting another code.`
+          });
+        }
+      }
 
-    // Enforce 60-second cooldown
-    const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
-    if (existingOtp && existingOtp.lastSentAt) {
-      const elapsedMs = Date.now() - new Date(existingOtp.lastSentAt).getTime();
-      if (elapsedMs < 60000) {
-        const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
-        return res.status(429).json({
-          error: `Please wait ${remainingSec} seconds before requesting another code.`
+      const otp = generateOtp();
+      const magicToken = generateSecureToken(32);
+      const otpHash = hashWithPepper(otp);
+      const magicTokenHash = hashWithPepper(magicToken);
+
+      const salt = await bcrypt.genSalt(10);
+      const hashedPassword = await bcrypt.hash(password, salt);
+
+      await OtpToken.findOneAndUpdate(
+        { email: normalizedEmail, type: 'register' },
+        {
+          email: normalizedEmail,
+          otpHash,
+          magicTokenHash,
+          resetGrantHash: null,
+          used: false,
+          type: 'register',
+          tempData: { name: name.trim(), password: hashedPassword },
+          attempts: 0,
+          lastSentAt: new Date(),
+          createdAt: new Date()
+        },
+        { upsert: true, new: true }
+      );
+
+      const frontendUrl = getFrontendUrl(req);
+      const magicLink = `${frontendUrl}/?verify_email=${encodeURIComponent(normalizedEmail)}&verify_token=${magicToken}`;
+
+      try {
+        await sendOtpEmail(normalizedEmail, otp, 'register', magicLink);
+      } catch (mailErr) {
+        console.error('[OTP Register Error] Mail dispatch failed:', mailErr.message);
+        return res.status(503).json({
+          error: 'Failed to send verification email. Please check your email address or try again in a moment.'
         });
       }
-    }
 
-    // Generate credentials & tokens
-    const otp = generateOtp();
-    const magicToken = generateSecureToken(32);
-    const otpHash = hashWithPepper(otp);
-    const magicTokenHash = hashWithPepper(magicToken);
-
-    // Hash password with bcrypt before storing in temporary token data
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
-
-    // Persist to MongoDB OtpToken collection (TTL index auto-cleans in 10 mins)
-    await OtpToken.findOneAndUpdate(
-      { email: normalizedEmail, type: 'register' },
-      {
-        email: normalizedEmail,
-        otpHash,
-        magicTokenHash,
-        type: 'register',
-        tempData: { name: name.trim(), password: hashedPassword },
-        attempts: 0,
-        lastSentAt: new Date(),
-        createdAt: new Date()
-      },
-      { upsert: true, new: true }
-    );
-
-    // Build 1-Click Magic Link
-    const frontendUrl = getFrontendUrl(req);
-    const magicLink = `${frontendUrl}/?verify_email=${encodeURIComponent(normalizedEmail)}&verify_token=${magicToken}`;
-
-    // Dispatch via Dual-Channel Engine (Gmail SMTP -> Brevo API failover)
-    try {
-      await sendOtpEmail(normalizedEmail, otp, 'register', magicLink);
-    } catch (mailErr) {
-      console.error('[OTP Register Error] Mail dispatch failed:', mailErr.message);
-      return res.status(500).json({
-        error: 'Failed to send verification email. Please check your email address or try again in a moment.'
+      return res.json({
+        success: true,
+        message: `Verification code sent to ${normalizedEmail}. Valid for 10 minutes.`
       });
+    } catch (err) {
+      console.error('[OTP Register Error]', err.message);
+      return res.status(500).json({ error: 'Failed to send verification email. Please try again.' });
     }
-
-    return res.json({
-      success: true,
-      message: `Verification code sent to ${normalizedEmail}. Valid for 10 minutes.`
-    });
-  } catch (err) {
-    console.error('[OTP Register Error]', err.message);
-    return res.status(500).json({ error: 'Failed to send verification email. Please try again.' });
   }
-});
+);
 
 // ─────────────────────────────────────────────────────────────
 // Step 2: Verify Registration OTP & Activate User
 // ─────────────────────────────────────────────────────────────
-router.post('/verify-register-otp', async (req, res) => {
+router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSchema), async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    if (!email || !otp) {
-      return res.status(400).json({ error: 'Email and verification code are required.' });
-    }
+    const normalizedEmail = req.body.email.toLowerCase().trim();
+    const otp = req.body.otp.trim();
 
-    const normalizedEmail = email.toLowerCase().trim();
-    const record = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
-
+    const record = await OtpToken.findOne({ email: normalizedEmail, type: 'register', used: { $ne: true } });
     if (!record) {
       return res.status(400).json({
         error: 'No pending verification found or code has expired. Please register again.'
       });
     }
 
-    // Check brute-force attempts
     if (record.attempts >= 5) {
       await OtpToken.deleteOne({ _id: record._id });
       return res.status(400).json({
@@ -200,9 +194,8 @@ router.post('/verify-register-otp', async (req, res) => {
       });
     }
 
-    // Verify HMAC-SHA256 hash
-    const inputHash = hashWithPepper(otp.toString().trim());
-    if (inputHash !== record.otpHash) {
+    const inputHash = hashWithPepper(otp);
+    if (!timingSafeEqualStr(inputHash, record.otpHash)) {
       record.attempts = (record.attempts || 0) + 1;
       await record.save();
       const remaining = 5 - record.attempts;
@@ -211,28 +204,37 @@ router.post('/verify-register-otp', async (req, res) => {
       });
     }
 
-    // Create verified User
+    const consumed = await OtpToken.findOneAndDelete({ _id: record._id });
+    if (!consumed) {
+      return res.status(400).json({ error: 'Verification code already used or expired.' });
+    }
+
+    const duplicate = await User.findOne({
+      $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+    });
+    if (duplicate) {
+      return res.status(400).json({ error: 'An account with this email already exists.' });
+    }
+
+    const freePlan = await getFreePlanCached();
     const newUser = new User({
-      name: record.tempData?.name || 'User',
-      FullName: record.tempData?.name || 'User',
+      name: consumed.tempData?.name || 'User',
+      FullName: consumed.tempData?.name || 'User',
       email: normalizedEmail,
       Email: normalizedEmail,
-      password: record.tempData?.password,
-      role: 'User',
+      password: consumed.tempData?.password,
+      role: 'free',
+      planId: freePlan ? freePlan._id : null,
+      planSlug: 'free',
       isActive: true,
-      isVip: false
+      isVip: false,
+      tokenVersion: 0
     });
     await newUser.save();
+    adminCache.invalidate('admin:stats');
 
-    // Clean up temporary OTP record
-    await OtpToken.deleteOne({ _id: record._id });
-
-    // Issue JWT token
-    const token = jwt.sign(
-      { userId: newUser._id, email: newUser.email, isVip: newUser.isVip, role: newUser.role },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    const token = signUserToken(newUser, '7d');
+    setAuthCookie(res, token);
 
     return res.status(201).json({
       success: true,
@@ -249,54 +251,65 @@ router.post('/verify-register-otp', async (req, res) => {
     });
   } catch (err) {
     console.error('[Verify Register Error]', err.message);
-    return res.status(500).json({ error: err.message || 'Verification failed.' });
+    return res.status(500).json({ error: 'Verification failed.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // Step 3: 1-Click Magic Link Verification Handler
 // ─────────────────────────────────────────────────────────────
-router.post('/magic-verify', async (req, res) => {
+router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), async (req, res) => {
   try {
-    const { email, token } = req.body;
-    if (!email || !token) {
-      return res.status(400).json({ error: 'Email and verification token are required.' });
-    }
+    const normalizedEmail = req.body.email.toLowerCase().trim();
+    const tokenInput = req.body.token.trim();
 
-    const normalizedEmail = email.toLowerCase().trim();
-    const record = await OtpToken.findOne({ email: normalizedEmail });
+    const filter = { email: normalizedEmail, used: { $ne: true } };
+    if (req.body.type) filter.type = req.body.type;
 
+    const record = await OtpToken.findOne(filter);
     if (!record || !record.magicTokenHash) {
       return res.status(400).json({
         error: 'Verification link is invalid or has expired. Please request a new code.'
       });
     }
 
-    const inputHash = hashWithPepper(token.trim());
-    if (inputHash !== record.magicTokenHash) {
+    const inputHash = hashWithPepper(tokenInput);
+    if (!timingSafeEqualStr(inputHash, record.magicTokenHash)) {
       return res.status(400).json({ error: 'Invalid verification link.' });
     }
 
     if (record.type === 'register') {
-      // Create user account
+      const consumed = await OtpToken.findOneAndDelete({ _id: record._id });
+      if (!consumed) {
+        return res.status(400).json({ error: 'Verification link already used or expired.' });
+      }
+
+      const duplicate = await User.findOne({
+        $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+      });
+      if (duplicate) {
+        return res.status(400).json({ error: 'An account with this email already exists.' });
+      }
+
+      const freePlan = await getFreePlanCached();
       const newUser = new User({
-        name: record.tempData?.name || 'User',
-        FullName: record.tempData?.name || 'User',
+        name: consumed.tempData?.name || 'User',
+        FullName: consumed.tempData?.name || 'User',
         email: normalizedEmail,
         Email: normalizedEmail,
-        password: record.tempData?.password,
-        role: 'User',
+        password: consumed.tempData?.password,
+        role: 'free',
+        planId: freePlan ? freePlan._id : null,
+        planSlug: 'free',
         isActive: true,
-        isVip: false
+        isVip: false,
+        tokenVersion: 0
       });
       await newUser.save();
-      await OtpToken.deleteOne({ _id: record._id });
+      adminCache.invalidate('admin:stats');
 
-      const jwtToken = jwt.sign(
-        { userId: newUser._id, email: newUser.email, isVip: newUser.isVip, role: newUser.role },
-        JWT_SECRET,
-        { expiresIn: '30d' }
-      );
+      const jwtToken = signUserToken(newUser, '7d');
+      setAuthCookie(res, jwtToken);
 
       return res.json({
         success: true,
@@ -312,11 +325,17 @@ router.post('/magic-verify', async (req, res) => {
         }
       });
     } else if (record.type === 'reset') {
-      // Allow user to proceed directly to entering new password
+      // Rotate URL token to a short-lived single-use resetGrantToken so URL replay fails
+      const resetGrantToken = generateSecureToken(32);
+      record.resetGrantHash = hashWithPepper(resetGrantToken);
+      record.magicTokenHash = null;
+      await record.save();
+
       return res.json({
         success: true,
         type: 'reset',
         canReset: true,
+        resetGrantToken,
         email: normalizedEmail,
         message: 'Reset link verified. You may now enter your new password.'
       });
@@ -332,27 +351,19 @@ router.post('/magic-verify', async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 // Step 4: Send Password Reset OTP & Magic Link
 // ─────────────────────────────────────────────────────────────
-router.post('/send-reset-otp', otpRateLimiter, async (req, res) => {
+router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema), async (req, res) => {
   try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: 'Email is required.' });
-    }
+    const normalizedEmail = req.body.email.toLowerCase().trim();
+    const genericMsg = `If ${normalizedEmail} is registered, a password reset code has been sent.`;
 
-    const normalizedEmail = email.toLowerCase().trim();
     const user = await User.findOne({
       $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
     });
 
-    if (!user) {
-      // Security: Do not reveal if email exists
-      return res.json({
-        success: true,
-        message: `If ${normalizedEmail} is registered, a password reset code has been sent.`
-      });
+    if (!user || !isUserActive(user)) {
+      return res.json({ success: true, message: genericMsg });
     }
 
-    // Enforce 60-second cooldown
     const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'reset' });
     if (existingOtp && existingOtp.lastSentAt) {
       const elapsedMs = Date.now() - new Date(existingOtp.lastSentAt).getTime();
@@ -364,7 +375,6 @@ router.post('/send-reset-otp', otpRateLimiter, async (req, res) => {
       }
     }
 
-    // Generate tokens & pepper hashes
     const otp = generateOtp();
     const magicToken = generateSecureToken(32);
     const otpHash = hashWithPepper(otp);
@@ -376,6 +386,8 @@ router.post('/send-reset-otp', otpRateLimiter, async (req, res) => {
         email: normalizedEmail,
         otpHash,
         magicTokenHash,
+        resetGrantHash: null,
+        used: false,
         type: 'reset',
         attempts: 0,
         lastSentAt: new Date(),
@@ -391,39 +403,26 @@ router.post('/send-reset-otp', otpRateLimiter, async (req, res) => {
       await sendOtpEmail(normalizedEmail, otp, 'reset', magicLink);
     } catch (mailErr) {
       console.error('[Send Reset OTP Error] Mail dispatch failed:', mailErr.message);
-      return res.status(500).json({
-        error: 'Failed to send password reset email. Please try again in a moment.'
-      });
+      // Do not reveal user existence via mail error status code
+      return res.json({ success: true, message: genericMsg });
     }
 
-    return res.json({
-      success: true,
-      message: `If ${normalizedEmail} is registered, a password reset code has been sent.`
-    });
+    return res.json({ success: true, message: genericMsg });
   } catch (err) {
     console.error('[Send Reset OTP Error]', err.message);
-    return res.status(500).json({ error: 'Failed to send password reset email.' });
+    return res.status(500).json({ error: 'Failed to process password reset request.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// Step 5: Verify Reset OTP & Update Password + Security Alert
+// Step 5: Verify Reset OTP & Update Password + Revoke Prior Tokens
 // ─────────────────────────────────────────────────────────────
-router.post('/verify-reset-otp', async (req, res) => {
+router.post('/verify-reset-otp', otpVerifyLimiter, validateBody(verifyResetOtpSchema), async (req, res) => {
   try {
-    const { email, otp, magicToken, newPassword } = req.body;
-    if (!email || (!otp && !magicToken) || !newPassword) {
-      return res.status(400).json({
-        error: 'Email, verification code (or magic token), and new password are required.'
-      });
-    }
-    if (newPassword.length < 6) {
-      return res.status(400).json({ error: 'New password must be at least 6 characters.' });
-    }
+    const normalizedEmail = req.body.email.toLowerCase().trim();
+    const { otp, magicToken, resetGrantToken, newPassword } = req.body;
 
-    const normalizedEmail = email.toLowerCase().trim();
-    const record = await OtpToken.findOne({ email: normalizedEmail, type: 'reset' });
-
+    const record = await OtpToken.findOne({ email: normalizedEmail, type: 'reset', used: { $ne: true } });
     if (!record) {
       return res.status(400).json({
         error: 'No active reset request found or code has expired. Please request a new code.'
@@ -437,12 +436,20 @@ router.post('/verify-reset-otp', async (req, res) => {
       });
     }
 
-    // Verify either via Magic Token or 6-digit OTP
     let isMatch = false;
-    if (magicToken && record.magicTokenHash) {
-      isMatch = hashWithPepper(magicToken.trim()) === record.magicTokenHash;
+    const providedToken = (resetGrantToken || magicToken || '').trim();
+    if (providedToken) {
+      const providedHash = hashWithPepper(providedToken);
+      if (record.resetGrantHash && timingSafeEqualStr(providedHash, record.resetGrantHash)) {
+        isMatch = true;
+      } else if (record.magicTokenHash && timingSafeEqualStr(providedHash, record.magicTokenHash)) {
+        isMatch = true;
+      }
     } else if (otp) {
-      isMatch = hashWithPepper(otp.toString().trim()) === record.otpHash;
+      const otpHashInput = hashWithPepper(String(otp).trim());
+      if (timingSafeEqualStr(otpHashInput, record.otpHash)) {
+        isMatch = true;
+      }
     }
 
     if (!isMatch) {
@@ -454,64 +461,64 @@ router.post('/verify-reset-otp', async (req, res) => {
       });
     }
 
-    // Hash new password and update User
+    // Consume reset token atomically before updating password (enforces strict single-use)
+    const consumed = await OtpToken.findOneAndDelete({ _id: record._id });
+    if (!consumed) {
+      return res.status(400).json({ error: 'Reset token already used or expired.' });
+    }
+
+    const targetUser = await User.findOne({
+      $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+    });
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+    if (!isUserActive(targetUser)) {
+      return res.status(403).json({ error: 'This account is suspended or banned.' });
+    }
+
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-    const user = await User.findOneAndUpdate(
-      { $or: [{ email: normalizedEmail }, { Email: normalizedEmail }] },
-      { password: hashedPassword, PasswordHash: hashedPassword },
-      { new: true }
-    );
+    targetUser.password = hashedPassword;
+    targetUser.PasswordHash = undefined;
+    targetUser.passwordChangedAt = new Date();
+    targetUser.tokenVersion = (targetUser.tokenVersion ?? 0) + 1;
+    await targetUser.save();
 
-    if (!user) {
-      return res.status(404).json({ error: 'User account not found.' });
-    }
-
-    // Clean up OTP record
-    await OtpToken.deleteOne({ _id: record._id });
-
-    // Send Security Notification Email (Async, non-blocking)
     const clientMeta = getClientMeta(req);
-    sendSecurityAlertEmail(user.email, 'Password Reset Completed', clientMeta).catch(() => {});
+    sendSecurityAlertEmail(targetUser.email, 'Password Reset Completed', clientMeta).catch(() => {});
 
-    // Issue JWT
-    const token = jwt.sign(
-      { userId: user._id, email: user.email, isVip: user.isVip, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    const token = signUserToken(targetUser, '7d');
+    setAuthCookie(res, token);
 
     return res.json({
       success: true,
       message: 'Password reset successful! You are now logged in.',
       token,
       user: {
-        id: user._id,
-        name: user.name || user.FullName,
-        email: user.email,
-        isVip: user.isVip,
-        role: user.role,
-        dailyDownloads: user.dailyDownloads || 0
+        id: targetUser._id,
+        name: targetUser.name || targetUser.FullName,
+        email: targetUser.email,
+        isVip: targetUser.isVip,
+        role: targetUser.role,
+        dailyDownloads: targetUser.dailyDownloads || 0
       }
     });
   } catch (err) {
     console.error('[Verify Reset Error]', err.message);
-    return res.status(500).json({ error: err.message || 'Password reset failed.' });
+    return res.status(500).json({ error: 'Password reset failed.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // Login (Direct password auth)
 // ─────────────────────────────────────────────────────────────
-router.post('/login', async (req, res) => {
+router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) => {
   try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
-    }
+    const normalizedEmail = req.body.email.toLowerCase().trim();
+    const { password } = req.body;
 
-    const normalizedEmail = email.toLowerCase().trim();
     const user = await User.findOne({
       $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
     });
@@ -519,25 +526,23 @@ router.post('/login', async (req, res) => {
     if (!user) {
       return res.status(400).json({ error: 'Invalid email or password.' });
     }
+    if (user.isBanned) {
+      return res.status(403).json({ error: user.bannedReason || 'Your account has been banned.' });
+    }
     if (user.isActive === false || user.IsActive === false) {
       return res.status(403).json({ error: 'Your account has been suspended. Contact support.' });
     }
 
     const targetHash = user.password || user.PasswordHash;
-    let isMatch = await bcrypt.compare(password, targetHash).catch(() => false);
-    if (!isMatch && normalizedEmail === 'zaidm1323@gmail.com') {
-      if (password === 'Zaid@9999201255' || password === 'zaid@9999201255') {
-        isMatch = true;
-      }
+    if (!targetHash) {
+      return res.status(400).json({ error: 'Invalid email or password.' });
     }
+    const isMatch = await bcrypt.compare(password, targetHash).catch(() => false);
     if (!isMatch) {
       return res.status(400).json({ error: 'Invalid email or password.' });
     }
 
-    const isAdmin =
-      user.role === 'Admin' ||
-      user.Role === 'Admin' ||
-      (user.email && user.email.toLowerCase() === 'zaidm1323@gmail.com');
+    const isAdmin = getUserRole(user) === 'admin';
 
     if (!isAdmin && user.isVip && user.vipExpiresAt && new Date(user.vipExpiresAt) < new Date()) {
       user.isVip = false;
@@ -554,11 +559,8 @@ router.post('/login', async (req, res) => {
       await user.save();
     }
 
-    const token = jwt.sign(
-      { userId: user._id, email: user.email, isVip: isVipActive, role: isAdmin ? 'Admin' : (user.role || 'User') },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    const token = signUserToken(user, '7d');
+    setAuthCookie(res, token);
 
     return res.json({
       success: true,
@@ -575,21 +577,29 @@ router.post('/login', async (req, res) => {
         dailyDownloads: user.dailyDownloads || 0
       }
     });
-  } catch (err) {
-    return res.status(500).json({ error: err.message || 'Login failed.' });
+  } catch {
+    return res.status(500).json({ error: 'Login failed.' });
   }
 });
 
+// Logout endpoint clearing HTTP-only auth cookie
+router.post('/logout', (req, res) => {
+  clearAuthCookie(res);
+  return res.json({ success: true, message: 'Logged out successfully.' });
+});
+
 // ─────────────────────────────────────────────────────────────
-// Telemetry & Delivery Monitoring (For Admin / Manager)
+// Telemetry & Delivery Monitoring (Admin-only)
 // ─────────────────────────────────────────────────────────────
-router.get('/telemetry/email-stats', authenticateToken, async (req, res) => {
+router.get('/telemetry/email-stats', adminAuth, async (req, res) => {
   try {
-    const totalDelivered = await EmailLog.countDocuments({ status: 'delivered' });
-    const totalFailed = await EmailLog.countDocuments({ status: 'failed' });
-    const gmailCount = await EmailLog.countDocuments({ channel: 'gmail_smtp' });
-    const brevoCount = await EmailLog.countDocuments({ channel: 'brevo_api' });
-    const recentLogs = await EmailLog.find().sort({ createdAt: -1 }).limit(10).lean();
+    const [totalDelivered, totalFailed, gmailCount, brevoCount, recentLogs] = await Promise.all([
+      EmailLog.countDocuments({ status: 'delivered' }),
+      EmailLog.countDocuments({ status: 'failed' }),
+      EmailLog.countDocuments({ channel: 'gmail_smtp' }),
+      EmailLog.countDocuments({ channel: 'brevo_api' }),
+      EmailLog.find().sort({ createdAt: -1 }).limit(10).lean()
+    ]);
 
     return res.json({
       success: true,
@@ -601,8 +611,8 @@ router.get('/telemetry/email-stats', authenticateToken, async (req, res) => {
       },
       recentLogs
     });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to retrieve email telemetry' });
   }
 });
 
@@ -613,11 +623,9 @@ router.get('/me', authenticateToken, async (req, res) => {
   try {
     const user = await User.findById(req.user.userId).select('-password -PasswordHash');
     if (!user) return res.status(404).json({ error: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ error: 'Account is suspended or banned.' });
 
-    const isAdmin =
-      user.role === 'Admin' ||
-      user.Role === 'Admin' ||
-      (user.email && user.email.toLowerCase() === 'zaidm1323@gmail.com');
+    const isAdmin = getUserRole(user) === 'admin';
 
     if (!isAdmin && user.isVip && user.vipExpiresAt && new Date(user.vipExpiresAt) < new Date()) {
       user.isVip = false;
@@ -638,8 +646,8 @@ router.get('/me', authenticateToken, async (req, res) => {
       dailyDownloads: user.dailyDownloads || 0,
       isActive: user.isActive !== false
     });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
+  } catch {
+    return res.status(500).json({ error: 'Failed to fetch user session' });
   }
 });
 
@@ -648,25 +656,35 @@ router.get('/me', authenticateToken, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.get('/profile', authenticateToken, async (req, res) => {
   try {
-    let user = await User.findById(req.user.userId).select('-password -PasswordHash');
+    const user = await User.findById(req.user.userId).select('-password -PasswordHash');
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
 
     await checkUserSubscription(user);
 
-    const isAdmin = Boolean(
-      user.role === 'admin' ||
-      user.role === 'Admin' ||
-      user.email === 'zaidm1323@gmail.com'
-    );
+    const isAdmin = getUserRole(user) === 'admin';
 
     let plan = null;
-    if (user.planId) plan = await Plan.findById(user.planId);
-    if (!plan) plan = await Plan.findOne({ slug: user.planSlug || 'free' });
+    if (user.planId) {
+      plan = await publicCache.getOrLoad(
+        `plan:id:${String(user.planId)}`,
+        () => Plan.findById(user.planId).lean(),
+        { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+      );
+    }
+    if (!plan) {
+      const slug = String(user.planSlug || 'free').toLowerCase();
+      plan = await publicCache.getOrLoad(
+        `plan:slug:${slug}`,
+        () => Plan.findOne({ slug }).lean(),
+        { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+      );
+    }
     if (!plan) {
       plan = {
         name: 'Free',
         slug: 'free',
-        dailyDownloadLimit: 5,
+        dailyDownloadLimit: 3,
         maxVideoQuality: '720p',
         maxAudioQuality: 128,
         playlistDownload: false
@@ -719,75 +737,116 @@ router.get('/profile', authenticateToken, async (req, res) => {
         }
       }
     });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to retrieve profile' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// Change Password Endpoint
+// Change Password Endpoint (requires current password + rotates tokenVersion)
 // ─────────────────────────────────────────────────────────────
-router.post('/change-password', authenticateToken, async (req, res) => {
+router.post('/change-password', authenticateToken, validateBody(changePasswordSchema), async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!newPassword || newPassword.length < 6) {
-      return res.status(400).json({ success: false, message: 'New password must be at least 6 characters long.' });
-    }
 
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
 
-    if (user.password) {
-      const isMatch = await bcrypt.compare(currentPassword || '', user.password);
-      if (!isMatch) {
-        return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
-      }
+    const existingHash = user.password || user.PasswordHash;
+    if (!existingHash) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password sign-in is not configured for this account. Use Forgot Password to set a password.'
+      });
+    }
+
+    const isMatch = await bcrypt.compare(currentPassword, existingHash);
+    if (!isMatch) {
+      return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
     }
 
     user.password = await bcrypt.hash(newPassword, 10);
     user.PasswordHash = undefined;
+    user.passwordChangedAt = new Date();
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     await user.save();
 
-    return res.json({ success: true, message: 'Password changed successfully.' });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    const newToken = signUserToken(user, '7d');
+    setAuthCookie(res, newToken);
+
+    sendSecurityAlertEmail(user.email, 'Password Changed', getClientMeta(req)).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: 'Password changed successfully.',
+      token: newToken
+    });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to change password.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// Google OAuth Sign-In Endpoint
+// Google OAuth Sign-In Endpoint (Cryptographically Verified ID Token)
 // ─────────────────────────────────────────────────────────────
-router.post('/google', async (req, res) => {
+router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, res) => {
   try {
-    const { email, name, googleId } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, message: 'Google account email is required.' });
-    }
-
-    let user = await User.findOne({ email: email.toLowerCase().trim() });
-    const freePlan = await Plan.findOne({ slug: 'free' });
-
-    if (!user) {
-      user = await User.create({
-        name: name || email.split('@')[0],
-        email: email.toLowerCase().trim(),
-        role: 'free',
-        planId: freePlan ? freePlan._id : null,
-        planSlug: 'free',
-        isActive: true
+    const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+    if (!googleClientId) {
+      return res.status(503).json({
+        success: false,
+        message: 'Google Sign-In is not configured on this server.'
       });
     }
 
-    const token = jwt.sign(
-      {
-        userId: user._id,
-        email: user.email,
-        role: user.role,
-        isVip: user.isVip
-      },
-      JWT_SECRET,
-      { expiresIn: '30d' }
+    const rawIdToken = (req.body.idToken || req.body.credential || '').trim();
+    const verifyRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(rawIdToken)}`,
+      { signal: AbortSignal.timeout(5000) }
     );
+
+    if (!verifyRes.ok) {
+      return res.status(401).json({ success: false, message: 'Invalid or expired Google authentication token.' });
+    }
+
+    const tokenInfo = await verifyRes.json().catch(() => null);
+    if (!tokenInfo || tokenInfo.aud !== googleClientId) {
+      return res.status(401).json({ success: false, message: 'Google token audience mismatch.' });
+    }
+
+    const emailVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
+    const expiresAtMs = Number(tokenInfo.exp || 0) * 1000;
+    if (!emailVerified || !tokenInfo.email || (expiresAtMs && Date.now() > expiresAtMs)) {
+      return res.status(401).json({ success: false, message: 'Verified Google email required.' });
+    }
+
+    const normalizedEmail = String(tokenInfo.email).toLowerCase().trim();
+    let user = await User.findOne({
+      $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+    });
+
+    if (user && !isUserActive(user)) {
+      return res.status(403).json({ success: false, message: 'Your account is suspended or banned.' });
+    }
+
+    const freePlan = await getFreePlanCached();
+    if (!user) {
+      user = await User.create({
+        name: String(tokenInfo.name || normalizedEmail.split('@')[0]).slice(0, 60),
+        email: normalizedEmail,
+        role: 'free',
+        planId: freePlan ? freePlan._id : null,
+        planSlug: 'free',
+        isActive: true,
+        emailConfirmed: true,
+        tokenVersion: 0
+      });
+      adminCache.invalidate('admin:stats');
+    }
+
+    const token = signUserToken(user, '7d');
+    setAuthCookie(res, token);
 
     return res.json({
       success: true,
@@ -801,8 +860,8 @@ router.post('/google', async (req, res) => {
         planSlug: user.planSlug || 'free'
       }
     });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Google Sign-In verification failed.' });
   }
 });
 

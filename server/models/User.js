@@ -53,6 +53,14 @@ const UserSchema = new mongoose.Schema({
   IsActive: {
     type: Boolean
   },
+  tokenVersion: {
+    type: Number,
+    default: 0
+  },
+  passwordChangedAt: {
+    type: Date,
+    default: null
+  },
   isBanned: {
     type: Boolean,
     default: false,

@@ -107,6 +107,9 @@ export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate 
       });
       const data = await res.json();
       if (data.success) {
+        if (data.token) {
+          localStorage.setItem('savezonix_token', data.token);
+        }
         setPasswordStatus({ loading: false, success: 'Password changed successfully!', error: null });
         setCurrentPassword('');
         setNewPassword('');

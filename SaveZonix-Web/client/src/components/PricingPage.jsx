@@ -80,8 +80,10 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
           'Content-Type': 'application/json',
           Authorization: token ? `Bearer ${token}` : ''
         },
+        credentials: 'include',
         body: JSON.stringify({
           planId: plan._id || plan.id || plan.slug,
+          billingCycle,
           couponCode: appliedCoupon ? appliedCoupon.code : undefined,
           email: user?.email,
           name: user?.name

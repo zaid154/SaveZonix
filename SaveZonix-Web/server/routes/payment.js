@@ -1,59 +1,92 @@
 const express = require('express');
 const crypto = require('crypto');
-const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const AppConfig = require('../models/AppConfig');
 const Payment = require('../models/Payment');
 const User = require('../models/User');
 const Plan = require('../models/Plan');
 const Coupon = require('../models/Coupon');
 const { activateSubscription } = require('../services/subscriptionService');
+const {
+  authenticateToken,
+  optionalAuth,
+  isUserActive,
+  signUserToken,
+  setAuthCookie
+} = require('../middleware/auth');
+const { paymentLimiter } = require('../middleware/rateLimiter');
+const {
+  validateBody,
+  applyCouponSchema,
+  createOrderSchema,
+  verifyPaymentSchema
+} = require('../middleware/validate');
+const { timingSafeEqualStr } = require('../config/env');
+const { publicCache, adminCache } = require('../utils/cache');
 
 const router = express.Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'savezonix_default_jwt_secret';
-
-function optionalAuth(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-  if (!token) return next();
-
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (!err && decoded) {
-      req.user = decoded;
-    }
-    next();
-  });
-}
-
-function requireAuth(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-  if (!token) return res.status(401).json({ success: false, message: 'Authentication required' });
-
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err || !decoded) return res.status(403).json({ success: false, message: 'Invalid token' });
-    req.user = decoded;
-    next();
-  });
-}
 
 async function getRazorpayKeys() {
-  const config = await AppConfig.findOne();
+  const config = await AppConfig.findOne().lean();
   const keyId = (config && config.razorpayKeyId && config.razorpayKeyId.trim()) || process.env.RAZORPAY_KEY_ID || '';
   const keySecret = (config && config.razorpayKeySecret && config.razorpayKeySecret.trim()) || process.env.RAZORPAY_KEY_SECRET || '';
   return { keyId, keySecret, config };
 }
 
-// ─────────────────────────────────────────────────────────────
-// 1. Validate & Apply Coupon Code
-// ─────────────────────────────────────────────────────────────
-router.post('/apply-coupon', async (req, res) => {
-  try {
-    const { code, planId } = req.body;
-    if (!code) {
-      return res.status(400).json({ success: false, message: 'Coupon code is required' });
-    }
+async function resolvePlanFromDb(planIdOrSlug, billingCycleInput) {
+  let plan = null;
+  const normalizedInput = String(planIdOrSlug || '').trim();
 
-    const coupon = await Coupon.findOne({ code: code.toUpperCase().trim(), isActive: true });
+  if (normalizedInput) {
+    if (mongoose.Types.ObjectId.isValid(normalizedInput)) {
+      plan = await publicCache.getOrLoad(
+        `plan:id:${normalizedInput}`,
+        () => Plan.findById(normalizedInput).lean(),
+        { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+      );
+    }
+    if (!plan && !['monthly', 'annual', 'yearly', 'lifetime'].includes(normalizedInput.toLowerCase())) {
+      const slug = normalizedInput.toLowerCase();
+      plan = await publicCache.getOrLoad(
+        `plan:slug:${slug}`,
+        () => Plan.findOne({ slug }).lean(),
+        { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+      );
+    }
+  }
+
+  if (!plan) {
+    plan = await publicCache.getOrLoad(
+      'plan:slug:pro',
+      () => Plan.findOne({ slug: 'pro' }).lean(),
+      { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+    );
+  }
+  return plan;
+}
+
+function computeServerPrice({ plan, config, billingCycle }) {
+  const cycle = String(billingCycle || plan?.billingPeriod || 'monthly').toLowerCase();
+  if (cycle === 'lifetime') {
+    const lifetimePrice = Number(config?.vipLifetimePriceINR) || (Number(plan?.priceINR || 99) * 20);
+    return { basePrice: lifetimePrice, billingPeriod: 'lifetime' };
+  }
+  if (cycle === 'yearly' || cycle === 'annual') {
+    const yearlyPrice = Math.round(Number(plan?.priceINR || config?.vipMonthlyPriceINR || 99) * 12 * 0.8);
+    return { basePrice: yearlyPrice, billingPeriod: 'yearly' };
+  }
+  return { basePrice: Number(plan?.priceINR || config?.vipMonthlyPriceINR || 99), billingPeriod: 'monthly' };
+}
+
+// ─────────────────────────────────────────────────────────────
+// 1. Validate & Preview Coupon Code
+// ─────────────────────────────────────────────────────────────
+router.post('/apply-coupon', paymentLimiter, optionalAuth, validateBody(applyCouponSchema), async (req, res) => {
+  try {
+    const rawCode = (req.body.code || req.body.couponCode || '').toUpperCase().trim();
+    const { planId, billingCycle } = req.body;
+
+    const coupon = await Coupon.findOne({ code: rawCode, isActive: true }).lean();
     if (!coupon) {
       return res.status(404).json({ success: false, message: 'Invalid or inactive coupon code' });
     }
@@ -66,15 +99,15 @@ router.post('/apply-coupon', async (req, res) => {
       return res.status(400).json({ success: false, message: 'This coupon code usage limit has been reached' });
     }
 
-    let plan = null;
-    if (planId) {
-      plan = await Plan.findById(planId);
-      if (!plan) plan = await Plan.findOne({ slug: planId });
+    if (req.user && Array.isArray(coupon.redeemedBy) && coupon.redeemedBy.some((id) => String(id) === String(req.user.userId))) {
+      return res.status(400).json({ success: false, message: 'You have already used this coupon code.' });
     }
 
-    const originalPrice = plan ? plan.priceINR : 99;
-    let discountAmount = 0;
+    const config = await AppConfig.findOne().lean();
+    const plan = planId ? await resolvePlanFromDb(planId, billingCycle) : null;
+    const { basePrice: originalPrice } = computeServerPrice({ plan, config, billingCycle });
 
+    let discountAmount = 0;
     if (coupon.discountType === 'percentage') {
       discountAmount = (originalPrice * coupon.discountValue) / 100;
     } else {
@@ -92,17 +125,20 @@ router.post('/apply-coupon', async (req, res) => {
       discountAmount: Math.round(discountAmount * 100) / 100,
       finalPrice
     });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to validate coupon code' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// 2. Create Razorpay Order from Dynamic DB Plan
+// 2. Create Razorpay Order from Dynamic DB Plan (Atomic Coupon Claim)
 // ─────────────────────────────────────────────────────────────
-router.post('/create-order', optionalAuth, async (req, res) => {
+router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOrderSchema), async (req, res) => {
+  let claimedCouponId = null;
+  let claimedUserId = null;
+
   try {
-    const { planId = 'pro', plan: legacyPlanName, email, name, couponCode } = req.body;
+    const { planId, plan: legacyPlanName, email, name, couponCode, billingCycle } = req.body;
     const { keyId, keySecret, config } = await getRazorpayKeys();
 
     if (!keyId || !keySecret) {
@@ -111,74 +147,107 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       });
     }
 
-    // Lookup plan from DB
-    let plan = null;
-    if (planId) {
-      if (planId.match(/^[0-9a-fA-F]{24}$/)) {
-        plan = await Plan.findById(planId);
-      }
-      if (!plan) {
-        plan = await Plan.findOne({ slug: planId.toLowerCase() });
-      }
-    }
-    if (!plan && legacyPlanName) {
-      plan = await Plan.findOne({ slug: legacyPlanName.toLowerCase() });
-    }
-    if (!plan) {
-      plan = await Plan.findOne({ slug: 'pro' }) || {
-        _id: null,
-        name: 'Pro',
-        slug: 'pro',
-        priceINR: 99,
-        billingPeriod: 'monthly'
-      };
+    const effectiveCycle = billingCycle
+      || (['monthly', 'annual', 'yearly', 'lifetime'].includes(String(legacyPlanName || '').toLowerCase())
+          ? String(legacyPlanName).toLowerCase()
+          : 'monthly');
+
+    const plan = await resolvePlanFromDb(planId || legacyPlanName, effectiveCycle);
+    if (!plan || !plan._id) {
+      return res.status(404).json({ error: 'Selected subscription plan not found.' });
     }
 
-    let finalPriceINR = plan.priceINR;
-
-    // Apply Coupon if provided
-    let appliedCoupon = null;
-    if (couponCode) {
-      const coupon = await Coupon.findOne({ code: couponCode.toUpperCase().trim(), isActive: true });
-      if (coupon && (!coupon.expiresAt || new Date(coupon.expiresAt) > new Date()) && coupon.usedCount < coupon.maxUses) {
-        appliedCoupon = coupon;
-        let discount = coupon.discountType === 'percentage'
-          ? (finalPriceINR * coupon.discountValue) / 100
-          : coupon.discountValue;
-        finalPriceINR = Math.max(1, finalPriceINR - discount); // Razorpay minimum order amount is ₹1
-      }
+    if (Number(plan.priceINR) <= 0) {
+      return res.status(400).json({ error: 'Free plans do not require payment.' });
     }
 
+    // Resolve authenticated user safely without allowing guest spoofing of existing password-protected accounts
     let user = null;
     if (req.user && req.user.userId) {
       user = await User.findById(req.user.userId);
-    }
-    if (!user && email) {
-      user = await User.findOne({ email: email.toLowerCase() });
-      if (!user) {
+      if (!user || !isUserActive(user)) {
+        return res.status(403).json({ error: 'Account unavailable for billing.' });
+      }
+    } else if (email) {
+      const normalizedEmail = email.toLowerCase().trim();
+      const existing = await User.findOne({
+        $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
+      });
+      if (existing) {
+        if (existing.password || existing.PasswordHash || String(existing.role || '').toLowerCase() === 'admin') {
+          return res.status(401).json({ error: 'An account with this email already exists. Please sign in first to upgrade.' });
+        }
+        if (!isUserActive(existing)) {
+          return res.status(403).json({ error: 'Account is suspended or banned.' });
+        }
+        user = existing;
+      } else {
+        const freePlan = await Plan.findOne({ slug: 'free' }).lean();
         user = await User.create({
-          name: name || email.split('@')[0],
-          email: email.toLowerCase(),
+          name: (name || normalizedEmail.split('@')[0]).slice(0, 60),
+          email: normalizedEmail,
           role: 'free',
-          isVip: false
+          planId: freePlan ? freePlan._id : null,
+          planSlug: 'free',
+          isActive: true,
+          isVip: false,
+          tokenVersion: 0
         });
       }
     }
 
     if (!user) {
-      return res.status(400).json({ error: 'User account or email is required to initiate payment.' });
+      return res.status(401).json({ error: 'Please sign in before creating a payment order.' });
+    }
+
+    const { basePrice, billingPeriod } = computeServerPrice({ plan, config, billingCycle: effectiveCycle });
+    let finalPriceINR = basePrice;
+
+    // Atomic singleflight DB coupon reservation (prevents parallel coupon reuse / maxUses race condition)
+    let appliedCoupon = null;
+    if (couponCode) {
+      const normalizedCode = String(couponCode).toUpperCase().trim();
+      const now = new Date();
+      const claimed = await Coupon.findOneAndUpdate(
+        {
+          code: normalizedCode,
+          isActive: true,
+          $expr: { $lt: ['$usedCount', '$maxUses'] },
+          redeemedBy: { $ne: user._id },
+          $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }]
+        },
+        {
+          $inc: { usedCount: 1 },
+          $addToSet: { redeemedBy: user._id }
+        },
+        { new: true }
+      );
+
+      if (!claimed) {
+        return res.status(400).json({ error: 'Coupon code is invalid, expired, exhausted, or already redeemed on your account.' });
+      }
+
+      appliedCoupon = claimed;
+      claimedCouponId = claimed._id;
+      claimedUserId = user._id;
+
+      const discount = claimed.discountType === 'percentage'
+        ? (finalPriceINR * claimed.discountValue) / 100
+        : claimed.discountValue;
+      finalPriceINR = Math.max(1, Math.round((finalPriceINR - discount) * 100) / 100);
     }
 
     const authHeader = 'Basic ' + Buffer.from(`${keyId}:${keySecret}`).toString('base64');
     const orderPayload = {
-      amount: Math.round(finalPriceINR * 100), // amount in paise
+      amount: Math.round(finalPriceINR * 100),
       currency: 'INR',
       receipt: `sz_${Date.now()}_${user._id.toString().slice(-4)}`,
       notes: {
         userId: user._id.toString(),
         userEmail: user.email,
-        planId: plan._id ? plan._id.toString() : plan.slug,
+        planId: plan._id.toString(),
         planSlug: plan.slug,
+        billingPeriod,
         couponCode: appliedCoupon ? appliedCoupon.code : ''
       }
     };
@@ -189,11 +258,18 @@ router.post('/create-order', optionalAuth, async (req, res) => {
         'Authorization': authHeader,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify(orderPayload)
+      body: JSON.stringify(orderPayload),
+      signal: AbortSignal.timeout(15000)
     });
 
-    const rzpOrder = await rzpResponse.json();
-    if (!rzpResponse.ok) {
+    const rzpOrder = await rzpResponse.json().catch(() => ({}));
+    if (!rzpResponse.ok || !rzpOrder.id) {
+      if (claimedCouponId && claimedUserId) {
+        await Coupon.findByIdAndUpdate(claimedCouponId, {
+          $inc: { usedCount: -1 },
+          $pull: { redeemedBy: claimedUserId }
+        }).catch(() => {});
+      }
       return res.status(502).json({
         error: rzpOrder.error?.description || 'Failed to create Razorpay order'
       });
@@ -208,13 +284,10 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       amount: finalPriceINR,
       currency: 'INR',
       plan: plan.slug,
+      billingPeriod,
       couponCode: appliedCoupon ? appliedCoupon.code : null,
       status: 'pending'
     });
-
-    if (appliedCoupon) {
-      await Coupon.findByIdAndUpdate(appliedCoupon._id, { $inc: { usedCount: 1 } });
-    }
 
     return res.json({
       success: true,
@@ -226,6 +299,7 @@ router.post('/create-order', optionalAuth, async (req, res) => {
         id: plan._id,
         name: plan.name,
         slug: plan.slug,
+        billingPeriod,
         priceINR: finalPriceINR
       },
       user: {
@@ -235,29 +309,42 @@ router.post('/create-order', optionalAuth, async (req, res) => {
       }
     });
   } catch (err) {
+    if (claimedCouponId && claimedUserId) {
+      await Coupon.findByIdAndUpdate(claimedCouponId, {
+        $inc: { usedCount: -1 },
+        $pull: { redeemedBy: claimedUserId }
+      }).catch(() => {});
+    }
     console.error('[Payment] create-order error:', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Payment initialization failed' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// 3. Verify Payment & Activate Plan
+// 3. Verify Payment & Activate Plan (Idempotent, DB-Authoritative, Timing-Safe)
 // ─────────────────────────────────────────────────────────────
-router.post('/verify', async (req, res) => {
+router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentSchema), async (req, res) => {
   try {
     const {
       razorpay_order_id,
       razorpay_payment_id,
       razorpay_signature,
-      planId,
-      userId,
-      userEmail,
       method = 'UPI / Cards'
     } = req.body;
 
     const { keySecret } = await getRazorpayKeys();
     if (!keySecret) {
-      return res.status(500).json({ error: 'Razorpay secret key is missing' });
+      return res.status(503).json({ error: 'Razorpay secret key is not configured.' });
+    }
+
+    const existingPayment = await Payment.findOne({ orderId: razorpay_order_id });
+    if (!existingPayment) {
+      return res.status(404).json({ error: 'Order record not found.' });
+    }
+
+    // If caller is authenticated, verify they own this order
+    if (req.user && String(existingPayment.userId) !== String(req.user.userId) && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Forbidden: Order belongs to a different account.' });
     }
 
     const textToSign = `${razorpay_order_id}|${razorpay_payment_id}`;
@@ -266,68 +353,78 @@ router.post('/verify', async (req, res) => {
       .update(textToSign)
       .digest('hex');
 
-    if (expectedSignature !== razorpay_signature) {
-      await Payment.findOneAndUpdate(
-        { orderId: razorpay_order_id },
-        { status: 'failed', updatedAt: new Date() }
-      );
+    if (!timingSafeEqualStr(expectedSignature, razorpay_signature.toLowerCase())) {
+      if (existingPayment.status === 'pending') {
+        await Payment.findOneAndUpdate(
+          { _id: existingPayment._id, status: 'pending' },
+          { status: 'failed', updatedAt: new Date() }
+        );
+      }
       return res.status(400).json({ error: 'Invalid payment signature. Verification failed.' });
     }
 
-    let user = null;
-    if (userId) user = await User.findById(userId);
-    if (!user && userEmail) user = await User.findOne({ email: userEmail.toLowerCase() });
-
-    if (!user) {
-      return res.status(404).json({ error: 'User account not found' });
+    const user = await User.findById(existingPayment.userId);
+    if (!user || !isUserActive(user)) {
+      return res.status(403).json({ error: 'User account unavailable.' });
     }
 
-    // Resolve plan
-    let plan = null;
-    if (planId) {
-      if (planId.match(/^[0-9a-fA-F]{24}$/)) plan = await Plan.findById(planId);
-      if (!plan) plan = await Plan.findOne({ slug: planId });
+    // Prevent unauthenticated session hijacking for existing password-protected / admin accounts
+    if (!req.user && (user.password || user.PasswordHash || String(user.role || '').toLowerCase() === 'admin')) {
+      return res.status(401).json({ error: 'Please sign in to complete verification for your account.' });
+    }
+
+    // Derive plan strictly from DB Payment record (never client req.body)
+    let plan = existingPayment.planId ? await Plan.findById(existingPayment.planId) : null;
+    if (!plan && existingPayment.plan) {
+      plan = await Plan.findOne({ slug: String(existingPayment.plan).toLowerCase() });
     }
     if (!plan) {
       plan = await Plan.findOne({ slug: 'pro' });
     }
+    if (!plan) {
+      return res.status(500).json({ error: 'Associated subscription plan record missing.' });
+    }
 
-    // Activate subscription via subscription service
-    const { expiryDate } = await activateSubscription(user._id, plan._id, plan.billingPeriod);
-
-    const payment = await Payment.findOneAndUpdate(
-      { orderId: razorpay_order_id },
+    // Atomic compare-and-set prevents duplicate replay extensions of VIP duration
+    const updatedPayment = await Payment.findOneAndUpdate(
+      { _id: existingPayment._id, status: { $ne: 'completed' } },
       {
-        paymentId: razorpay_payment_id,
-        razorpaySignature: razorpay_signature,
-        status: 'completed',
-        paymentMethod: method,
-        updatedAt: new Date()
+        $set: {
+          paymentId: razorpay_payment_id,
+          razorpaySignature: razorpay_signature,
+          status: 'completed',
+          paymentMethod: String(method).slice(0, 60),
+          updatedAt: new Date()
+        }
       },
       { new: true }
     );
 
-    const token = jwt.sign(
-      {
-        userId: user._id,
-        email: user.email,
-        role: 'premium',
-        planSlug: plan.slug,
-        isVip: true
-      },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
+    let expiryDate = user.vipExpiresAt;
+    if (updatedPayment) {
+      const activation = await activateSubscription(
+        user._id,
+        plan._id,
+        existingPayment.billingPeriod || plan.billingPeriod || 'monthly'
+      );
+      expiryDate = activation.expiryDate;
+      adminCache.invalidatePrefix('admin:');
+    }
+
+    const refreshedUser = await User.findById(user._id);
+    const token = signUserToken(refreshedUser, '7d');
+    setAuthCookie(res, token);
 
     return res.json({
       success: true,
+      alreadyVerified: !updatedPayment,
       token,
       user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        role: 'premium',
-        isVip: true,
+        id: refreshedUser._id,
+        name: refreshedUser.name,
+        email: refreshedUser.email,
+        role: refreshedUser.role,
+        isVip: refreshedUser.isVip,
         plan: {
           id: plan._id,
           name: plan.name,
@@ -339,35 +436,45 @@ router.post('/verify', async (req, res) => {
       payment: {
         orderId: razorpay_order_id,
         paymentId: razorpay_payment_id,
-        amount: payment?.amount || plan.priceINR
+        amount: existingPayment.amount
       }
     });
   } catch (err) {
     console.error('[Payment] verify error:', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Payment verification failed' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
-// 4. Webhook Listener (order.paid, payment.captured, subscription.charged)
+// 4. Webhook Listener (Mandatory Raw-Body HMAC Signature Verification)
 // ─────────────────────────────────────────────────────────────
 router.post('/webhook', async (req, res) => {
   try {
     const { keySecret } = await getRazorpayKeys();
-    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || keySecret;
-    const webhookSignature = req.headers['x-razorpay-signature'];
+    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || keySecret || '').trim();
+    const webhookSignature = typeof req.headers['x-razorpay-signature'] === 'string'
+      ? req.headers['x-razorpay-signature'].trim()
+      : '';
 
-    if (webhookSecret && webhookSignature) {
-      const shasum = crypto.createHmac('sha256', webhookSecret);
-      shasum.update(JSON.stringify(req.body));
-      const digest = shasum.digest('hex');
-      if (digest !== webhookSignature) {
-        return res.status(400).json({ error: 'Invalid webhook signature' });
-      }
+    if (!webhookSecret || !webhookSignature) {
+      return res.status(401).json({ error: 'Missing required webhook verification signature.' });
     }
 
-    const event = req.body.event;
-    console.log(`[Payment Webhook] 🔔 Received event: ${event}`);
+    const rawPayload = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody
+      : Buffer.from(JSON.stringify(req.body || {}));
+
+    const expectedDigest = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(rawPayload)
+      .digest('hex');
+
+    if (!timingSafeEqualStr(expectedDigest, webhookSignature.toLowerCase())) {
+      return res.status(400).json({ error: 'Invalid webhook signature' });
+    }
+
+    const event = req.body?.event;
+    console.log(`[Payment Webhook] Verified event: ${event}`);
 
     if (event === 'payment.captured' || event === 'order.paid') {
       const paymentEntity = req.body.payload?.payment?.entity;
@@ -375,19 +482,28 @@ router.post('/webhook', async (req, res) => {
       const paymentId = paymentEntity?.id;
 
       if (orderId) {
-        const payment = await Payment.findOne({ orderId });
-        if (payment && payment.status !== 'completed') {
-          payment.status = 'completed';
-          payment.paymentId = paymentId;
-          payment.updatedAt = new Date();
-          await payment.save();
-
-          if (payment.userId && payment.planId) {
-            const plan = await Plan.findById(payment.planId);
-            if (plan) {
-              await activateSubscription(payment.userId, plan._id, plan.billingPeriod);
-              console.log(`[Payment Webhook] ⚡ Activated subscription for user ${payment.userEmail} on plan ${plan.name}`);
+        const payment = await Payment.findOneAndUpdate(
+          { orderId, status: { $ne: 'completed' } },
+          {
+            $set: {
+              status: 'completed',
+              paymentId: paymentId || undefined,
+              updatedAt: new Date()
             }
+          },
+          { new: true }
+        );
+
+        if (payment && payment.userId && payment.planId) {
+          const plan = await Plan.findById(payment.planId);
+          if (plan) {
+            await activateSubscription(
+              payment.userId,
+              plan._id,
+              payment.billingPeriod || plan.billingPeriod || 'monthly'
+            );
+            adminCache.invalidatePrefix('admin:');
+            console.log(`[Payment Webhook] Activated subscription for ${payment.userEmail} on ${plan.name}`);
           }
         }
       }
@@ -396,25 +512,26 @@ router.post('/webhook', async (req, res) => {
     return res.json({ status: 'ok' });
   } catch (err) {
     console.error('[Payment Webhook] Error:', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // 5. Invoices / Payment History for User Dashboard
 // ─────────────────────────────────────────────────────────────
-router.get('/invoices', requireAuth, async (req, res) => {
+router.get('/invoices', authenticateToken, async (req, res) => {
   try {
     const payments = await Payment.find({ userId: req.user.userId, status: 'completed' })
       .sort({ createdAt: -1 })
-      .limit(20);
+      .limit(20)
+      .lean();
 
     return res.json({
       success: true,
       invoices: payments
     });
-  } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to retrieve invoices' });
   }
 });
 

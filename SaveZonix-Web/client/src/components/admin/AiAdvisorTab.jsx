@@ -9,9 +9,9 @@ export default function AiAdvisorTab({ adminToken }) {
   const [scanningSites, setScanningSites] = useState(false);
 
   function getHeaders() {
+    const token = adminToken || localStorage.getItem('savezonix_token') || '';
     return {
-      'x-admin-key': 'savezonix_admin_2026',
-      ...(adminToken ? { 'Authorization': `Bearer ${adminToken}` } : {})
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
     };
   }
 

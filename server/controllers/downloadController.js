@@ -1,22 +1,31 @@
-const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
 const https = require('https');
 const http = require('http');
+const mongoose = require('mongoose');
 const downloadManager = require('../services/DownloadManager');
 const mediaResolver = require('../services/MediaResolver');
 const ffmpegService = require('../services/FFmpegService');
 const DownloadHistory = require('../models/DownloadHistory');
 const { signStreamUrl, verifyStreamToken } = require('../utils/signedUrls');
 const { recordUsageLog } = require('../middleware/enforceDownloadLimits');
+const { getClientIp } = require('../middleware/auth');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { escapeRegex, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
+const { adminCache } = require('../utils/cache');
+
+const ALLOWED_PROXY_HOSTS = [
+  'googlevideo.com',
+  'youtube.com',
+  'ytimg.com',
+  'google.com',
+  'gvt1.com',
+  'ggpht.com',
+  'piped.private.coffee',
+  'kavin.rocks',
+  'adminforge.de'
+];
 
 function sanitizeFileName(name) {
-  if (!name) return 'media_' + Date.now();
-  return name
-    .replace(/[\\/:*?"<>|]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .substring(0, 150);
+  return sanitizeHeaderFilename(name, 'media_' + Date.now());
 }
 
 /**
@@ -25,16 +34,16 @@ function sanitizeFileName(name) {
 async function startDownload(req, res) {
   try {
     const { url, quality = '1080p', resolution, format = 'mp4' } = req.body;
-    if (!url) {
-      return res.status(400).json({ success: false, message: 'URL is required' });
+    const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+    if (!urlCheck.valid) {
+      return res.status(400).json({ success: false, message: urlCheck.error });
     }
 
     const effectiveQuality = quality || resolution || format;
+    const verifiedUser = req.authMeta?.user || req.user || null;
 
-    // Start download in background and stream progress via Socket.IO
-    const downloadPromise = downloadManager.startDownload(url, effectiveQuality, req.user);
+    const downloadPromise = downloadManager.startDownload(urlCheck.url, effectiveQuality, verifiedUser);
 
-    // If client requested synchronous wait (e.g. CLI or automated tests):
     if (req.query?.sync === 'true') {
       const result = await downloadPromise;
       return res.json(result);
@@ -43,12 +52,12 @@ async function startDownload(req, res) {
     return res.json({
       success: true,
       message: 'Turbo download initiated.',
-      url,
+      url: urlCheck.url,
       quality: effectiveQuality
     });
   } catch (err) {
     console.error('[DownloadController] startDownload error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: err.message || 'Download failed' });
   }
 }
 
@@ -57,44 +66,83 @@ async function startDownload(req, res) {
  */
 async function resolveMedia(req, res) {
   try {
-    let { url } = req.body;
-    if (typeof url === 'object' && url !== null) {
-      url = url.url || '';
-    }
-    if (!url) {
-      return res.status(400).json({ success: false, message: 'Media URL is required' });
+    const url = typeof req.body.url === 'string' ? req.body.url : '';
+    const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+    if (!urlCheck.valid) {
+      return res.status(400).json({ success: false, message: urlCheck.error });
     }
 
-    const metadata = await mediaResolver.resolveVideo(url);
+    const metadata = await mediaResolver.resolveVideo(urlCheck.url);
     return res.json({ success: true, ...metadata });
   } catch (err) {
     console.error('[DownloadController] resolveMedia error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: err.message || 'Failed to resolve media' });
   }
 }
 
 /**
  * GET /api/downloads/history
+ * Strictly scoped to authenticated user's own history OR current guest IP without leaking PII.
  */
 async function getHistory(req, res) {
   try {
-    const page = Math.max(1, parseInt(req.query.page || '1', 10));
-    const limit = Math.max(1, parseInt(req.query.limit || '25', 10));
-    const search = (req.query.search || '').trim();
-
-    const query = {};
-    if (search) {
-      query.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { fileName: { $regex: search, $options: 'i' } }
-      ];
+    if (req.authError) {
+      return res.status(req.authError.status).json({
+        success: false,
+        code: req.authError.code,
+        message: req.authError.error
+      });
     }
 
+    const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '25', 10) || 25));
+    const safeSearch = escapeRegex(String(req.query.search || ''), 80);
+
+    const conditions = [];
+
+    if (req.user) {
+      const userIdStr = String(req.user.userId);
+      const idVariants = [userIdStr];
+      if (mongoose.Types.ObjectId.isValid(userIdStr)) {
+        idVariants.push(new mongoose.Types.ObjectId(userIdStr));
+      }
+      conditions.push({
+        $or: [
+          { userId: { $in: idVariants } },
+          { userId: null, userEmail: req.user.email }
+        ]
+      });
+    } else {
+      const clientIp = getClientIp(req);
+      conditions.push({
+        userId: null,
+        downloadType: 'guest',
+        ipAddress: clientIp
+      });
+    }
+
+    if (safeSearch) {
+      conditions.push({
+        $or: [
+          { title: { $regex: safeSearch, $options: 'i' } },
+          { fileName: { $regex: safeSearch, $options: 'i' } }
+        ]
+      });
+    }
+
+    const query = conditions.length === 1 ? conditions[0] : { $and: conditions };
+
     const total = await DownloadHistory.countDocuments(query);
-    const history = await DownloadHistory.find(query)
+    let findQuery = DownloadHistory.find(query)
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit);
+
+    if (!req.user) {
+      findQuery = findQuery.select('-ipAddress -userEmail -userId');
+    }
+
+    const history = await findQuery.lean();
 
     return res.json({
       success: true,
@@ -105,60 +153,126 @@ async function getHistory(req, res) {
     });
   } catch (err) {
     console.error('[DownloadController] getHistory error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Failed to retrieve download history' });
   }
 }
 
 /**
- * DELETE /api/downloads/:id
+ * DELETE /api/downloads/history/:id
+ * Verifies ownership before deletion.
  */
 async function deleteHistoryItem(req, res) {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid history item ID' });
+    }
+
+    const item = await DownloadHistory.findById(id);
+    if (!item) {
+      return res.status(404).json({ success: false, message: 'History item not found' });
+    }
+
+    const isAdmin = req.user && req.user.role === 'admin';
+    if (!isAdmin) {
+      if (req.user) {
+        const ownsById = item.userId && String(item.userId) === String(req.user.userId);
+        const ownsByEmail = !item.userId && item.userEmail && item.userEmail.toLowerCase() === req.user.email;
+        if (!ownsById && !ownsByEmail) {
+          return res.status(403).json({ success: false, message: 'Forbidden: You do not own this download record' });
+        }
+      } else {
+        const clientIp = getClientIp(req);
+        const ownsGuest = item.userId === null && item.downloadType === 'guest' && item.ipAddress === clientIp;
+        if (!ownsGuest) {
+          return res.status(403).json({ success: false, message: 'Authentication required to delete this record' });
+        }
+      }
+    }
+
     await DownloadHistory.findByIdAndDelete(id);
+    adminCache.invalidate('admin:stats');
     return res.json({ success: true, message: 'Item deleted from history.' });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Failed to delete history item' });
   }
 }
 
 /**
  * POST /api/downloads/record (telemetry)
+ * Strictly derives identity from verified req.user (never trusts client-sent userId/userEmail/role/ipAddress).
  */
 async function recordDownloadTelemetry(req, res) {
   try {
-    const doc = new DownloadHistory(req.body);
+    const body = req.body || {};
+    const title = String(body.title || body.fileName || '').trim().slice(0, 240);
+    const fileName = sanitizeHeaderFilename(body.fileName || body.title || 'download.mp4', 'download.mp4');
+    if (!title && !body.fileName) {
+      return res.status(400).json({ success: false, message: 'fileName or title is required' });
+    }
+
+    const clientIp = getClientIp(req);
+    const isAuthed = Boolean(req.user);
+    const downloadType = isAuthed
+      ? (req.user.role === 'admin' ? 'admin' : 'user')
+      : 'guest';
+
+    const doc = new DownloadHistory({
+      taskId: typeof body.taskId === 'string' ? body.taskId.slice(0, 80) : null,
+      title: title || fileName,
+      thumbnailUrl: sanitizeHttpUrl(body.thumbnailUrl),
+      fileName,
+      downloadType,
+      downloadSource: body.downloadSource === 'extension' ? 'extension' : (body.downloadSource === 'desktop' ? 'desktop' : 'web'),
+      source: body.source === 'extension' ? 'extension' : 'web',
+      originalUrl: sanitizeHttpUrl(body.originalUrl),
+      platform: String(body.platform || 'Web Stream').slice(0, 40),
+      quality: String(body.quality || '1080p').slice(0, 24),
+      fileSize: Math.max(0, Number(body.fileSize) || 0),
+      downloadSpeedMBps: Math.max(0, Number(body.downloadSpeedMBps) || 0),
+      peakSpeedMBps: Math.max(0, Number(body.peakSpeedMBps) || 0),
+      format: String(body.format || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'mp4',
+      status: ['Completed', 'Failed', 'Downloading', 'Corrupted', 'Cancelled'].includes(body.status) ? body.status : 'Completed',
+      userId: isAuthed ? req.user.userId : null,
+      userEmail: isAuthed ? req.user.email : 'Guest',
+      ipAddress: clientIp
+    });
+
     await doc.save();
+    adminCache.invalidate('admin:stats');
+    adminCache.invalidate('admin:diagnostics');
     return res.json({ success: true, id: doc._id });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Failed to record download telemetry' });
   }
 }
 
 /**
  * POST /api/downloads/stream
- * Resolves media and returns direct stream URLs for client-side download (cloud-safe)
+ * Resolves media and returns HMAC-signed stream URLs (cloud-safe, quota enforced)
  */
 async function streamDownload(req, res) {
   try {
-    let { url, quality = '1080p' } = req.body;
-    if (typeof url === 'object' && url !== null) {
-      url = url.url || '';
-    }
-    if (!url) {
-      return res.status(400).json({ success: false, message: 'URL is required' });
+    const url = typeof req.body.url === 'string' ? req.body.url : '';
+    const quality = String(req.body.quality || '1080p');
+    const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+    if (!urlCheck.valid) {
+      return res.status(400).json({ success: false, message: urlCheck.error });
     }
 
-    const streamData = await mediaResolver.resolveSpecificStream(url, quality);
+    const streamData = await mediaResolver.resolveSpecificStream(urlCheck.url, quality);
     const safeTitle = sanitizeFileName(streamData.title);
 
     const targetUrl = streamData.type === 'audio' ? streamData.stream.url : streamData.videoStream.url;
-    const signedData = signStreamUrl(targetUrl, quality);
+    const hasAudio = streamData.videoStream?.hasAudio || false;
+    const boundAudioUrl = (streamData.type === 'video' && !hasAudio && streamData.audioStream?.url)
+      ? streamData.audioStream.url
+      : '';
+    const signedData = signStreamUrl(targetUrl, quality, 15, boundAudioUrl);
 
-    // Record verified usage to UsageLog
     if (req.authMeta) {
       await recordUsageLog(req.authMeta, {
-        url,
+        url: urlCheck.url,
         platform: streamData.platform || 'YouTube',
         quality,
         format: streamData.type === 'audio' ? 'mp3' : 'mp4',
@@ -187,7 +301,6 @@ async function streamDownload(req, res) {
         quota: quotaMeta
       });
     } else {
-      const hasAudio = streamData.videoStream?.hasAudio || false;
       return res.json({
         success: true,
         type: 'video',
@@ -205,15 +318,14 @@ async function streamDownload(req, res) {
     }
   } catch (err) {
     console.error('[DownloadController] streamDownload error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: err.message || 'Failed to prepare stream' });
   }
 }
 
 /**
- * Helper to pipe a remote stream from YouTube CDN to the Express response,
- * following redirects internally (up to 5 hops).
+ * Helper to pipe a remote stream from allowed CDN edges with redirect target SSRF re-validation.
  */
-function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
+async function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
   if (redirectCount > 5) {
     if (!res.headersSent) {
       return res.status(502).json({ success: false, message: 'Too many redirects from CDN edge' });
@@ -221,16 +333,18 @@ function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
     return;
   }
 
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(targetUrl);
-  } catch (e) {
+  const check = await validateExternalUrl(targetUrl, {
+    allowedHosts: ALLOWED_PROXY_HOSTS,
+    resolveDns: true
+  });
+  if (!check.valid) {
     if (!res.headersSent) {
-      return res.status(400).json({ success: false, message: 'Invalid remote URL' });
+      return res.status(403).json({ success: false, message: check.error || 'Redirect target forbidden' });
     }
     return;
   }
 
+  const parsedUrl = check.parsed;
   const client = parsedUrl.protocol === 'https:' ? https : http;
   const reqHeaders = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -250,18 +364,25 @@ function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
     method: 'GET',
     headers: reqHeaders
   }, (proxyRes) => {
-    // Follow 3xx redirects internally
     if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
-      proxyRes.resume(); // consume response data to free up memory
-      return pipeRemoteStream(proxyRes.headers.location, req, res, fileName, redirectCount + 1);
+      proxyRes.resume();
+      let nextUrl;
+      try {
+        nextUrl = new URL(proxyRes.headers.location, check.url).toString();
+      } catch {
+        if (!res.headersSent) {
+          return res.status(502).json({ success: false, message: 'Invalid redirect URL from CDN' });
+        }
+        return;
+      }
+      return pipeRemoteStream(nextUrl, req, res, fileName, redirectCount + 1);
     }
 
-    // Set download headers once connection is established
-    const asciiFilename = fileName.replace(/[^\x20-\x7E]/g, '_');
-    res.setHeader('Content-Disposition', `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    const safeName = sanitizeHeaderFilename(fileName, 'SaveZonix_Media.mp4');
+    const asciiFilename = safeName.replace(/[^\x20-\x7E]/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
     res.setHeader('Content-Type', proxyRes.headers['content-type'] || 'application/octet-stream');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Range');
 
     if (proxyRes.headers['content-length']) {
@@ -281,11 +402,10 @@ function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
   proxyReq.on('error', (err) => {
     console.error('[ProxyStream] Remote request error:', err.message);
     if (!res.headersSent) {
-      res.status(502).json({ success: false, message: 'Failed to stream from CDN: ' + err.message });
+      res.status(502).json({ success: false, message: 'Failed to stream from CDN edge' });
     }
   });
 
-  // 30s connection timeout for initial socket connection
   proxyReq.setTimeout(30000, () => {
     proxyReq.destroy(new Error('Connection timed out connecting to remote CDN'));
   });
@@ -299,81 +419,69 @@ function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0) {
 
 /**
  * GET /api/downloads/proxy-stream
- * Pipes a YouTube/Google CDN stream through the server to the browser with download headers.
- * Bypasses CORS and forces file download. Used by cloud deployments (Vercel + Render).
- * Query params: ?url=ENCODED_STREAM_URL&filename=ENCODED_FILENAME
+ * Enforces mandatory signed token, strict hostname matching, DNS SSRF checks, and safe Content-Disposition headers.
  */
 async function proxyStream(req, res) {
   try {
-    const streamUrl = req.query.url;
-    const audioUrl = req.query.audioUrl;
-    const fileName = decodeURIComponent(req.query.filename || 'download');
+    const streamUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const audioUrl = typeof req.query.audioUrl === 'string' ? req.query.audioUrl : '';
+    const quality = typeof req.query.quality === 'string' ? req.query.quality : '1080p';
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+
+    let rawFilename = 'download';
+    try {
+      rawFilename = req.query.filename ? decodeURIComponent(String(req.query.filename)) : 'download';
+    } catch {
+      rawFilename = String(req.query.filename || 'download');
+    }
+    const fileName = sanitizeHeaderFilename(rawFilename, 'SaveZonix_Media.mp4');
 
     if (!streamUrl) {
       return res.status(400).json({ success: false, message: 'Stream URL is required' });
     }
 
-    // Security: Only allow proxying from YouTube / Google CDN domains
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(streamUrl);
-    } catch {
-      return res.status(400).json({ success: false, message: 'Invalid stream URL' });
+    const urlCheck = await validateExternalUrl(streamUrl, {
+      allowedHosts: ALLOWED_PROXY_HOSTS,
+      resolveDns: true
+    });
+    if (!urlCheck.valid) {
+      return res.status(403).json({ success: false, message: urlCheck.error || 'Proxy not allowed for this domain' });
     }
 
-    const allowedHosts = [
-      'googlevideo.com',
-      'youtube.com',
-      'ytimg.com',
-      'google.com',
-      'gvt1.com',
-      'ggpht.com',
-      'piped.private.coffee',
-      'kavin.rocks',
-      'adminforge.de'
-    ];
-    const isAllowed = allowedHosts.some(h => parsedUrl.hostname.endsWith(h));
-    if (!isAllowed) {
-      return res.status(403).json({ success: false, message: 'Proxy not allowed for this domain' });
-    }
-
-    // Verify Signed Stream Token if present (prevents hotlinking & unauthorized stream bypass)
-    const token = req.query.token;
-    if (token) {
-      const verification = verifyStreamToken(streamUrl, req.query.quality || '720p', token);
-      if (!verification.valid) {
-        return res.status(403).json({
-          success: false,
-          code: 'INVALID_STREAM_SIGNATURE',
-          message: verification.error || 'Stream token is invalid or expired.'
-        });
+    if (audioUrl) {
+      const audioCheck = await validateExternalUrl(audioUrl, {
+        allowedHosts: ALLOWED_PROXY_HOSTS,
+        resolveDns: true
+      });
+      if (!audioCheck.valid) {
+        return res.status(403).json({ success: false, message: audioCheck.error || 'Audio proxy domain forbidden' });
       }
     }
 
-    if (req.method === 'OPTIONS') {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-      return res.sendStatus(204);
+    // Mandatory cryptographic stream signature check (prevents paywall & quota bypass + open proxy abuse)
+    const verification = verifyStreamToken(streamUrl, quality, token, audioUrl);
+    if (!verification.valid) {
+      return res.status(403).json({
+        success: false,
+        code: 'INVALID_STREAM_SIGNATURE',
+        message: verification.error || 'Valid signed stream token is required.'
+      });
     }
 
-    // When audioUrl is present, mux video + audio streams on the fly into MP4
     if (audioUrl) {
       try {
-        const parsedAudioUrl = new URL(audioUrl);
-        const isAudioAllowed = allowedHosts.some(h => parsedAudioUrl.hostname.endsWith(h));
-        if (isAudioAllowed) {
-          return await ffmpegService.muxStreamToResponse(streamUrl, audioUrl, res, fileName);
-        }
+        return await ffmpegService.muxStreamToResponse(streamUrl, audioUrl, res, fileName);
       } catch (muxErr) {
+        if (res.headersSent) return;
         console.warn('[ProxyStream] On-the-fly muxing failed, falling back to direct stream:', muxErr.message);
       }
     }
 
-    pipeRemoteStream(streamUrl, req, res, fileName, 0);
+    await pipeRemoteStream(streamUrl, req, res, fileName, 0);
   } catch (err) {
     console.error('[ProxyStream] Error:', err);
     if (!res.headersSent) {
-      res.status(500).json({ success: false, message: err.message });
+      res.status(500).json({ success: false, message: 'Proxy stream failed' });
     }
   }
 }

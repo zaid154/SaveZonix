@@ -1,22 +1,32 @@
+const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const mongoose = require('mongoose');
 const EmailLog = require('../models/EmailLog');
+const { ResilientCache } = require('../utils/cache');
+const { escapeHtml, sanitizeHttpUrl } = require('../utils/sanitize');
 
 let cachedTransporter = null;
 let lastConfigHash = '';
-let cachedBrevoSender = null; // { apiKey, email, expiresAt }
 
-// Verified fallback credentials ensuring high-availability email dispatch
-const DEFAULT_SMTP_USER = 'trendykart.app@gmail.com';
-const DEFAULT_SMTP_PASS = 'ziqyiszqfggqgrjm';
-const DEFAULT_BREVO_SENDER = 'zaidm1323@gmail.com';
+const brevoSenderCache = new ResilientCache({
+  name: 'brevo-sender',
+  maxEntries: 10,
+  defaultTtlMs: 30 * 60 * 1000,
+  defaultStaleTtlMs: 25 * 60 * 1000,
+  jitterRatio: 0.1
+});
+
+function getBrevoCacheKey(apiKey) {
+  const hash = crypto.createHash('sha256').update(String(apiKey || '')).digest('hex').slice(0, 16);
+  return `brevo-sender:${hash}`;
+}
 
 function getEmailConfig() {
-  const smtpUser = (process.env.SMTP_USER || process.env.SMTP_EMAIL || DEFAULT_SMTP_USER).trim();
-  const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || DEFAULT_SMTP_PASS).trim();
+  const smtpUser = (process.env.SMTP_USER || process.env.SMTP_EMAIL || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').trim();
   const smtpHost = (process.env.SMTP_HOST || process.env.SMTP_SERVER || 'smtp.gmail.com').trim();
   const smtpPort = Number(process.env.SMTP_PORT) || 587;
-  const smtpFrom = (process.env.SMTP_FROM || `SaveZonix <${smtpUser}>`).trim();
+  const smtpFrom = (process.env.SMTP_FROM || (smtpUser ? `SaveZonix <${smtpUser}>` : '')).trim();
   const brevoKey = (process.env.BREVO_API_KEY || '').trim();
   const brevoSender = (process.env.BREVO_SENDER_EMAIL || '').trim();
 
@@ -24,56 +34,47 @@ function getEmailConfig() {
 }
 
 /**
- * Resolve a validated sender address registered in the Brevo account.
- * Using an unverified address (e.g. an SMTP-only Gmail address) causes Brevo
- * to accept the API request (HTTP 201) and then asynchronously reject delivery.
+ * Resolve a validated sender address registered in the Brevo account with Singleflight coalescing.
  */
 async function resolveBrevoSender(config) {
   if (config.brevoSender) {
     return config.brevoSender;
   }
 
-  const now = Date.now();
-  if (
-    cachedBrevoSender &&
-    cachedBrevoSender.apiKey === config.brevoKey &&
-    cachedBrevoSender.expiresAt > now
-  ) {
-    return cachedBrevoSender.email;
-  }
+  const cacheKey = getBrevoCacheKey(config.brevoKey);
+  const resolved = await brevoSenderCache.getOrLoad(
+    cacheKey,
+    async () => {
+      try {
+        const res = await fetch('https://api.brevo.com/v3/senders', {
+          headers: {
+            accept: 'application/json',
+            'api-key': config.brevoKey,
+          },
+          signal: AbortSignal.timeout(4000),
+        });
 
-  try {
-    const res = await fetch('https://api.brevo.com/v3/senders', {
-      headers: {
-        accept: 'application/json',
-        'api-key': config.brevoKey,
-      },
-      signal: AbortSignal.timeout(4000),
-    });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const activeSenders = (data?.senders || []).filter((s) => s.active && s.email);
+          const preferred =
+            activeSenders.find((s) => !s.email.toLowerCase().endsWith('@gmail.com')) ||
+            activeSenders[0];
 
-    if (res.ok) {
-      const data = await res.json().catch(() => ({}));
-      const activeSenders = (data?.senders || []).filter((s) => s.active && s.email);
-      // Prefer a custom-domain verified sender if present, otherwise use the first active sender
-      const preferred =
-        activeSenders.find((s) => !s.email.toLowerCase().endsWith('@gmail.com')) ||
-        activeSenders[0];
-
-      if (preferred?.email) {
-        const resolved = preferred.email.trim();
-        cachedBrevoSender = {
-          apiKey: config.brevoKey,
-          email: resolved,
-          expiresAt: now + 30 * 60 * 1000,
-        };
-        return resolved;
+          if (preferred?.email) {
+            return preferred.email.trim();
+          }
+        }
+      } catch (err) {
+        console.warn('[Email Service] Could not query Brevo /v3/senders:', err.message);
       }
-    }
-  } catch (err) {
-    console.warn('[Email Service] Could not query Brevo /v3/senders:', err.message);
-  }
+      return null;
+    },
+    { skipCacheIf: (val) => !val }
+  );
 
-  return (process.env.ADMIN_EMAIL || DEFAULT_BREVO_SENDER).trim();
+  if (resolved) return resolved;
+  return (process.env.ADMIN_EMAIL || config.smtpUser || '').trim();
 }
 
 function getTransporter(config) {
@@ -211,7 +212,7 @@ async function sendEmail({ to, subject, text, html, templateType = 'register_otp
         });
 
         if (!res.ok) {
-          cachedBrevoSender = null; // Clear cache in case sender validation changed
+          brevoSenderCache.invalidate(getBrevoCacheKey(config.brevoKey));
           const errData = await res.json().catch(() => ({}));
           const detailedMsg = errData.message || errData.code || `Brevo HTTP ${res.status}`;
           throw new Error(detailedMsg);
@@ -256,15 +257,19 @@ async function sendEmail({ to, subject, text, html, templateType = 'register_otp
   throw deliveryError;
 }
 
-// Generate random 6-digit OTP
+// Generate cryptographically random 6-digit OTP
 function generateOtp() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 /**
- * Generate branded enterprise dark-mode HTML template with Monospace Code & 1-Click Magic Link
+ * Generate branded enterprise HTML template with Monospace Code & 1-Click Magic Link
  */
 function buildOtpEmailHtml({ code, title, action, isReset, magicLink }) {
+  const safeTitle = escapeHtml(title);
+  const safeAction = escapeHtml(action);
+  const safeCode = escapeHtml(code);
+  const safeMagicLink = magicLink ? escapeHtml(sanitizeHttpUrl(magicLink)) : '';
   const eyebrow = isReset ? 'ACCOUNT SECURITY' : 'ACCOUNT VERIFICATION';
   const magicButtonText = isReset ? 'Reset Password in 1-Click' : 'Verify Account in 1-Click';
   const footerNotice = isReset
@@ -276,7 +281,7 @@ function buildOtpEmailHtml({ code, title, action, isReset, magicLink }) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${title}</title>
+  <title>${safeTitle}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#f8fafc;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f8fafc;padding:44px 16px;">
@@ -303,21 +308,21 @@ function buildOtpEmailHtml({ code, title, action, isReset, magicLink }) {
         <tr>
           <td style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:34px 30px;box-shadow:0 4px 14px rgba(15,23,42,0.04);">
             <div style="color:#0284c7;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:10px;">${eyebrow}</div>
-            <h1 style="margin:0 0 12px;color:#0f172a;font-size:23px;font-weight:700;line-height:1.3;letter-spacing:-0.4px;">${title}</h1>
-            <p style="margin:0 0 22px;color:#475569;font-size:14.5px;line-height:1.6;">Use the 6-digit verification code below to ${action}. This code is valid for 10 minutes.</p>
+            <h1 style="margin:0 0 12px;color:#0f172a;font-size:23px;font-weight:700;line-height:1.3;letter-spacing:-0.4px;">${safeTitle}</h1>
+            <p style="margin:0 0 22px;color:#475569;font-size:14.5px;line-height:1.6;">Use the 6-digit verification code below to ${safeAction}. This code is valid for 10 minutes.</p>
             
             <!-- Monospace OTP Box -->
             <div style="margin:22px 0;padding:20px 16px;background-color:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;text-align:center;">
               <div style="margin-bottom:8px;color:#0369a1;font-size:11px;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;">One-Time Verification Code</div>
-              <div style="color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'SF Mono',Consolas,'Liberation Mono',Menlo,monospace;font-size:34px;font-weight:800;letter-spacing:10px;line-height:1;margin:8px 0;">${code}</div>
+              <div style="color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'SF Mono',Consolas,'Liberation Mono',Menlo,monospace;font-size:34px;font-weight:800;letter-spacing:10px;line-height:1;margin:8px 0;">${safeCode}</div>
               <div style="color:#64748b;font-size:12px;margin-top:6px;">Expires in 10 minutes • Do not share this code with anyone</div>
             </div>
 
             <!-- 1-Click Magic Link Button (If available) -->
-            ${magicLink ? `
+            ${safeMagicLink ? `
             <div style="text-align:center;margin:26px 0 18px;">
               <div style="margin-bottom:12px;font-size:12px;font-weight:600;color:#94a3b8;text-transform:uppercase;letter-spacing:0.5px;">Or verify instantly with one click</div>
-              <a href="${magicLink}" target="_blank" style="display:inline-block;background-color:#0284c7;color:#ffffff;font-weight:600;font-size:13.5px;padding:12px 26px;border-radius:8px;text-decoration:none;letter-spacing:0.2px;">
+              <a href="${safeMagicLink}" target="_blank" style="display:inline-block;background-color:#0284c7;color:#ffffff;font-weight:600;font-size:13.5px;padding:12px 26px;border-radius:8px;text-decoration:none;letter-spacing:0.2px;">
                 ${magicButtonText}
               </a>
             </div>
@@ -347,7 +352,6 @@ function buildOtpEmailHtml({ code, title, action, isReset, magicLink }) {
  * Send OTP Email with Dual-Failover (Gmail SMTP + Brevo REST API)
  */
 async function sendOtpEmail(to, code, purpose, magicLink = null) {
-  console.log(`\n[SaveZonix OTP Code for ${to} (${purpose})]: >>> ${code} <<<\n`);
   const isReset = purpose === 'reset';
   const action = isReset ? 'reset your SaveZonix password' : 'verify your SaveZonix email address';
   const title = isReset ? 'Reset Your Password' : 'Verify Your Email';
@@ -371,10 +375,13 @@ async function sendOtpEmail(to, code, purpose, magicLink = null) {
  * Send Post-Action Security Notification Email (e.g. after password changed)
  */
 async function sendSecurityAlertEmail(to, actionName, reqDetails = {}) {
-  const subject = `SaveZonix: Account security notice (${actionName})`;
+  const safeAction = escapeHtml(actionName || 'Security update');
+  const subject = `SaveZonix: Account security notice (${String(actionName || 'Security update').replace(/[\r\n]/g, '')})`;
   const timestamp = new Date().toUTCString();
   const ip = reqDetails.ip || 'Unknown IP';
   const userAgent = reqDetails.userAgent || 'Unknown Device/Browser';
+  const safeIp = escapeHtml(ip);
+  const safeUa = escapeHtml(userAgent);
 
   const text = `Security Notice for your SaveZonix Account:\n\nAction: ${actionName}\nDate & Time: ${timestamp}\nIP Address: ${ip}\nDevice: ${userAgent}\n\nIf this was you, no action is needed. If you did not make this change, please reset your password immediately.`;
 
@@ -384,11 +391,11 @@ async function sendSecurityAlertEmail(to, actionName, reqDetails = {}) {
   <div style="max-width:500px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:32px 28px;box-shadow:0 4px 14px rgba(15,23,42,0.04);">
     <div style="color:#0284c7;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">SECURITY NOTICE</div>
     <h2 style="color:#0f172a;font-size:22px;font-weight:700;margin:0 0 12px 0;">Account Activity Alert</h2>
-    <p style="color:#475569;font-size:14.5px;line-height:1.6;margin:0 0 20px 0;">Your SaveZonix account recently had a security update: <strong>${actionName}</strong>.</p>
+    <p style="color:#475569;font-size:14.5px;line-height:1.6;margin:0 0 20px 0;">Your SaveZonix account recently had a security update: <strong>${safeAction}</strong>.</p>
     <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin:20px 0;font-size:13px;color:#64748b;line-height:1.8;">
-      <div><strong style="color:#334155;">Timestamp:</strong> ${timestamp}</div>
-      <div><strong style="color:#334155;">IP Address:</strong> ${ip}</div>
-      <div><strong style="color:#334155;">Device / Browser:</strong> ${userAgent}</div>
+      <div><strong style="color:#334155;">Timestamp:</strong> ${escapeHtml(timestamp)}</div>
+      <div><strong style="color:#334155;">IP Address:</strong> ${safeIp}</div>
+      <div><strong style="color:#334155;">Device / Browser:</strong> ${safeUa}</div>
     </div>
     <p style="color:#64748b;font-size:13px;line-height:1.5;margin:0 0 12px 0;">If you initiated this change, no further action is required.</p>
     <p style="color:#dc2626;font-size:13px;font-weight:600;line-height:1.5;margin:0;">If you did not perform this action, please reset your password immediately to protect your account.</p>

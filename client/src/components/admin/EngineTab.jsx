@@ -27,10 +27,9 @@ export default function EngineTab({
 
   function getAdminHeaders() {
     if (authHeaders) return authHeaders;
-    const adminToken = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+    const adminToken = localStorage.getItem('savezonix_token') || '';
     return {
       'Content-Type': 'application/json',
-      'x-admin-key': 'savezonix_admin_2026',
       ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {})
     };
   }
@@ -87,11 +86,11 @@ export default function EngineTab({
     setSyncingGithub(true);
     setGithubMsg('');
     try {
-      const adminToken = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const adminToken = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/sync-github-release', {
         method: 'POST',
+        credentials: 'include',
         headers: {
-          'x-admin-key': 'savezonix_admin_2026',
           ...(adminToken ? { 'Authorization': `Bearer ${adminToken}` } : {})
         }
       });

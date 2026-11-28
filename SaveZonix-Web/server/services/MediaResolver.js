@@ -1,9 +1,12 @@
 const path = require('path');
 try { require('../patch-ytdl'); } catch {}
 const { Ytdl, chooseFormat, Client } = require('@distube/ytdl-core');
+const { ResilientCache } = require('../utils/cache');
+const { isBlockedHostname } = require('../utils/ssrfGuard');
 
 const INFO_CACHE_TTL_MS = 2 * 60 * 1000;
-const INFO_CACHE_MAX = 40;
+const INFO_CACHE_STALE_MS = 90 * 1000;
+const INFO_CACHE_MAX = 60;
 const WARMUP_VIDEO_URL = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
 
 class MediaResolver {
@@ -12,7 +15,13 @@ class MediaResolver {
         const isCloudDatacenter = Boolean(process.env.RENDER || process.env.RENDER_SERVICE_ID);
         this._cookieValue = envCookie;
         this._cookieSource = envCookie ? 'env' : 'none';
-        this._infoCache = new Map();
+        this._infoCache = new ResilientCache({
+            name: 'media-info',
+            maxEntries: INFO_CACHE_MAX,
+            defaultTtlMs: INFO_CACHE_TTL_MS,
+            defaultStaleTtlMs: INFO_CACHE_STALE_MS,
+            jitterRatio: 0.15
+        });
         this._inFlightFetches = new Map();
         this._recentSteps = [];
         this._nextFetchId = 1;
@@ -381,22 +390,11 @@ class MediaResolver {
             })
             .catch((err) => {
                 const ms = Date.now() - start;
+                this._warmupPromise = null;
                 this._warmupStatus = { state: 'failed', clients: this._clientsLabel, ms, error: err.message };
                 console.warn(`[MediaResolver] Warmup finished with notice in ${ms}ms:`, err.message);
             });
         return this._warmupPromise;
-    }
-
-    _storeInfoCache(cleanUrl, info) {
-        if (!info || !(info.formats || []).some(f => Boolean(f.url))) return;
-        if (this._infoCache.size >= INFO_CACHE_MAX) {
-            const oldestKey = this._infoCache.keys().next().value;
-            if (oldestKey) this._infoCache.delete(oldestKey);
-        }
-        this._infoCache.set(cleanUrl, {
-            info,
-            expiresAt: Date.now() + INFO_CACHE_TTL_MS
-        });
     }
 
     async _resolveViaYtdlSecondary(cleanUrl, budgetMs = 8000) {
@@ -427,19 +425,26 @@ class MediaResolver {
     }
 
     /**
-     * Resolve YouTube info using cached stream map (2m TTL), fast IOS probe, primary cookie Ytdl pool,
-     * and Range-verified WebEmbedded/Tv secondary fallback.
+     * Resolve YouTube info using Singleflight-coalesced ResilientCache (2m TTL + SWR),
+     * fast IOS probe, primary cookie Ytdl pool, and Range-verified secondary fallback.
      */
     async _getYtdlInfo(cleanUrl, timeoutMs = 23000, { skipCache = false } = {}) {
-        const now = Date.now();
-        if (!skipCache) {
-            const cached = this._infoCache.get(cleanUrl);
-            if (cached && cached.expiresAt > now) {
-                return cached.info;
-            }
-            if (cached) this._infoCache.delete(cleanUrl);
+        if (skipCache) {
+            return this._fetchYtdlInfoUncached(cleanUrl, timeoutMs, { skipCache: true });
         }
 
+        return this._infoCache.getOrLoad(
+            `yt:${cleanUrl}`,
+            () => this._fetchYtdlInfoUncached(cleanUrl, timeoutMs, { skipCache: false }),
+            {
+                ttlMs: INFO_CACHE_TTL_MS,
+                staleTtlMs: INFO_CACHE_STALE_MS,
+                skipCacheIf: (info) => !info || !(info.formats || []).some((f) => Boolean(f.url))
+            }
+        );
+    }
+
+    async _fetchYtdlInfoUncached(cleanUrl, timeoutMs = 23000, { skipCache = false } = {}) {
         const startedAt = Date.now();
 
         // Fast direct IOS probe first (resolves in ~0.4s with 206 streams when IP is accepted)
@@ -447,7 +452,6 @@ class MediaResolver {
             try {
                 const iosInfo = await this._resolveViaIOS(cleanUrl);
                 if (iosInfo) {
-                    if (!skipCache) this._storeInfoCache(cleanUrl, iosInfo);
                     return iosInfo;
                 }
             } catch (iosErr) {
@@ -470,7 +474,6 @@ class MediaResolver {
                 })
             ]);
 
-            if (!skipCache) this._storeInfoCache(cleanUrl, info);
             return info;
         } catch (err) {
             const elapsed = Date.now() - startedAt;
@@ -478,7 +481,6 @@ class MediaResolver {
             if (!skipCache && elapsed < 12000 && !errLower.includes('incomplete youtube link')) {
                 const secondaryInfo = await this._resolveViaYtdlSecondary(cleanUrl, Math.min(8000, 20000 - elapsed)).catch(() => null);
                 if (secondaryInfo) {
-                    this._storeInfoCache(cleanUrl, secondaryInfo);
                     return secondaryInfo;
                 }
             }
@@ -517,8 +519,8 @@ class MediaResolver {
     }
 
     /**
-     * Normalizes all YouTube URL variations (shorts, youtu.be, embed, live) to canonical watch URL.
-     * Throws immediately if an incomplete YouTube video ID is provided.
+     * Normalizes all YouTube URL variations (shorts, youtu.be, embed, live) to canonical watch URL
+     * and blocks non-HTTP(S) schemes or internal/reserved SSRF hostnames.
      */
     sanitizeUrl(url) {
         if (!url) return '';
@@ -531,28 +533,36 @@ class MediaResolver {
             str = String(url);
         }
         const trimmed = str.trim();
+        let parsed;
         try {
-            // Check for YouTube patterns
-            const match = trimmed.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([a-zA-Z0-9_-]+)/i);
-            if (match && match[1]) {
-                const vid = match[1];
-                if (vid.length < 11) {
-                    throw new Error(`Incomplete YouTube link: ID "${vid}" has only ${vid.length} characters (must be 11). Please paste the complete video link.`);
-                }
-                return `https://www.youtube.com/watch?v=${vid.substring(0, 11)}`;
-            }
-            const u = new URL(trimmed);
-            if (u.searchParams.has('v') && !trimmed.includes('/playlist')) {
-                const vParam = u.searchParams.get('v');
-                if (vParam && vParam.length < 11) {
-                    throw new Error(`Incomplete YouTube link: ID "${vParam}" has only ${vParam.length} characters (must be 11). Please paste the complete video link.`);
-                }
-                return `https://www.youtube.com/watch?v=${(vParam || '').substring(0, 11)}`;
-            }
-        } catch (e) {
-            if (e.message.includes('Incomplete YouTube link')) throw e;
+            parsed = new URL(trimmed);
+        } catch {
+            throw new Error('Please enter a valid http:// or https:// media URL.');
         }
-        return trimmed;
+
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('Only HTTP and HTTPS media URLs are permitted.');
+        }
+        if (parsed.username || parsed.password || isBlockedHostname(parsed.hostname)) {
+            throw new Error('Private or internal network URLs are not permitted.');
+        }
+
+        const match = trimmed.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/|live\/))([a-zA-Z0-9_-]+)/i);
+        if (match && match[1]) {
+            const vid = match[1];
+            if (vid.length < 11) {
+                throw new Error(`Incomplete YouTube link: ID "${vid}" has only ${vid.length} characters (must be 11). Please paste the complete video link.`);
+            }
+            return `https://www.youtube.com/watch?v=${vid.substring(0, 11)}`;
+        }
+        if (parsed.searchParams.has('v') && !trimmed.includes('/playlist')) {
+            const vParam = parsed.searchParams.get('v');
+            if (vParam && vParam.length < 11) {
+                throw new Error(`Incomplete YouTube link: ID "${vParam}" has only ${vParam.length} characters (must be 11). Please paste the complete video link.`);
+            }
+            return `https://www.youtube.com/watch?v=${(vParam || '').substring(0, 11)}`;
+        }
+        return parsed.toString();
     }
 
     /**

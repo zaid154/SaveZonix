@@ -12,12 +12,13 @@ export default function SecurityTab({ adminToken }) {
     setEmailChecking(true);
     setEmailCheckResult(null);
     try {
+      const token = adminToken || localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/security/test-email', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
-          ...(adminToken ? { 'Authorization': `Bearer ${adminToken}` } : {})
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ email: testEmailInput.trim() })
       });

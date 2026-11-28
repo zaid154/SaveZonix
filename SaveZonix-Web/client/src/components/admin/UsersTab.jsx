@@ -117,7 +117,7 @@ export default function UsersTab({
                 const isUpdatingVip = actionLoadingId === `vip-${u._id}`;
                 const isUpdatingActive = actionLoadingId === `active-${u._id}`;
                 const isDeleting = actionLoadingId === `del-${u._id}`;
-                const isAdminRow = (u.role || '').toLowerCase() === 'admin' || u.email?.toLowerCase() === 'zaidm1323@gmail.com';
+                const isAdminRow = (u.role || '').toLowerCase() === 'admin';
 
                 return (
                   <tr key={u._id} style={{ borderBottom: '1px solid #131b2c', color: '#cbd5e1' }}>
@@ -252,7 +252,7 @@ export default function UsersTab({
                         <button
                           onClick={async () => {
                             if (!confirm(`Reset today's download count to 0 for ${u.email}?`)) return;
-                            const t = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token');
+                            const t = localStorage.getItem('savezonix_token') || '';
                             try {
                               const res = await fetch(`/api/admin/users/${u._id}/reset-usage`, {
                                 method: 'POST',
@@ -275,7 +275,7 @@ export default function UsersTab({
                             const newLimit = prompt(`Enter custom daily download limit for ${u.email} (-1 for unlimited, blank to inherit plan):`, u.customDailyLimit !== null && u.customDailyLimit !== undefined ? u.customDailyLimit : '');
                             if (newLimit === null) return;
                             const newQuality = prompt(`Enter custom max video quality (e.g. 720p, 1080p, 4K, blank to inherit plan):`, u.customMaxQuality || '');
-                            const t = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token');
+                            const t = localStorage.getItem('savezonix_token') || '';
                             try {
                               const res = await fetch(`/api/admin/users/${u._id}/limits`, {
                                 method: 'PUT',

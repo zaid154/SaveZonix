@@ -31,29 +31,23 @@ import CouponsTab from './admin/CouponsTab';
 import { setMaxFreeTrials } from '../utils/trialManager';
 
 export default function AdminDashboard({ user, currentPath = '/admin/overview', onNavigate, onBack, onOpenAuth, onLogout }) {
-  // 1. Unified Authentication Resolution
-  const userToken = localStorage.getItem('savezonix_token') || '';
-  const adminLegacyToken = localStorage.getItem('savezonix_admin_token') || '';
-  const activeToken = userToken || adminLegacyToken;
+  // 1. Unified Authentication Resolution (DB-verified JWT only)
+  const activeToken = localStorage.getItem('savezonix_token') || '';
 
   const effectiveUser = user || (() => {
     try {
-      const stored = localStorage.getItem('savezonix_user') || localStorage.getItem('savezonix_admin_user');
+      const stored = localStorage.getItem('savezonix_user');
       return stored ? JSON.parse(stored) : null;
     } catch {
       return null;
     }
   })();
 
-  const isSuperAdminEmail = effectiveUser?.email?.toLowerCase() === 'zaidm1323@gmail.com' ||
-                            effectiveUser?.email?.toLowerCase() === 'savezonix@gmail.com';
   const isAdmin = Boolean(effectiveUser && (
     effectiveUser.role === 'Admin' ||
     effectiveUser.role === 'admin' ||
-    effectiveUser.Role === 'Admin' ||
-    effectiveUser.isAdmin === true ||
-    isSuperAdminEmail
-  )) || Boolean(adminLegacyToken);
+    effectiveUser.Role === 'Admin'
+  ));
 
   function getTabFromPath(path) {
     if (!path) return 'overview';
@@ -128,11 +122,23 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   function handleAdminLogout() {
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     localStorage.removeItem('savezonix_admin_token');
     localStorage.removeItem('savezonix_admin_user');
     localStorage.removeItem('savezonix_admin_key');
     localStorage.removeItem('savezonix_token');
     localStorage.removeItem('savezonix_user');
+    try {
+      [
+        'sz_cache_stats',
+        'sz_cache_users',
+        'sz_cache_downloads',
+        'sz_cache_diagnostics',
+        'sz_cache_dbStatus',
+        'sz_cache_settings',
+        'sz_cache_feedbacks'
+      ].forEach((k) => sessionStorage.removeItem(k));
+    } catch {}
     if (onLogout) onLogout();
     if (onBack) onBack();
     else if (onNavigate) onNavigate('/');
@@ -141,8 +147,7 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
 
   function getAuthHeaders(token = activeToken) {
     const headers = {
-      'Content-Type': 'application/json',
-      'x-admin-key': 'savezonix_admin_2026'
+      'Content-Type': 'application/json'
     };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     return headers;
@@ -619,7 +624,7 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
       toast.style.cssText = 'position: fixed; top: 24px; right: 24px; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(16, 185, 129, 0.6); color: #34d399; padding: 14px 24px; border-radius: 12px; font-size: 14px; font-weight: 700; box-shadow: 0 12px 36px rgba(0,0,0,0.8), 0 0 20px rgba(16, 185, 129, 0.3); z-index: 999999; display: flex; align-items: center; gap: 10px; backdrop-filter: blur(12px); animation: fadeIn 0.3s ease;';
       document.body.appendChild(toast);
     }
-    toast.innerHTML = text;
+    toast.textContent = text;
     toast.style.display = 'flex';
     setTimeout(() => {
       if (toast) toast.style.display = 'none';

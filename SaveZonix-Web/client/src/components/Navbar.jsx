@@ -24,10 +24,8 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onOpenE
   const isAdmin = Boolean(
     user && (
       user.role === 'Admin' ||
-      user.Role === 'Admin' ||
-      user.isAdmin ||
-      (user.email && user.email.toLowerCase() === 'zaidm1323@gmail.com') ||
-      (user.name && user.name.toLowerCase().includes('admin'))
+      user.role === 'admin' ||
+      user.Role === 'Admin'
     )
   );
 

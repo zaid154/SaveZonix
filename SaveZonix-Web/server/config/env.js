@@ -1,0 +1,135 @@
+const crypto = require('crypto');
+
+const KNOWN_INSECURE_SECRETS = new Set([
+  'savezonix_default_jwt_secret',
+  'savezonix_super_secret_jwt_key_2026',
+  'savezonix_admin_2026',
+  'savezonix_admin_secret_2026',
+  'savezonix_pepper_secret_2026_x9k2',
+  'savezonix_stream_signing_secret_2026',
+  'Zaid@9999201255',
+  'admin123',
+  'zaid123',
+  'ziqyiszqfggqgrjm',
+  'REPLACE_WITH_YOUR_64_CHAR_RANDOM_JWT_SECRET',
+  'change_me',
+  'secret'
+]);
+
+const ephemeralSecrets = {
+  jwt: null,
+  otp: null,
+  stream: null
+};
+
+const warnedKeys = new Set();
+
+function warnOnce(key, message) {
+  if (!warnedKeys.has(key)) {
+    warnedKeys.add(key);
+    console.warn(`[SecurityConfig] ${message}`);
+  }
+}
+
+function isProduction() {
+  return process.env.NODE_ENV === 'production';
+}
+
+function isUsableSecret(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 16) return false;
+  if (KNOWN_INSECURE_SECRETS.has(trimmed)) return false;
+  if (trimmed.startsWith('REPLACE_WITH_')) return false;
+  return true;
+}
+
+function getOrGenerateEphemeral(slot, label) {
+  if (!ephemeralSecrets[slot]) {
+    ephemeralSecrets[slot] = crypto.randomBytes(32).toString('hex');
+    warnOnce(
+      slot,
+      `${label} is missing or uses a weak/default placeholder. Generated ephemeral non-production secret for this process.`
+    );
+  }
+  return ephemeralSecrets[slot];
+}
+
+function getJwtSecret() {
+  const configured = process.env.JWT_SECRET;
+  if (isUsableSecret(configured)) {
+    return configured.trim();
+  }
+  if (isProduction()) {
+    throw new Error('CRITICAL SECURITY ERROR: JWT_SECRET must be set to a strong non-default secret (>= 16 chars) in production.');
+  }
+  return getOrGenerateEphemeral('jwt', 'JWT_SECRET');
+}
+
+function getOtpSecret() {
+  const configured = process.env.OTP_SECRET;
+  if (isUsableSecret(configured)) {
+    return configured.trim();
+  }
+  if (isUsableSecret(process.env.JWT_SECRET)) {
+    return crypto
+      .createHmac('sha256', process.env.JWT_SECRET.trim())
+      .update('savezonix-otp-pepper-domain-v1')
+      .digest('hex');
+  }
+  if (isProduction()) {
+    throw new Error('CRITICAL SECURITY ERROR: OTP_SECRET (or strong JWT_SECRET) must be configured in production.');
+  }
+  return getOrGenerateEphemeral('otp', 'OTP_SECRET');
+}
+
+function getStreamSecret() {
+  const configured = process.env.STREAM_SECRET;
+  if (isUsableSecret(configured)) {
+    return configured.trim();
+  }
+  if (isUsableSecret(process.env.JWT_SECRET)) {
+    return crypto
+      .createHmac('sha256', process.env.JWT_SECRET.trim())
+      .update('savezonix-stream-signing-domain-v1')
+      .digest('hex');
+  }
+  if (isProduction()) {
+    throw new Error('CRITICAL SECURITY ERROR: STREAM_SECRET (or strong JWT_SECRET) must be configured in production.');
+  }
+  return getOrGenerateEphemeral('stream', 'STREAM_SECRET');
+}
+
+function getAdminKey() {
+  const configured = process.env.ADMIN_KEY;
+  if (isUsableSecret(configured)) {
+    return configured.trim();
+  }
+  if (configured && configured.trim()) {
+    warnOnce('adminKey', 'ADMIN_KEY uses a weak/compromised default and has been disabled. Use Admin JWT authentication or set a new strong ADMIN_KEY.');
+  }
+  return null;
+}
+
+/**
+ * Constant-time string comparison using SHA-256 digests to avoid length side-channels.
+ */
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) {
+    return false;
+  }
+  const digestA = crypto.createHash('sha256').update(a).digest();
+  const digestB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+module.exports = {
+  KNOWN_INSECURE_SECRETS,
+  isProduction,
+  isUsableSecret,
+  getJwtSecret,
+  getOtpSecret,
+  getStreamSecret,
+  getAdminKey,
+  timingSafeEqualStr
+};

@@ -28,11 +28,25 @@ class DownloadManager {
 
     sanitizeFileName(name) {
         if (!name) return 'media_' + Date.now();
-        return name
-            .replace(/[\\/:*?"<>|]/g, '')
+        const cleaned = String(name)
+            .replace(/\.\./g, '')
+            .replace(/[\\/:*?"<>|\x00-\x1f]/g, '')
+            .replace(/^\.+/, '')
             .replace(/\s+/g, ' ')
             .trim()
             .substring(0, 150);
+        return cleaned || ('media_' + Date.now());
+    }
+
+    _resolveContainedPath(filename) {
+        const resolved = path.resolve(this.downloadsFolder, filename);
+        const prefix = this.downloadsFolder.endsWith(path.sep)
+            ? this.downloadsFolder
+            : this.downloadsFolder + path.sep;
+        if (!resolved.startsWith(prefix)) {
+            throw new Error('Unsafe file path rejected');
+        }
+        return resolved;
     }
 
     /**
@@ -59,8 +73,8 @@ class DownloadManager {
 
             if (streamData.type === 'audio') {
                 // Audio Only Pipeline
-                const rawAudioPath = path.join(this.downloadsFolder, `${safeTitle}_raw_${taskId}.tmp`);
-                finalFilePath = path.join(this.downloadsFolder, `${safeTitle}.mp3`);
+                const rawAudioPath = this._resolveContainedPath(`${safeTitle}_raw_${taskId}.tmp`);
+                finalFilePath = this._resolveContainedPath(`${safeTitle}.mp3`);
 
                 const result = await turboDownloader.downloadFile(streamData.stream.url, rawAudioPath, {
                     taskId,
@@ -86,9 +100,9 @@ class DownloadManager {
 
             } else {
                 // Video + Audio Muxing Pipeline
-                const rawVideoPath = path.join(this.downloadsFolder, `${safeTitle}_vraw_${taskId}.mp4`);
-                const rawAudioPath = path.join(this.downloadsFolder, `${safeTitle}_araw_${taskId}.tmp`);
-                finalFilePath = path.join(this.downloadsFolder, `${safeTitle}.mp4`);
+                const rawVideoPath = this._resolveContainedPath(`${safeTitle}_vraw_${taskId}.mp4`);
+                const rawAudioPath = this._resolveContainedPath(`${safeTitle}_araw_${taskId}.tmp`);
+                finalFilePath = this._resolveContainedPath(`${safeTitle}.mp4`);
 
                 const videoSize = parseInt(streamData.videoStream.contentLength || '0', 10);
                 const audioSize = parseInt(streamData.audioStream.contentLength || '0', 10);
@@ -169,6 +183,7 @@ class DownloadManager {
                     peakSpeedMBps: Number(peakSpeed.toFixed(2)),
                     status: 'Completed',
                     downloadSource: 'web',
+                    userId: user?._id || user?.userId || null,
                     userEmail: user?.email || 'Guest'
                 });
                 await historyRecord.save();

@@ -107,6 +107,9 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         .then((res) => res.json())
         .then((data) => {
           if (data.success && data.type === 'reset') {
+            if (data.resetGrantToken) {
+              setMagicResetToken(data.resetGrantToken);
+            }
             setMessage('1-Click reset link verified! Please enter your new password below.');
             setError('');
           } else {

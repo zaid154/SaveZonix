@@ -49,10 +49,10 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
   async function fetchFinancialData() {
     setLoading(true);
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/financials', {
+        credentials: 'include',
         headers: {
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       });
@@ -77,12 +77,12 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
     setActionLoading(true);
     setFeedback('');
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/refund', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ paymentId, orderId })
@@ -101,12 +101,12 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
   async function handleGenerateKey() {
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/generate-license-key', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ plan: keyPlan })
@@ -126,14 +126,13 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
     const cleanId = rzpKeyId.trim();
     const cleanSecret = rzpKeySecret.trim();
+    const clearingAll = !cleanId && !cleanSecret;
 
-    // If clearing both to fallback to environment
-    if (!cleanId && !cleanSecret) {
+    if (clearingAll) {
       if (!window.confirm('Clearing both fields will revert to server environment variables. Continue?')) {
         return;
       }
     } else {
-      // Strict Key ID validation
       if (!cleanId.startsWith('rzp_test_') && !cleanId.startsWith('rzp_live_')) {
         alert('Validation Error: Key ID must start with "rzp_test_" or "rzp_live_". You cannot enter an email or arbitrary string.');
         return;
@@ -143,13 +142,15 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
         return;
       }
 
-      // Strict Key Secret validation
-      if (!cleanSecret || cleanSecret.length < 14) {
+      if (!settings?.razorpayKeySecretConfigured && (!cleanSecret || cleanSecret.length < 14)) {
         alert('Validation Error: Key Secret is required and must be at least 14 characters.');
         return;
       }
+      if (cleanSecret && cleanSecret.length < 14) {
+        alert('Validation Error: New Key Secret must be at least 14 characters.');
+        return;
+      }
 
-      // Explicit Confirmation
       const mode = cleanId.startsWith('rzp_live_') ? 'LIVE PRODUCTION' : 'TEST SANDBOX';
       const ok = window.confirm(
         `Confirm updating Razorpay credentials?\n\nGateway Mode: ${mode}\nKey ID: ${cleanId}\n\nAll client checkout requests will process through this gateway.`
@@ -159,23 +160,32 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
     setSavingKeys(true);
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
-      const updated = {
+      const token = localStorage.getItem('savezonix_token') || '';
+      const payload = {
         ...settings,
         razorpayKeyId: cleanId,
-        razorpayKeySecret: cleanSecret
+        clearPaymentKeys: clearingAll
       };
+      if (cleanSecret) {
+        payload.razorpayKeySecret = cleanSecret;
+      } else {
+        delete payload.razorpayKeySecret;
+      }
       const res = await fetch('/api/admin/settings', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(updated)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
-        setSettings(updated);
+        const resJson = await res.json().catch(() => ({}));
+        if (resJson.config) {
+          setSettings(resJson.config);
+        }
+        setRzpKeySecret('');
         setIsEditingKeys(false);
         setShowSecret(false);
         setFeedback('Razorpay credentials validated, saved, and locked successfully.');
@@ -455,9 +465,11 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
                 readOnly={!isEditingKeys}
                 disabled={!isEditingKeys}
                 autoComplete="off"
-                value={isEditingKeys ? rzpKeySecret : (settings?.razorpayKeySecret ? '••••••••••••••••' : '')}
+                value={isEditingKeys ? rzpKeySecret : (settings?.razorpayKeySecretConfigured || settings?.razorpayKeySecret ? (settings?.razorpayKeySecretPreview || '••••••••••••••••') : '')}
                 onChange={(e) => setRzpKeySecret(e.target.value)}
-                placeholder={isEditingKeys ? 'e.g. vUvYJ7aPC4v2igWG2Hx5elDL' : '(Not Configured - Using Default .env)'}
+                placeholder={isEditingKeys
+                  ? (settings?.razorpayKeySecretConfigured ? 'Leave blank to keep existing secret' : 'e.g. vUvYJ7aPC4v2igWG2Hx5elDL')
+                  : '(Not Configured - Using Default .env)'}
                 style={{
                   width: '100%',
                   padding: '8px 10px',

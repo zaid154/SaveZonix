@@ -1,15 +1,22 @@
 const crypto = require('crypto');
+const { getStreamSecret } = require('../config/env');
 
-const STREAM_SECRET = process.env.STREAM_SECRET || process.env.JWT_SECRET || 'savezonix_stream_signing_secret_2026';
+function buildSignaturePayload(targetUrl, quality, expiresAt, audioUrl = '') {
+  const normalizedAudio = audioUrl ? String(audioUrl) : '';
+  return normalizedAudio
+    ? `${targetUrl}|${normalizedAudio}|${quality}|${expiresAt}`
+    : `${targetUrl}|${quality}|${expiresAt}`;
+}
 
 /**
- * Generate a signed URL token with an expiration timestamp (default: 15 minutes)
+ * Generate a signed URL token with an expiration timestamp (default: 15 minutes).
+ * Binds targetUrl, optional muxed audioUrl, quality, and expiry timestamp.
  */
-function signStreamUrl(targetUrl, quality, expiryMinutes = 15) {
+function signStreamUrl(targetUrl, quality, expiryMinutes = 15, audioUrl = '') {
   const expiresAt = Date.now() + expiryMinutes * 60 * 1000;
-  const payload = `${targetUrl}|${quality}|${expiresAt}`;
+  const payload = buildSignaturePayload(targetUrl, quality, expiresAt, audioUrl);
   const signature = crypto
-    .createHmac('sha256', STREAM_SECRET)
+    .createHmac('sha256', getStreamSecret())
     .update(payload)
     .digest('hex');
 
@@ -20,9 +27,9 @@ function signStreamUrl(targetUrl, quality, expiryMinutes = 15) {
 }
 
 /**
- * Verify a signed stream token
+ * Verify a signed stream token in constant time.
  */
-function verifyStreamToken(targetUrl, quality, token) {
+function verifyStreamToken(targetUrl, quality, token, audioUrl = '') {
   if (!token || typeof token !== 'string') {
     return { valid: false, error: 'Missing stream signature token' };
   }
@@ -39,18 +46,16 @@ function verifyStreamToken(targetUrl, quality, token) {
     return { valid: false, error: 'Stream signature token has expired' };
   }
 
-  const payload = `${targetUrl}|${quality}|${expiresAt}`;
+  const payload = buildSignaturePayload(targetUrl, quality, expiresAt, audioUrl);
   const expectedSig = crypto
-    .createHmac('sha256', STREAM_SECRET)
+    .createHmac('sha256', getStreamSecret())
     .update(payload)
     .digest('hex');
 
   try {
-    const isMatch = crypto.timingSafeEqual(
-      Buffer.from(signature, 'hex'),
-      Buffer.from(expectedSig, 'hex')
-    );
-    if (!isMatch) {
+    const providedBuf = Buffer.from(signature, 'hex');
+    const expectedBuf = Buffer.from(expectedSig, 'hex');
+    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
       return { valid: false, error: 'Invalid stream signature' };
     }
   } catch {

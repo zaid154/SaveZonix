@@ -1,6 +1,8 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { sanitizeHeaderFilename } = require('../utils/sanitize');
 
 class FFmpegService {
     constructor() {
@@ -99,13 +101,30 @@ class FFmpegService {
      * Mux remote video stream and audio stream on the fly directly into an Express HTTP response stream.
      * Uses lightweight stream-copying for video (-c:v copy) and AAC audio encoding without touching local disk.
      */
-    muxStreamToResponse(videoUrl, audioUrl, res, fileName) {
+    async muxStreamToResponse(videoUrl, audioUrl, res, fileName) {
+        const videoCheck = await validateExternalUrl(videoUrl, { resolveDns: true });
+        if (!videoCheck.valid) {
+            const err = new Error(`Blocked unsafe video stream URL: ${videoCheck.error}`);
+            if (!res.headersSent) {
+                res.status(403).json({ success: false, message: err.message });
+            }
+            throw err;
+        }
+        const audioCheck = await validateExternalUrl(audioUrl, { resolveDns: true });
+        if (!audioCheck.valid) {
+            const err = new Error(`Blocked unsafe audio stream URL: ${audioCheck.error}`);
+            if (!res.headersSent) {
+                res.status(403).json({ success: false, message: err.message });
+            }
+            throw err;
+        }
+
         return new Promise((resolve, reject) => {
-            const asciiFilename = fileName.replace(/[^\x20-\x7E]/g, '_');
-            res.setHeader('Content-Disposition', `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+            const safeName = sanitizeHeaderFilename(fileName, 'SaveZonix_Video.mp4');
+            const asciiFilename = safeName.replace(/[^\x20-\x7E]/g, '_');
+            res.setHeader('Content-Disposition', `attachment; filename="${asciiFilename}"; filename*=UTF-8''${encodeURIComponent(safeName)}`);
             res.setHeader('Content-Type', 'video/mp4');
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
             res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
 
             const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -113,9 +132,9 @@ class FFmpegService {
             const args = [
                 '-y',
                 '-user_agent', userAgent,
-                '-i', videoUrl,
+                '-i', videoCheck.url,
                 '-user_agent', userAgent,
-                '-i', audioUrl,
+                '-i', audioCheck.url,
                 '-c:v', 'copy',
                 '-c:a', 'aac',
                 '-b:a', '192k',
@@ -145,7 +164,7 @@ class FFmpegService {
             proc.on('error', (err) => {
                 console.error('[FFmpegService] Stream muxing spawn error:', err);
                 if (!res.headersSent) {
-                    res.status(502).json({ success: false, message: 'FFmpeg stream mux error: ' + err.message });
+                    res.status(502).json({ success: false, message: 'FFmpeg stream mux error' });
                 }
                 reject(err);
             });

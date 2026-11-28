@@ -29,6 +29,26 @@ async function initPopup() {
     const shieldBlockCountNum = document.getElementById('shieldBlockCountNum');
     const shieldWhitelistBtn = document.getElementById('shieldWhitelistBtn');
 
+    function escapeHtml(value) {
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function sanitizeHttpUrl(rawUrl) {
+        if (typeof rawUrl !== 'string') return '';
+        try {
+            const parsed = new URL(rawUrl.trim());
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                return parsed.toString();
+            }
+        } catch { }
+        return '';
+    }
+
     // ─────────────────────────────────────────────────────────────
     // Instant Active Tab Resolution & Star Sanitizer (<50ms startup)
     // ─────────────────────────────────────────────────────────────
@@ -805,16 +825,25 @@ async function initPopup() {
             }
 
             if (!card) {
+                const safeVidId = String(video.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                const safeThumbUrl = sanitizeHttpUrl(thumbUrl);
+                const safeSiteName = escapeHtml(currentSiteName);
+                const safeShow = escapeHtml(currentShow);
+                const safeSub = escapeHtml(currentSub);
+                const safeFileDisplay = escapeHtml(safeFileName);
+                const safeQualityText = escapeHtml(sanitizeStar(qualityLabel));
+                const safeNotice = escapeHtml(video.downloadNotice || `${currentSiteName} stream detected.`);
+
                 card = document.createElement('div');
                 card.className = 'video-card';
-                card.id = `card_${video.id}`;
+                card.id = `card_${safeVidId}`;
 
-                const thumbHtml = (thumbUrl && !thumbUrl.includes('data:image/svg+xml'))
-                    ? `<img class="thumb-image" src="${thumbUrl}" alt="Thumbnail">`
-                    : `<div class="thumb-placeholder">${currentSiteName}</div>`;
+                const thumbHtml = (safeThumbUrl && !safeThumbUrl.includes('data:image/svg+xml'))
+                    ? `<img class="thumb-image" src="${escapeHtml(safeThumbUrl)}" alt="Thumbnail">`
+                    : `<div class="thumb-placeholder">${safeSiteName}</div>`;
 
                 const durationHtml = video.duration
-                    ? `<span class="duration-chip">${video.duration}</span>`
+                    ? `<span class="duration-chip">${escapeHtml(video.duration)}</span>`
                     : '';
 
                 let actionRowHtml = '';
@@ -822,11 +851,11 @@ async function initPopup() {
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
                             <div class="yt-choice-group">
-                                <button class="btn-yt-choice btn-yt-single" id="btn_yt_single_${video.id}">
+                                <button class="btn-yt-choice btn-yt-single" id="btn_yt_single_${safeVidId}">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                                     <span>Download Video (Best Quality)</span>
                                 </button>
-                                <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${video.id}">
+                                <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${safeVidId}">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
                                     <span>Open in Playlist Studio</span>
                                 </button>
@@ -836,7 +865,7 @@ async function initPopup() {
                 } else if ((currentSiteName === 'YouTube' || video.isYouTube || isYT) && ytDetails && ytDetails.isPlaylistPage) {
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
-                            <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${video.id}" style="width: 100%;">
+                            <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${safeVidId}" style="width: 100%;">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
                                 <span>Open Entire Playlist in Zonix Studio</span>
                             </button>
@@ -844,16 +873,16 @@ async function initPopup() {
                     `;
                 } else {
                     const cinemaBtn = (!isYT && !video.isYouTube && video.url && video.url.startsWith('http'))
-                        ? `<button class="btn-cinema-watch" id="btn_cinema_${video.id}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;" onmouseover="this.style.background='rgba(16,185,129,0.2)'" onmouseout="this.style.background='rgba(16,185,129,0.1)'">
+                        ? `<button class="btn-cinema-watch" id="btn_cinema_${safeVidId}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;" onmouseover="this.style.background='rgba(16,185,129,0.2)'" onmouseout="this.style.background='rgba(16,185,129,0.1)'">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
                                 <span>Watch Ad-Free in Zonix Cinema</span>
                             </button>`
                         : '';
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
-                            <button class="btn-primary-download" id="btn_dl_${video.id}" style="width: 100%;">
+                            <button class="btn-primary-download" id="btn_dl_${safeVidId}" style="width: 100%;">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                                <span>${(currentSiteName === 'YouTube' || video.isYouTube || isYT) ? 'Download Video (Best Quality)' : buttonLabel}</span>
+                                <span>${escapeHtml((currentSiteName === 'YouTube' || video.isYouTube || isYT) ? 'Download Video (Best Quality)' : buttonLabel)}</span>
                             </button>
                             ${cinemaBtn}
                         </div>
@@ -862,17 +891,17 @@ async function initPopup() {
 
                 card.innerHTML = `
                     <div class="card-main-row">
-                        <div class="card-thumb-box" id="thumb_box_${video.id}">
+                        <div class="card-thumb-box" id="thumb_box_${safeVidId}">
                             ${thumbHtml}
                             ${durationHtml}
                         </div>
                         <div class="card-details">
-                            <div class="show-title-text" id="title_${video.id}">${currentShow}</div>
-                            <div class="show-subtitle-text" id="sub_${video.id}">${currentSub}</div>
+                            <div class="show-title-text" id="title_${safeVidId}">${safeShow}</div>
+                            <div class="show-subtitle-text" id="sub_${safeVidId}">${safeSub}</div>
                             <div class="meta-badges-row">
-                                <span class="badge-tag" id="res_tag_${video.id}">${sanitizeStar(isAlreadyDownloaded ? 'Downloaded' : (isDownloadPossible ? 'Ready' : 'Stream'))}</span>
-                                <span class="badge-tag badge-size" id="size_tag_${video.id}"></span>
-                                <span class="badge-tag">${(ytDetails && ytDetails.hasPlaylist) ? 'YouTube Mix' : currentSiteName}</span>
+                                <span class="badge-tag" id="res_tag_${safeVidId}">${escapeHtml(sanitizeStar(isAlreadyDownloaded ? 'Downloaded' : (isDownloadPossible ? 'Ready' : 'Stream')))}</span>
+                                <span class="badge-tag badge-size" id="size_tag_${safeVidId}"></span>
+                                <span class="badge-tag">${(ytDetails && ytDetails.hasPlaylist) ? 'YouTube Mix' : safeSiteName}</span>
                             </div>
                         </div>
                     </div>
@@ -880,29 +909,31 @@ async function initPopup() {
                     <div class="card-control-row">
                         <div class="control-field">
                             <span class="control-label">Quality</span>
-                            <select class="quality-dropdown" id="qual_${video.id}">
-                                <option value="">${sanitizeStar(qualityLabel)}</option>
+                            <select class="quality-dropdown" id="qual_${safeVidId}">
+                                <option value="">${safeQualityText}</option>
                             </select>
                         </div>
                         <div class="filename-preview-row">
-                            File: <span id="file_prev_${video.id}">${safeFileName}</span>
+                            File: <span id="file_prev_${safeVidId}">${safeFileDisplay}</span>
                         </div>
                     </div>
 
                     ${actionRowHtml}
-                    <div class="error-banner ${isDownloadPossible ? 'hidden' : ''}" id="err_${video.id}">
-                        ${video.downloadNotice || `${currentSiteName} stream detected.`}
+                    <div class="error-banner ${isDownloadPossible ? 'hidden' : ''}" id="err_${safeVidId}">
+                        ${safeNotice}
                     </div>
                 `;
 
                 videoList.appendChild(card);
                 bindCardActions(video, card, currentSiteName);
             } else {
-                const titleEl = card.querySelector(`#title_${video.id}`);
-                const subEl = card.querySelector(`#sub_${video.id}`);
-                const filePrevEl = card.querySelector(`#file_prev_${video.id}`);
-                const thumbBox = card.querySelector(`#thumb_box_${video.id}`);
-                const resTag = card.querySelector(`#res_tag_${video.id}`);
+                const safeVidId = String(video.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                const safeThumbUrl = sanitizeHttpUrl(thumbUrl);
+                const titleEl = card.querySelector(`#title_${safeVidId}`);
+                const subEl = card.querySelector(`#sub_${safeVidId}`);
+                const filePrevEl = card.querySelector(`#file_prev_${safeVidId}`);
+                const thumbBox = card.querySelector(`#thumb_box_${safeVidId}`);
+                const resTag = card.querySelector(`#res_tag_${safeVidId}`);
 
                 if (titleEl && titleEl.textContent !== currentShow) titleEl.textContent = currentShow;
                 if (subEl && subEl.textContent !== currentSub) subEl.textContent = currentSub;
@@ -912,10 +943,10 @@ async function initPopup() {
                     resTag.textContent = 'Downloaded';
                 }
 
-                if (thumbBox && thumbUrl && !thumbUrl.includes('data:image/svg+xml') && !thumbBox.querySelector('.thumb-image')) {
+                if (thumbBox && safeThumbUrl && !safeThumbUrl.includes('data:image/svg+xml') && !thumbBox.querySelector('.thumb-image')) {
                     thumbBox.innerHTML = `
-                        <img class="thumb-image" src="${thumbUrl}" alt="Thumbnail">
-                        ${video.duration ? `<span class="duration-chip">${video.duration}</span>` : ''}
+                        <img class="thumb-image" src="${escapeHtml(safeThumbUrl)}" alt="Thumbnail">
+                        ${video.duration ? `<span class="duration-chip">${escapeHtml(video.duration)}</span>` : ''}
                     `;
                 }
             }
@@ -1011,7 +1042,7 @@ async function initPopup() {
                 qualityOptions[0].selected = true;
             }
 
-            qualSelect.innerHTML = qualityOptions.map(opt => `<option value="${opt.value}" ${opt.selected ? 'selected' : ''} data-tag="${sanitizeStar(opt.tag)}" data-size="${opt.size}">${sanitizeStar(opt.label)}</option>`).join('');
+            qualSelect.innerHTML = qualityOptions.map(opt => `<option value="${escapeHtml(opt.value)}" ${opt.selected ? 'selected' : ''} data-tag="${escapeHtml(sanitizeStar(opt.tag))}" data-size="${escapeHtml(opt.size)}">${escapeHtml(sanitizeStar(opt.label))}</option>`).join('');
 
             const currentOpt = qualityOptions.find(o => o.selected) || qualityOptions[0];
             resTag.textContent = sanitizeStar((ytDetails && ytDetails.hasPlaylist) ? 'Playlist' : (currentOpt.tag || '1080p'));
@@ -1073,7 +1104,7 @@ async function initPopup() {
                                 activeVal = 'best';
                             }
 
-                            qualSelect.innerHTML = backendOptions.map(opt => `<option value="${opt.value}" ${opt.value === activeVal ? 'selected' : ''} data-tag="${sanitizeStar(opt.tag)}" data-size="${opt.size}">${sanitizeStar(opt.label)}</option>`).join('');
+                            qualSelect.innerHTML = backendOptions.map(opt => `<option value="${escapeHtml(opt.value)}" ${opt.value === activeVal ? 'selected' : ''} data-tag="${escapeHtml(sanitizeStar(opt.tag))}" data-size="${escapeHtml(opt.size)}">${escapeHtml(sanitizeStar(opt.label))}</option>`).join('');
 
                             const activeOpt = backendOptions.find(o => o.value === qualSelect.value) || backendOptions[0];
                             if (activeOpt) {
@@ -1225,7 +1256,7 @@ async function initPopup() {
 
         if (video.isDirectMp4 && video.url && video.url.startsWith('http') && !video.url.includes('.m3u8')) {
             const qOpt = video.qualityLabel || (video.resolution ? `Original MP4 (${video.resolution})` : 'Original Quality (MP4)');
-            qualSelect.innerHTML = `<option value="">${qOpt}</option>`;
+            qualSelect.innerHTML = `<option value="">${escapeHtml(qOpt)}</option>`;
             dlBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="margin-right: 6px; vertical-align: middle;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Download ${siteName === 'Instagram' ? 'Reel' : 'Video'}</span>`;
             dlBtn.disabled = false;
             resTag.textContent = 'Ready';
@@ -1250,7 +1281,7 @@ async function initPopup() {
                         const best = parsed.bestVariant || parsed.variants[0];
                         const cleanLabel = sanitizeStar(best.label.split(' • ')[0]);
                         resTag.textContent = `${cleanLabel}`;
-                        dlBtn.innerHTML = `<span>Download ${cleanLabel}</span>`;
+                        dlBtn.innerHTML = `<span>Download ${escapeHtml(cleanLabel)}</span>`;
                         dlBtn.disabled = false;
                         errBanner.classList.add('hidden');
                     } else if (!parsed.isInvalid) {
@@ -1271,7 +1302,7 @@ async function initPopup() {
             const selectedText = qualSelect.options[qualSelect.selectedIndex]?.text || '';
             const cleanTier = sanitizeStar(selectedText.replace(/^[⭐★\s•—\u0090\x90]+/, '').replace('Best Quality — ', '').replace('Best Available', 'Best Quality').split(' • ')[0]);
             if (!dlBtn.disabled) {
-                dlBtn.innerHTML = `<span>Download ${cleanTier}</span>`;
+                dlBtn.innerHTML = `<span>Download ${escapeHtml(cleanTier)}</span>`;
             }
         });
 
@@ -1418,33 +1449,39 @@ async function initPopup() {
                 ? item.title
                 : ((item.filename && item.filename.toLowerCase() !== 'video.mp4') ? item.filename.replace(/\.[^/.]+$/, "") : 'Media Download');
 
-            const thumbUrl = item.thumbnail || item.thumbnailUrl || '';
+            const safeThumbUrl = sanitizeHttpUrl(item.thumbnail || item.thumbnailUrl || '');
+            const safeRawTitle = escapeHtml(rawTitle);
+            const safeQual = escapeHtml(item.quality || '1080p');
+            const safeSize = escapeHtml(item.size || 'Saved');
+            const safeSite = escapeHtml(item.site || 'YouTube');
+            const safeItemId = escapeHtml(item.id || item.filename || '');
+            const safeDlId = parseInt(item.downloadId, 10) || '';
             const div = document.createElement('div');
             div.className = 'history-item';
             div.innerHTML = `
                 <div class="history-item-left">
                     <div class="history-thumb-wrap">
-                        ${thumbUrl ? `<img class="history-thumb-img" src="${thumbUrl}" alt="Cover" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">` : ''}
-                        <div class="history-icon-badge" style="${thumbUrl ? 'display:none;' : ''}">
+                        ${safeThumbUrl ? `<img class="history-thumb-img" src="${escapeHtml(safeThumbUrl)}" alt="Cover" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">` : ''}
+                        <div class="history-icon-badge" style="${safeThumbUrl ? 'display:none;' : ''}">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                         </div>
                     </div>
                     <div class="history-title-col">
-                        <span class="history-filename" title="${rawTitle}">${rawTitle}</span>
+                        <span class="history-filename" title="${safeRawTitle}">${safeRawTitle}</span>
                         <div class="history-meta-row">
-                            <span class="hist-pill hist-quality">${item.quality || '1080p'}</span>
-                            <span class="hist-pill hist-size">${item.size || 'Saved'}</span>
-                            <span class="hist-site">${item.site || 'YouTube'}</span>
+                            <span class="hist-pill hist-quality">${safeQual}</span>
+                            <span class="hist-pill hist-size">${safeSize}</span>
+                            <span class="hist-site">${safeSite}</span>
                         </div>
                     </div>
                 </div>
                 <div class="history-actions">
-                    ${item.downloadId ? `
-                        <button class="history-btn btn-open-folder" data-dlid="${item.downloadId}" title="Show in folder">
+                    ${safeDlId ? `
+                        <button class="history-btn btn-open-folder" data-dlid="${safeDlId}" title="Show in folder">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                         </button>
                     ` : ''}
-                    <button class="history-btn btn-remove-hist" data-id="${item.id || item.filename}" title="Remove from history">
+                    <button class="history-btn btn-remove-hist" data-id="${safeItemId}" title="Remove from history">
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                 </div>

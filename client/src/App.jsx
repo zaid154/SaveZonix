@@ -93,8 +93,15 @@ export default function App() {
   }
 
   function handleLogout() {
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     localStorage.removeItem('savezonix_token');
     localStorage.removeItem('savezonix_user');
+    localStorage.removeItem('savezonix_admin_token');
+    localStorage.removeItem('savezonix_admin_user');
+    localStorage.removeItem('savezonix_admin_key');
+    try {
+      ['sz_cache_stats', 'sz_cache_users', 'sz_cache_downloads', 'sz_cache_diagnostics', 'sz_cache_dbStatus', 'sz_cache_settings', 'sz_cache_feedbacks'].forEach((k) => sessionStorage.removeItem(k));
+    } catch {}
     setUser(null);
   }
 

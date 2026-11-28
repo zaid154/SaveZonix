@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const Plan = require('../models/Plan');
+const { publicCache } = require('../utils/cache');
 
 /**
  * Checks a user's subscription status and automatically downgrades to 'free' if expired.
@@ -8,7 +9,7 @@ async function checkUserSubscription(user) {
   if (!user) return null;
 
   // Superadmin is never downgraded
-  if (user.role === 'admin' || user.role === 'Admin') {
+  if (user.role === 'admin' || user.role === 'Admin' || user.Role === 'Admin') {
     return user;
   }
 
@@ -16,9 +17,13 @@ async function checkUserSubscription(user) {
   if (user.role === 'premium' && user.vipExpiresAt) {
     const expiry = new Date(user.vipExpiresAt);
     if (expiry < new Date()) {
-      console.log(`[SubscriptionService] ⏳ Subscription expired for user ${user.email}. Downgrading to Free.`);
+      console.log(`[SubscriptionService] Subscription expired for user ${user.email}. Downgrading to Free.`);
 
-      const freePlan = await Plan.findOne({ slug: 'free' });
+      const freePlan = await publicCache.getOrLoad(
+        'plan:slug:free',
+        () => Plan.findOne({ slug: 'free' }).lean(),
+        { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000, skipCacheIf: (v) => !v }
+      );
       user.role = 'free';
       user.isVip = false;
       user.planId = freePlan ? freePlan._id : null;

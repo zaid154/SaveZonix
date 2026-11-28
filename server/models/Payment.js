@@ -39,8 +39,21 @@ const PaymentSchema = new mongoose.Schema({
   },
   plan: {
     type: String,
-    enum: ['monthly', 'annual', 'lifetime'],
     default: 'monthly'
+  },
+  planId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Plan',
+    default: null,
+    index: true
+  },
+  billingPeriod: {
+    type: String,
+    default: 'monthly'
+  },
+  couponCode: {
+    type: String,
+    default: null
   },
   status: {
     type: String,

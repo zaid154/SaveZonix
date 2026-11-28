@@ -43,8 +43,7 @@ export function isUserVip(user) {
     if (typeof window !== 'undefined') {
       try {
         const stored = JSON.parse(localStorage.getItem('savezonix_user') || localStorage.getItem('savezonix_cloud_user') || '{}');
-        if (stored.email && stored.email.toLowerCase() === 'zaidm1323@gmail.com') return true;
-        if (stored.isVip || stored.isAdmin || stored.role === 'Admin') return true;
+        if (stored.isVip || stored.role === 'Admin' || stored.role === 'admin' || stored.Role === 'Admin') return true;
       } catch {}
     }
     return false;
@@ -52,9 +51,8 @@ export function isUserVip(user) {
   return Boolean(
     user.isVip ||
     user.role === 'Admin' ||
-    user.Role === 'Admin' ||
-    user.isAdmin ||
-    (user.email && user.email.toLowerCase() === 'zaidm1323@gmail.com')
+    user.role === 'admin' ||
+    user.Role === 'Admin'
   );
 }
 

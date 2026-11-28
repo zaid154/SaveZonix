@@ -179,7 +179,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
   const getApiHeaders = () => {
     const headers = { 'Content-Type': 'application/json' };
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token');
+      const token = localStorage.getItem('savezonix_token');
       if (token) headers['Authorization'] = `Bearer ${token}`;
     } catch {}
     return headers;
@@ -215,7 +215,10 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
     if (isDownloading && isLocalHost && localEngineActive) {
       interval = setInterval(async () => {
         try {
-          const res = await fetch(`http://localhost:5001/api/downloads/history?limit=1`);
+          const res = await fetch(`http://localhost:5001/api/downloads/history?limit=1`, {
+            headers: getApiHeaders(),
+            credentials: 'include'
+          });
           const data = await safeJsonParse(res);
           if (data.success && data.history?.length > 0) {
             const latest = data.history[0];
@@ -273,7 +276,10 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     const base = (isLocalHost && localEngineActive) ? 'http://localhost:5001' : '';
     try {
-      const res = await fetch(`${base}/api/downloads/history?search=${encodeURIComponent(historySearch)}`);
+      const res = await fetch(`${base}/api/downloads/history?search=${encodeURIComponent(historySearch)}`, {
+        headers: getApiHeaders(),
+        credentials: 'include'
+      });
       const data = await safeJsonParse(res);
       if (data.success) {
         setHistoryList(data.history || []);
@@ -534,7 +540,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             if (localData.success) {
               setLocalEngineActive(true);
               const sUrl = localData.type === 'audio' ? localData.streamUrl : localData.videoStreamUrl;
-              let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}`;
+              let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
               if (localData.audioStreamUrl && localData.needsMuxing) {
                 dlUrl += `&audioUrl=${encodeURIComponent(localData.audioStreamUrl)}`;
               }
@@ -558,9 +564,9 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
         return;
       }
 
-      // Step 2: Trigger browser download directly from Render (bypasses Vercel 30s proxy timeout)
+      // Step 2: Trigger browser download directly from Render with HMAC-signed token
       const streamUrl = data.type === 'audio' ? data.streamUrl : data.videoStreamUrl;
-      let dlUrl = `${RENDER_API_BASE}/api/downloads/proxy-stream?url=${encodeURIComponent(streamUrl)}&filename=${encodeURIComponent(data.fileName)}`;
+      let dlUrl = `${RENDER_API_BASE}/api/downloads/proxy-stream?url=${encodeURIComponent(streamUrl)}&filename=${encodeURIComponent(data.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(data.signedToken || '')}`;
       if (data.audioStreamUrl && data.needsMuxing) {
         dlUrl += `&audioUrl=${encodeURIComponent(data.audioStreamUrl)}`;
       }
@@ -568,11 +574,12 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
       triggerBrowserDownload(dlUrl, data.fileName);
       recordTrialDownloadConsumed(user);
 
-      // Record telemetry in background (non-blocking)
+      // Record telemetry in background (identity verified server-side via JWT)
       try {
         fetch(`${base}/api/downloads/record`, {
           method: 'POST',
           headers: getApiHeaders(),
+          credentials: 'include',
           body: JSON.stringify({
             title: data.title,
             thumbnailUrl: resolvedMedia?.thumbnailUrl || '',
@@ -583,9 +590,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             format: data.type === 'audio' ? 'mp3' : 'mp4',
             fileSize: data.sizeBytes || data.videoSize || 0,
             status: 'Completed',
-            downloadSource: 'web',
-            userId: user?.id || user?._id || undefined,
-            userEmail: user?.email || undefined
+            downloadSource: 'web'
           })
         }).catch(() => {});
       } catch {}
@@ -607,7 +612,8 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
         try {
           const localRes = await fetch('http://localhost:5001/api/downloads/stream', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: getApiHeaders(),
+            credentials: 'include',
             body: JSON.stringify({ url: finalUrl, quality: actualQuality }),
             signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
           });
@@ -615,7 +621,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
           if (localData.success) {
             setLocalEngineActive(true);
             const sUrl = localData.type === 'audio' ? localData.streamUrl : localData.videoStreamUrl;
-            let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}`;
+            let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
             if (localData.audioStreamUrl && localData.needsMuxing) {
               dlUrl += `&audioUrl=${encodeURIComponent(localData.audioStreamUrl)}`;
             }
@@ -697,8 +703,14 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
   // Delete History Item
   const handleDeleteHistory = async (id) => {
     try {
-      await fetch(`/api/downloads/history/${id}`, { method: 'DELETE' });
-      setHistoryList(historyList.filter(h => h._id !== id));
+      const res = await fetch(`/api/downloads/history/${id}`, {
+        method: 'DELETE',
+        headers: getApiHeaders(),
+        credentials: 'include'
+      });
+      if (res.ok) {
+        setHistoryList(historyList.filter(h => h._id !== id));
+      }
     } catch {}
   };
 

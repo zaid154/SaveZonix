@@ -3,6 +3,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 
 const User = require('../models/User');
 const AppConfig = require('../models/AppConfig');
@@ -48,10 +49,14 @@ async function runSeed() {
     await config.save();
     console.log('[Seed] App Config successfully updated to v2.5.2.');
 
-    // 2. Super Admin Account
+    // 2. Super Admin Account (uses ADMIN_PASSWORD env or generated random one-time password)
     console.log('[Seed] Seeding Master Super Admin...');
-    const adminEmail = 'zaidm1323@gmail.com';
-    const adminHash = await bcrypt.hash('Zaid@9999201255', 10);
+    const adminEmail = (process.env.ADMIN_EMAIL || 'zaidm1323@gmail.com').toLowerCase();
+    const rawAdminPassword = (process.env.ADMIN_PASSWORD || '').trim() || crypto.randomBytes(16).toString('hex');
+    if (!process.env.ADMIN_PASSWORD) {
+      console.warn('[Seed] ADMIN_PASSWORD not set in .env; generated temporary random admin password for seed.');
+    }
+    const adminHash = await bcrypt.hash(rawAdminPassword, 10);
     
     await User.findOneAndUpdate(
       { $or: [{ email: adminEmail }, { Email: adminEmail }] },
@@ -72,13 +77,13 @@ async function runSeed() {
     );
     console.log(`[Seed] Super Admin (${adminEmail}) configured.`);
 
-    // 3. Realistic Standard Users (3 Users)
+    // 3. Realistic Standard Users (3 Users with generated random passwords)
     console.log('[Seed] Seeding Realistic Standard Users (3 Users)...');
     const realisticUsers = [
       {
         name: 'Aarav Sharma',
         email: 'aarav.sharma@gmail.com',
-        pwd: 'Aarav@SaveZonix#2026!',
+        pwd: crypto.randomBytes(16).toString('hex'),
         isVip: true,
         vipExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         dailyDownloads: 3,
@@ -87,7 +92,7 @@ async function runSeed() {
       {
         name: 'Priya Patel',
         email: 'priya.patel@gmail.com',
-        pwd: 'Priya@SaveZonix#2026!',
+        pwd: crypto.randomBytes(16).toString('hex'),
         isVip: false,
         vipExpiresAt: null,
         dailyDownloads: 1,
@@ -96,7 +101,7 @@ async function runSeed() {
       {
         name: 'Rohan Verma',
         email: 'rohan.verma@gmail.com',
-        pwd: 'Rohan@SaveZonix#2026!',
+        pwd: crypto.randomBytes(16).toString('hex'),
         isVip: false,
         vipExpiresAt: null,
         dailyDownloads: 2,

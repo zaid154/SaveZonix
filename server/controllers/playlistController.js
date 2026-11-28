@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const PlaylistQueue = require('../models/PlaylistQueue');
 const mediaResolver = require('../services/MediaResolver');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { sanitizeHttpUrl } = require('../utils/sanitize');
 
 function formatDuration(seconds) {
   if (!seconds || isNaN(seconds)) return '00:00';
@@ -23,27 +25,37 @@ async function importTabQueue(req, res) {
       return res.status(400).json({ success: false, message: 'Queue items array is required.' });
     }
 
+    if (url) {
+      const urlCheck = await validateExternalUrl(url);
+      if (!urlCheck.valid) {
+        return res.status(400).json({ success: false, message: urlCheck.error });
+      }
+    }
+
     const queueKey = crypto.randomUUID().replace(/-/g, '');
     const isMix = (url || '').includes('list=RD') || (url || '').includes('start_radio=1');
 
-    const formattedItems = items.map((it, idx) => ({
-      index: it.index || idx + 1,
-      videoId: it.videoId || it.id || '',
-      title: it.title || `Track #${idx + 1}`,
-      author: it.author || author || 'YouTube',
-      duration: it.duration || '00:00',
-      durationSeconds: parseInt(it.durationSeconds || '0', 10),
-      thumbnailUrl: it.thumbnailUrl || (it.id ? `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg` : ''),
-      isAvailable: true,
-      availableQualities: ['4K', '2K', '1080p', '720p', 'MP3'],
-      availableFormats: ['MP4', 'WebM', 'MP3', 'M4A']
-    }));
+    const formattedItems = items.slice(0, 500).map((it, idx) => {
+      const videoId = String(it.videoId || it.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+      return {
+        index: Number(it.index) || idx + 1,
+        videoId,
+        title: String(it.title || `Track #${idx + 1}`).slice(0, 300),
+        author: String(it.author || author || 'YouTube').slice(0, 120),
+        duration: typeof it.duration === 'number' ? formatDuration(it.duration) : String(it.duration || '00:00').slice(0, 20),
+        durationSeconds: Math.max(0, parseInt(it.durationSeconds || '0', 10) || 0),
+        thumbnailUrl: sanitizeHttpUrl(it.thumbnailUrl || it.thumbnail) || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : ''),
+        isAvailable: true,
+        availableQualities: ['4K', '2K', '1080p', '720p', 'MP3'],
+        availableFormats: ['MP4', 'WebM', 'MP3', 'M4A']
+      };
+    });
 
     const queueDoc = new PlaylistQueue({
       queueKey,
-      url: url || '',
-      title: title || 'YouTube Playlist',
-      author: author || 'YouTube',
+      url: sanitizeHttpUrl(url) || '',
+      title: String(title || 'YouTube Playlist').slice(0, 200),
+      author: String(author || 'YouTube').slice(0, 120),
       thumbnailUrl: formattedItems[0]?.thumbnailUrl || '',
       totalKnownVideos: isMix ? 400 : (formattedItems.length >= 25 ? formattedItems.length + 50 : formattedItems.length),
       isMix,
@@ -60,7 +72,7 @@ async function importTabQueue(req, res) {
     });
   } catch (err) {
     console.error('[PlaylistController] importTabQueue error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Failed to import playlist queue' });
   }
 }
 
@@ -69,12 +81,15 @@ async function importTabQueue(req, res) {
  */
 async function loadPlaylist(req, res) {
   try {
-    const queueKey = req.body?.queueKey || req.query?.queueKey;
-    const url = (req.body?.url || req.query?.url || '').trim();
+    const rawQueueKey = req.body?.queueKey || req.query?.queueKey;
+    const url = String(req.body?.url || req.query?.url || '').trim();
 
-    // 1. If queueKey is provided, retrieve from MongoDB
-    if (queueKey) {
-      const queueDoc = await PlaylistQueue.findOne({ queueKey });
+    if (rawQueueKey) {
+      const queueKey = String(rawQueueKey).trim();
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(queueKey)) {
+        return res.status(400).json({ success: false, message: 'Invalid queueKey format.' });
+      }
+      const queueDoc = await PlaylistQueue.findOne({ queueKey }).lean();
       if (queueDoc) {
         return res.json({
           success: true,
@@ -96,9 +111,13 @@ async function loadPlaylist(req, res) {
       return res.status(400).json({ success: false, message: 'Playlist URL or QueueKey is required.' });
     }
 
-    // 2. If it is a single video URL with no list, or direct single URL:
+    const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+    if (!urlCheck.valid) {
+      return res.status(400).json({ success: false, message: urlCheck.error });
+    }
+
     const isMix = url.includes('list=RD') || url.includes('start_radio=1');
-    const singleInfo = await mediaResolver.resolveVideo(url);
+    const singleInfo = await mediaResolver.resolveVideo(urlCheck.url);
 
     return res.json({
       success: true,
@@ -129,7 +148,7 @@ async function loadPlaylist(req, res) {
 
   } catch (err) {
     console.error('[PlaylistController] loadPlaylist error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: err.message || 'Failed to load playlist' });
   }
 }
 
