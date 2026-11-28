@@ -19,9 +19,6 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
     return () => window.removeEventListener('savezonix:trial_updated', onTrialUpdated);
   }, [user, maxLimit]);
 
-  const CHROME_STORE_DEFAULT = 'https://chromewebstore.google.com/detail/adblock-for-youtube/cmedhionkhpnakcndndgjdbohmhepckk?hl=en&pli=1';
-  const chromeStoreUrl = appConfig?.chromeWebStoreUrl || CHROME_STORE_DEFAULT;
-
   const isAdmin = Boolean(
     user && (
       user.role === 'Admin' ||

@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const downloadManager = require('../services/DownloadManager');
 const mediaResolver = require('../services/MediaResolver');
 const ffmpegService = require('../services/FFmpegService');
+const { evaluateContentPermission, logContentPolicyDecision } = require('../services/ContentPolicy');
 const DownloadHistory = require('../models/DownloadHistory');
 const { signStreamUrl, verifyStreamToken } = require('../utils/signedUrls');
 const { recordUsageLog } = require('../middleware/enforceDownloadLimits');
@@ -33,10 +34,31 @@ function sanitizeFileName(name) {
  */
 async function startDownload(req, res) {
   try {
-    const { url, quality = '1080p', resolution, format = 'mp4' } = req.body;
+    const { url, quality = '1080p', resolution, format = 'mp4', userPermittedConfirmed = false } = req.body;
     const urlCheck = await validateExternalUrl(url, { resolveDns: true });
     if (!urlCheck.valid) {
       return res.status(400).json({ success: false, message: urlCheck.error });
+    }
+
+    let policyMeta = { isCreativeCommons: false, license: '' };
+    if (userPermittedConfirmed !== true) {
+      try {
+        const meta = await mediaResolver.resolveVideo(urlCheck.url);
+        policyMeta = { isCreativeCommons: Boolean(meta?.isCreativeCommons), license: meta?.license || '' };
+      } catch {}
+    }
+
+    const decision = evaluateContentPermission({
+      userPermittedConfirmed: userPermittedConfirmed === true,
+      ...policyMeta
+    });
+    logContentPolicyDecision(decision);
+    if (!decision.allowed) {
+      return res.status(decision.status).json({
+        success: false,
+        code: 'CONTENT_PERMISSION_REQUIRED',
+        message: decision.message
+      });
     }
 
     const effectiveQuality = quality || resolution || format;
@@ -67,12 +89,28 @@ async function startDownload(req, res) {
 async function resolveMedia(req, res) {
   try {
     const url = typeof req.body.url === 'string' ? req.body.url : '';
+    const userPermittedConfirmed = req.body.userPermittedConfirmed === true;
     const urlCheck = await validateExternalUrl(url, { resolveDns: true });
     if (!urlCheck.valid) {
       return res.status(400).json({ success: false, message: urlCheck.error });
     }
 
     const metadata = await mediaResolver.resolveVideo(urlCheck.url);
+    const decision = evaluateContentPermission({
+      userPermittedConfirmed,
+      isCreativeCommons: Boolean(metadata?.isCreativeCommons),
+      license: metadata?.license || ''
+    });
+    logContentPolicyDecision(decision);
+
+    if (!decision.allowed) {
+      return res.status(decision.status).json({
+        success: false,
+        code: 'CONTENT_PERMISSION_REQUIRED',
+        message: decision.message
+      });
+    }
+
     return res.json({ success: true, ...metadata });
   } catch (err) {
     console.error('[DownloadController] resolveMedia error:', err);
@@ -241,12 +279,28 @@ async function streamDownload(req, res) {
   try {
     const url = typeof req.body.url === 'string' ? req.body.url : '';
     const quality = String(req.body.quality || '1080p');
+    const userPermittedConfirmed = req.body.userPermittedConfirmed === true;
     const urlCheck = await validateExternalUrl(url, { resolveDns: true });
     if (!urlCheck.valid) {
       return res.status(400).json({ success: false, message: urlCheck.error });
     }
 
     const streamData = await mediaResolver.resolveSpecificStream(urlCheck.url, quality);
+    const decision = evaluateContentPermission({
+      userPermittedConfirmed,
+      isCreativeCommons: Boolean(streamData?.isCreativeCommons),
+      license: streamData?.license || ''
+    });
+    logContentPolicyDecision(decision);
+
+    if (!decision.allowed) {
+      return res.status(decision.status).json({
+        success: false,
+        code: 'CONTENT_PERMISSION_REQUIRED',
+        message: decision.message
+      });
+    }
+
     const safeTitle = sanitizeFileName(streamData.title);
 
     const targetUrl = streamData.type === 'audio' ? streamData.stream.url : streamData.videoStream.url;

@@ -155,10 +155,10 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
           </div>
           <div>
             <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0, color: '#f8fafc' }}>
-              Install SaveZonix Extension
+              Install SaveZonix Extension (Local Unpacked)
             </h2>
             <p style={{ fontSize: '13px', color: '#94a3b8', margin: '2px 0 0 0' }}>
-              YouTube Ad Blocker &amp; Universal Media Downloader
+              Local Chromium Companion • Best-effort, non-DRM, permitted content
             </p>
           </div>
         </div>
@@ -181,7 +181,7 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
           }}>
             <Shield size={16} color="#34d399" />
             <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#a7f3d0' }}>
-              Zero YouTube Ads
+              Unpacked Local Install Only
             </span>
           </div>
 
@@ -196,7 +196,7 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
           }}>
             <Zap size={16} color="#38bdf8" />
             <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#bae6fd' }}>
-              1-Click YouTube Button
+              Permitted Non-DRM Capture
             </span>
           </div>
         </div>
@@ -363,8 +363,8 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
                 Load Unpacked Folder
               </div>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px', lineHeight: '1.5' }}>
-                1. Top-right me <strong style={{ color: '#f8fafc' }}>Developer mode</strong> toggle ko ON karein.<br />
-                2. Top-left me <strong style={{ color: '#38bdf8' }}>Load unpacked</strong> button dabayein aur extract kiya hua folder select karein!
+                1. Turn ON the <strong style={{ color: '#f8fafc' }}>Developer mode</strong> toggle in the top-right corner.<br />
+                2. Click <strong style={{ color: '#38bdf8' }}>Load unpacked</strong> in the top-left and select the extracted folder!
               </div>
             </div>
           </div>

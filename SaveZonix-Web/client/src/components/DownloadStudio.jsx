@@ -35,6 +35,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   const [downloadProgress, setDownloadProgress] = useState(null);
   const [completedTask, setCompletedTask] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [userPermittedConfirmed, setUserPermittedConfirmed] = useState(false);
   const [localEngineActive, setLocalEngineActive] = useState(false);
   const maxTrials = appConfig?.guestDailyLimit || appConfig?.freeDailyLimit || getMaxFreeTrials();
   const [remainingTrials, setRemainingTrials] = useState(() => getRemainingTrials(user, maxTrials));
@@ -365,7 +366,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         res = await fetch(`${base}/api/downloads/resolve`, {
           method: 'POST',
           headers: getApiHeaders(),
-          body: JSON.stringify({ url: cleanTarget }),
+          body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
           signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
         });
       } catch (cloudErr) {
@@ -374,7 +375,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             res = await fetch('http://localhost:5001/api/downloads/resolve', {
               method: 'POST',
               headers: getApiHeaders(),
-              body: JSON.stringify({ url: cleanTarget }),
+              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
               signal: AbortSignal.timeout(5000)
             });
             if (res.ok) {
@@ -398,6 +399,8 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             handleStartDownload(cleanTarget, topQuality, base);
           }, 350);
         }
+      } else if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+        setErrorMsg(data.message);
       } else {
         // Fallback to local companion engine if cloud resolution failed (only on localhost)
         if (isLocalHost) {
@@ -405,7 +408,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             const localRes = await fetch('http://localhost:5001/api/downloads/resolve', {
               method: 'POST',
               headers: getApiHeaders(),
-              body: JSON.stringify({ url: cleanTarget }),
+              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
               signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
             });
             const localData = await safeJsonParse(localRes);
@@ -499,7 +502,11 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         const res = await fetch(`${base}/api/downloads/start`, {
           method: 'POST',
           headers: getApiHeaders(),
-          body: JSON.stringify({ url: finalUrl, quality: actualQuality || selectedQuality })
+          body: JSON.stringify({
+            url: finalUrl,
+            quality: actualQuality || selectedQuality,
+            userPermittedConfirmed: Boolean(userPermittedConfirmed)
+          })
         });
         const data = await safeJsonParse(res);
         if (!data.success) {
@@ -521,19 +528,32 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
       const res = await fetch(`${base}/api/downloads/stream`, {
         method: 'POST',
         headers: getApiHeaders(),
-        body: JSON.stringify({ url: finalUrl, quality: actualQuality }),
+        body: JSON.stringify({
+          url: finalUrl,
+          quality: actualQuality,
+          userPermittedConfirmed: Boolean(userPermittedConfirmed)
+        }),
         signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
       });
       const data = await safeJsonParse(res);
 
       if (!data.success) {
+        if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+          setErrorMsg(data.message);
+          setIsDownloading(false);
+          return;
+        }
         // Fallback: Try local companion engine only on localhost
         if (isLocalHost) {
           try {
             const localRes = await fetch('http://localhost:5001/api/downloads/stream', {
               method: 'POST',
               headers: getApiHeaders(),
-              body: JSON.stringify({ url: finalUrl, quality: actualQuality }),
+              body: JSON.stringify({
+                url: finalUrl,
+                quality: actualQuality,
+                userPermittedConfirmed: Boolean(userPermittedConfirmed)
+              }),
               signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
             });
             const localData = await safeJsonParse(localRes);
@@ -610,7 +630,11 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             method: 'POST',
             headers: getApiHeaders(),
             credentials: 'include',
-            body: JSON.stringify({ url: finalUrl, quality: actualQuality }),
+            body: JSON.stringify({
+              url: finalUrl,
+              quality: actualQuality,
+              userPermittedConfirmed: Boolean(userPermittedConfirmed)
+            }),
             signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
           });
           const localData = await safeJsonParse(localRes);
@@ -954,6 +978,35 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                   )}
                 </button>
               </div>
+            </div>
+
+            {/* Content Permission Confirmation Checkbox (Phase 7 ContentPolicy) */}
+            <div style={{ marginTop: '12px', marginBottom: '4px' }}>
+              <label style={{
+                display: 'inline-flex',
+                alignItems: 'flex-start',
+                gap: '9px',
+                fontSize: '12.5px',
+                color: userPermittedConfirmed ? '#e2e8f0' : '#94a3b8',
+                cursor: 'pointer',
+                userSelect: 'none'
+              }}>
+                <input
+                  type="checkbox"
+                  checked={userPermittedConfirmed}
+                  onChange={(e) => {
+                    setUserPermittedConfirmed(e.target.checked);
+                    if (e.target.checked && errorMsg && errorMsg.includes('permission')) {
+                      setErrorMsg('');
+                    }
+                  }}
+                  style={{ marginTop: '2px', accentColor: '#38bdf8' }}
+                />
+                <span>
+                  This is my own content / I have valid permission to download{' '}
+                  <span style={{ color: '#64748b' }}>(Creative Commons videos are verified automatically without this checkbox)</span>
+                </span>
+              </label>
             </div>
 
             {/* Platform Feature Chips */}

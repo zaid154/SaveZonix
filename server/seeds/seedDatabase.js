@@ -31,8 +31,8 @@ async function runSeed() {
     config.minAllowedVersion = '2.0.0';
     config.forceUpdate = false;
     config.gracePeriodDays = 7;
-    config.chromeWebStoreUrl = 'https://chromewebstore.google.com/detail/adblock-for-youtube/cmedhionkhpnakcndndgjdbohmhepckk?hl=en&pli=1';
-    config.updateChangelog = '100% Pure MERN Web Downloader & Chrome Web Store Extension integration.';
+    config.chromeWebStoreUrl = '';
+    config.updateChangelog = 'MERN YouTube Utility & Local Unpacked Companion Extension.';
     config.silentAutoUpdate = true;
     config.freeDailyLimit = 3;
     config.guestDailyLimit = 3;
@@ -42,8 +42,7 @@ async function runSeed() {
     config.defaultThreads = 64;
     config.strictCdnMaxThreads = 32;
     config.openCdnMaxThreads = 128;
-    config.allowGuestDownloads = true;
-    config.guestDailyDownloadLimit = 10;
+    config.allowGuestDownloads = false;
     config.maintenanceMode = false;
     config.updatedAt = new Date();
     await config.save();

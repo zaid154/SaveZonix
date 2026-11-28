@@ -40,7 +40,7 @@ const AppConfigSchema = new mongoose.Schema({
   },
   chromeWebStoreUrl: {
     type: String,
-    default: 'https://chromewebstore.google.com/detail/adblock-for-youtube/cmedhionkhpnakcndndgjdbohmhepckk?hl=en&pli=1'
+    default: ''
   },
 
   // Global Guest & Free Limits

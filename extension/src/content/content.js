@@ -17,7 +17,7 @@
 
     function getActiveAdapter() {
         const host = (window.location.hostname || '').toLowerCase();
-        if (typeof window.InstagramAdapter !== 'undefined' && window.InstagramAdapter.matches(host)) return window.InstagramAdapter;
+        if ((globalThis.__SAVEZONIX_EXT_FLAGS__?.ENABLE_PLATFORM_ADAPTERS === true) && typeof window.InstagramAdapter !== 'undefined' && window.InstagramAdapter.matches(host)) return window.InstagramAdapter;
         if (typeof window.YouTubeAdapter !== 'undefined' && window.YouTubeAdapter.matches(host)) return window.YouTubeAdapter;
         if (typeof window.GenericAdapter !== 'undefined') return window.GenericAdapter;
         return null;

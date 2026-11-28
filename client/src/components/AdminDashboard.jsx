@@ -580,14 +580,6 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
       }
     }
 
-    if (settings.chromeWebStoreUrl && settings.chromeWebStoreUrl.trim().length > 0) {
-      const url = settings.chromeWebStoreUrl.trim();
-      if (!url.startsWith('http://') && !url.startsWith('https://')) {
-        alert('Validation Error: Chrome Web Store URL must start with https:// or http://');
-        return;
-      }
-    }
-
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'POST',

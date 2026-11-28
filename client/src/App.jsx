@@ -41,8 +41,6 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [appConfig, setAppConfig] = useState(null);
 
-  const CHROME_STORE_DEFAULT = 'https://chromewebstore.google.com/detail/adblock-for-youtube/cmedhionkhpnakcndndgjdbohmhepckk?hl=en&pli=1';
-
   useEffect(() => {
     // Check local storage for logged-in user
     const storedUser = localStorage.getItem('savezonix_user');
@@ -75,8 +73,7 @@ export default function App() {
           freeMaxQuality: '720p',
           vipMonthlyPriceINR: 99,
           vipAnnualPriceINR: 799,
-          vipLifetimePriceINR: 1999,
-          chromeWebStoreUrl: CHROME_STORE_DEFAULT
+          vipLifetimePriceINR: 1999
         });
         setMaxFreeTrials(3);
       });
@@ -196,7 +193,7 @@ export default function App() {
                 Private Project — Sign In Required
               </h1>
               <p style={{ color: '#94a3b8', fontSize: '0.96rem', lineHeight: '1.6', margin: '0 0 24px 0' }}>
-                Ye ek private project hai. Guest downloads aur public feature pages abhi band hain. Aage badhne ke liye apne authorized account se sign in karein.
+                This is a private project. Guest downloads and public feature pages are currently disabled. Please sign in with an authorized account to continue.
               </p>
               <button
                 type="button"

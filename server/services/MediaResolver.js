@@ -636,6 +636,7 @@ class MediaResolver {
         }
 
         const details = info.videoDetails;
+        const licenseMeta = this._extractLicenseMetadata(info);
         const formats = (info.formats || []).filter(f => Boolean(f.url));
         if (formats.length === 0) {
             return {
@@ -652,6 +653,8 @@ class MediaResolver {
                 availableFormats: ['MP4', 'WebM', 'MP3', 'M4A'],
                 throttledCloud: true,
                 cloudError: 'Extractor returned formats without direct stream URLs',
+                isCreativeCommons: licenseMeta.isCreativeCommons,
+                license: licenseMeta.license,
                 bestAudioStream: null,
                 bestVideoStream: null,
                 allFormats: []
@@ -667,11 +670,31 @@ class MediaResolver {
             thumbnailUrl: details.thumbnails && details.thumbnails.length > 0 
                 ? details.thumbnails[details.thumbnails.length - 1].url 
                 : `https://i.ytimg.com/vi/${details.videoId}/hqdefault.jpg`,
+            isCreativeCommons: licenseMeta.isCreativeCommons,
+            license: licenseMeta.license,
             formats
         });
     }
 
-    _buildResponsePayload({ videoId, url, title, author, durationSeconds, thumbnailUrl, formats }) {
+    _extractLicenseMetadata(info) {
+        const rawLicense = String(
+            info?.videoDetails?.license ||
+            info?.player_response?.microformat?.playerMicroformatRenderer?.license ||
+            info?.player_response?.videoDetails?.license ||
+            ''
+        ).trim();
+        const isCreativeCommons = Boolean(
+            info?.videoDetails?.isCreativeCommons === true ||
+            /creative\s*commons/i.test(rawLicense) ||
+            /\bcc[\s-]*by\b/i.test(rawLicense)
+        );
+        return {
+            isCreativeCommons,
+            license: rawLicense || (isCreativeCommons ? 'Creative Commons' : '')
+        };
+    }
+
+    _buildResponsePayload({ videoId, url, title, author, durationSeconds, thumbnailUrl, isCreativeCommons = false, license = '', formats }) {
         const videoStreams = formats.filter(f => f.qualityLabel);
         const audioStreams = formats.filter(f => !f.qualityLabel && f.audioBitrate);
 
@@ -701,6 +724,8 @@ class MediaResolver {
             durationSeconds,
             formattedDuration: this._formatDuration(durationSeconds),
             thumbnailUrl,
+            isCreativeCommons: Boolean(isCreativeCommons),
+            license: String(license || ''),
             availableQualities,
             availableFormats: ['MP4', 'WebM', 'MP3', 'M4A'],
             bestAudioStream: bestAudio ? {
@@ -747,6 +772,7 @@ class MediaResolver {
             const formats = playableFormats;
             const title = info.videoDetails?.title || 'YouTube Video';
             const vidId = info.videoDetails?.videoId || '';
+            const licenseMeta = this._extractLicenseMetadata(info);
             const thumbnailUrl = info.videoDetails?.thumbnails?.length
                 ? info.videoDetails.thumbnails[info.videoDetails.thumbnails.length - 1].url
                 : (vidId ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg` : '');
@@ -764,6 +790,8 @@ class MediaResolver {
                     stream: audio,
                     title: info.videoDetails?.title || 'YouTube Audio',
                     thumbnailUrl,
+                    isCreativeCommons: licenseMeta.isCreativeCommons,
+                    license: licenseMeta.license,
                     sizeBytes: parseInt(audio?.contentLength || '0', 10)
                 };
             }
@@ -784,6 +812,8 @@ class MediaResolver {
                     audioStream: null,
                     title,
                     thumbnailUrl,
+                    isCreativeCommons: licenseMeta.isCreativeCommons,
+                    license: licenseMeta.license,
                     sizeBytes: parseInt(combinedFormat.contentLength || '0', 10)
                 };
             }
@@ -805,6 +835,8 @@ class MediaResolver {
                 audioStream: audio,
                 title,
                 thumbnailUrl,
+                isCreativeCommons: licenseMeta.isCreativeCommons,
+                license: licenseMeta.license,
                 sizeBytes: (parseInt(video?.contentLength || '0', 10)) + (parseInt(audio?.contentLength || '0', 10))
             };
         }

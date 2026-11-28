@@ -105,6 +105,9 @@
         name: 'Instagram',
 
         matches(hostname) {
+            if (!root.__SAVEZONIX_EXT_FLAGS__ || root.__SAVEZONIX_EXT_FLAGS__.ENABLE_PLATFORM_ADAPTERS !== true) {
+                return false;
+            }
             return hostname.includes('instagram.com');
         },
 

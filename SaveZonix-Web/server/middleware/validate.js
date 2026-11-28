@@ -224,13 +224,15 @@ const refundSchema = z.object({
 });
 
 const resolveUrlSchema = z.object({
-  url: z.string().trim().min(1, 'Target URL is required').max(4096)
+  url: z.string().trim().min(1, 'Target URL is required').max(4096),
+  userPermittedConfirmed: z.boolean().optional().default(false)
 });
 
 const streamRequestSchema = z.object({
   url: z.string().trim().min(1, 'Target URL is required').max(4096),
   quality: z.string().trim().max(24).default('1080p'),
-  audio: z.string().trim().max(4096).optional()
+  audio: z.string().trim().max(4096).optional(),
+  userPermittedConfirmed: z.boolean().optional().default(false)
 });
 
 const playlistImportSchema = z.object({
