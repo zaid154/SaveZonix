@@ -794,11 +794,11 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             </div>
             <div>
               <div className="sz-trial-title-row">
-                <span className="sz-vip-title">VIP MEMBER ACTIVE</span>
-                <span className="sz-vip-tag">UNLIMITED 4K</span>
+                <span className="sz-vip-title">PAID PLAN ACTIVE</span>
+                <span className="sz-vip-tag">UP TO 4K</span>
               </div>
               <div className="sz-trial-subtitle">
-                Unlimited 4K cinema & 320kbps MP3 cloud downloads unlocked.
+                Expanded daily quotas, up to 4K YouTube video &amp; 320kbps MP3 audio enabled.
               </div>
             </div>
           </div>
@@ -830,7 +830,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
                 </div>
               </div>
               <div className="sz-trial-subtitle">
-                Instant Direct Cloud Stream • No Login or Credit Card Required
+                Daily quota based on your active tier • YouTube links only
               </div>
             </div>
           </div>
@@ -841,7 +841,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             className="sz-btn-extension-cta"
           >
             <Zap size={14} />
-            <span>Get Unlimited with Free Extension →</span>
+            <span>Companion Extension Guide →</span>
           </button>
         </div>
       ) : (
@@ -853,11 +853,11 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             <div>
               <div className="sz-trial-title-row">
                 <span className="sz-trial-lock-title">
-                  Free Web Trial Limit Reached ({maxTrials}/{maxTrials} Used)
+                  Daily Quota Reached ({maxTrials}/{maxTrials} Used)
                 </span>
               </div>
               <div className="sz-trial-subtitle">
-                Install our 100% Free Chrome Extension or Upgrade to VIP for unlimited turbo downloads.
+                Install the local companion extension or upgrade your account plan for higher daily limits.
               </div>
             </div>
           </div>
@@ -869,7 +869,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
               className="sz-btn-extension-cta"
             >
               <Zap size={14} />
-              <span>Install Free Extension</span>
+              <span>Local Extension Guide</span>
             </button>
             <button
               type="button"
@@ -877,7 +877,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
               className="sz-btn-unlock-vip-cta"
             >
               <Crown size={14} />
-              <span>Unlock Unlimited VIP</span>
+              <span>Upgrade Plan</span>
             </button>
           </div>
         </div>
@@ -894,13 +894,13 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
                   <Video size={18} />
                 </div>
                 <div>
-                  <h2 className="sz-studio-title">Video Downloader</h2>
-                  <p className="sz-studio-desc">Download videos & audio in pristine quality with instant cloud stream.</p>
+                  <h2 className="sz-studio-title">YouTube Media Utility</h2>
+                  <p className="sz-studio-desc">Paste a permitted YouTube video or audio link within your plan limits.</p>
                 </div>
               </div>
               <div className="sz-engine-chip">
                 <span className="sz-pulse-dot" />
-                TURBO STREAM ENGINE
+                YOUTUBE ENGINE
               </div>
             </div>
 
@@ -912,7 +912,7 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
               <input
                 id="sz-main-input"
                 type="text"
-                placeholder="Paste YouTube, Shorts, Video or Audio Link here..."
+                placeholder="Paste YouTube video or Shorts URL here..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && resolveSingleUrl()}
@@ -961,16 +961,16 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
             {/* Platform Feature Chips */}
             <div className="sz-feature-chips-row">
               <span className="sz-feature-chip">
-                <Zap size={12} color="#38bdf8" /> 100MB/s Cloud Stream
+                <Zap size={12} color="#38bdf8" /> Plan-Based Daily Quota
               </span>
               <span className="sz-feature-chip">
-                <Video size={12} color="#818cf8" /> Up to 4K Ultra HD
+                <Video size={12} color="#818cf8" /> Up to 720p (Free) / 4K (Paid)
               </span>
               <span className="sz-feature-chip">
-                <Music size={12} color="#34d399" /> 320kbps MP3 Audio
+                <Music size={12} color="#34d399" /> MP3 Audio Extraction
               </span>
               <span className="sz-feature-chip">
-                <CheckCircle2 size={12} color="#a78bfa" /> 100% Free & Safe
+                <CheckCircle2 size={12} color="#a78bfa" /> Permitted Content Only
               </span>
             </div>
           </div>

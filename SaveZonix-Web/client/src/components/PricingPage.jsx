@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import SEOHead from './SEOHead';
 import { Check, Sparkles, Zap, Shield, HelpCircle, ArrowRight, Tag } from 'lucide-react';
 
-export default function PricingPage({ user, onOpenAuth, onNavigate }) {
+export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate }) {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [billingCycle, setBillingCycle] = useState('monthly'); // monthly | yearly
@@ -12,6 +12,9 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
   const [couponLoading, setCouponLoading] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState(null); // planId being checked out
 
+  const defaultFreeLimit = appConfig?.freeDailyLimit ?? 3;
+  const defaultFreeQuality = appConfig?.freeMaxQuality || '720p';
+
   useEffect(() => {
     fetch('/api/plans')
       .then((res) => res.json())
@@ -19,18 +22,28 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
         if (data.success && Array.isArray(data.plans) && data.plans.length > 0) {
           setPlans(data.plans);
         } else {
-          // Fallback static default plans
+          // Fallback plans aligned with DB seed defaults & appConfig
           setPlans([
-            { id: 'free', slug: 'free', name: 'Free', priceINR: 0, dailyDownloadLimit: 3, maxVideoQuality: '720p', maxAudioQuality: 128, playlistDownload: false, speedPriority: 'standard', ads: true },
+            { id: 'free', slug: 'free', name: 'Free', priceINR: 0, dailyDownloadLimit: defaultFreeLimit, maxVideoQuality: defaultFreeQuality, maxAudioQuality: 128, playlistDownload: false, speedPriority: 'standard', ads: true },
             { id: 'basic', slug: 'basic', name: 'Basic', priceINR: 49, dailyDownloadLimit: 25, maxVideoQuality: '1080p', maxAudioQuality: 192, playlistDownload: true, maxPlaylistItems: 10, speedPriority: 'standard', ads: false },
-            { id: 'pro', slug: 'pro', name: 'Pro', priceINR: 99, dailyDownloadLimit: 100, maxVideoQuality: '4K', maxAudioQuality: 320, playlistDownload: true, maxPlaylistItems: 50, speedPriority: 'high', ads: false, isPopular: true },
+            { id: 'pro', slug: 'pro', name: 'Pro', priceINR: appConfig?.vipMonthlyPriceINR || 99, dailyDownloadLimit: 100, maxVideoQuality: '4K', maxAudioQuality: 320, playlistDownload: true, maxPlaylistItems: 50, speedPriority: 'high', ads: false, isPopular: true },
             { id: 'ultimate', slug: 'ultimate', name: 'Ultimate', priceINR: 199, dailyDownloadLimit: -1, maxVideoQuality: '4K', maxAudioQuality: 320, playlistDownload: true, maxPlaylistItems: 500, speedPriority: 'ultra', ads: false }
           ]);
         }
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, []);
+  }, [defaultFreeLimit, defaultFreeQuality, appConfig?.vipMonthlyPriceINR]);
+
+  const bySlug = (slug, fallback) => {
+    const found = plans.find((p) => String(p.slug || '').toLowerCase() === slug);
+    return found || fallback;
+  };
+
+  const freePlan = bySlug('free', { name: 'Free', dailyDownloadLimit: defaultFreeLimit, maxVideoQuality: defaultFreeQuality, maxAudioQuality: 128, playlistDownload: false, maxPlaylistItems: 0, speedPriority: 'standard', ads: true });
+  const basicPlan = bySlug('basic', { name: 'Basic', dailyDownloadLimit: 25, maxVideoQuality: '1080p', maxAudioQuality: 192, playlistDownload: true, maxPlaylistItems: 10, speedPriority: 'standard', ads: false });
+  const proPlan = bySlug('pro', { name: 'Pro', dailyDownloadLimit: 100, maxVideoQuality: '4K', maxAudioQuality: 320, playlistDownload: true, maxPlaylistItems: 50, speedPriority: 'high', ads: false });
+  const ultimatePlan = bySlug('ultimate', { name: 'Ultimate', dailyDownloadLimit: -1, maxVideoQuality: '4K', maxAudioQuality: 320, playlistDownload: true, maxPlaylistItems: 500, speedPriority: 'ultra', ads: false });
 
   async function handleApplyCoupon(e) {
     e.preventDefault();
@@ -192,9 +205,9 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
       {/* Page Header */}
       <div className="section-header" style={{ marginBottom: '28px' }}>
         <span className="section-tag">SaveZonix Pricing &amp; Plans</span>
-        <h1 className="section-title">Upgrade Your Download Experience</h1>
+        <h1 className="section-title">SaveZonix Plans &amp; Quotas</h1>
         <p className="section-desc" style={{ maxWidth: '640px', margin: '0 auto' }}>
-          Choose the right plan for your workflow. From everyday free downloads to unlimited 4K Ultra HD video and batch playlists.
+          Choose a plan based on your daily quota, resolution requirements (up to 4K), and YouTube playlist usage. All paid plans are one-time passes without auto-renewal.
         </p>
 
         {/* Billing Cycle Switcher */}
@@ -369,12 +382,12 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
 
               <p style={{ color: '#94a3b8', fontSize: '13.5px', lineHeight: 1.5, marginBottom: '24px', minHeight: '40px' }}>
                 {plan.slug === 'free'
-                  ? 'Great for casual personal downloads with standard resolution.'
+                  ? `Casual YouTube downloads up to ${plan.maxVideoQuality || defaultFreeQuality} within your daily cap.`
                   : plan.slug === 'basic'
-                  ? 'Enhanced speed and Full HD video for regular content viewers.'
+                  ? 'Expanded daily quota and Full HD YouTube support.'
                   : plan.slug === 'pro'
-                  ? 'Maximum 4K Ultra HD clarity, high-speed engine, and batch playlists.'
-                  : 'Unlimited downloads, 8K stream extraction, zero rate limits, and VIP support.'}
+                  ? 'Up to 4K YouTube resolution, high-priority speeds, and playlists.'
+                  : 'Highest daily quota, 4K stream extraction, and priority support.'}
               </p>
 
               {/* Feature Checklist */}
@@ -382,7 +395,7 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
                 <li style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', color: '#e2e8f0' }}>
                   <Check size={16} color="#34d399" />
                   <strong>
-                    {plan.dailyDownloadLimit === -1 ? 'Unlimited Daily Downloads' : `${plan.dailyDownloadLimit} Downloads / Day`}
+                    {plan.dailyDownloadLimit === -1 ? 'No Fixed Daily Cap (Fair Use)' : `${plan.dailyDownloadLimit} Downloads / Day`}
                   </strong>
                 </li>
 
@@ -403,12 +416,12 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
 
                 <li style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', color: '#e2e8f0' }}>
                   <Check size={16} color="#34d399" />
-                  <span>{plan.speedPriority === 'ultra' ? 'Ultra 256-Thread Speed' : plan.speedPriority === 'high' ? 'High Speed Acceleration' : 'Standard 64-Thread Speed'}</span>
+                  <span>{plan.speedPriority === 'ultra' ? 'Ultra Thread Priority' : plan.speedPriority === 'high' ? 'High Speed Acceleration' : 'Standard Speed'}</span>
                 </li>
 
                 <li style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13.5px', color: '#e2e8f0' }}>
                   <Check size={16} color="#34d399" />
-                  <span>{plan.ads ? 'Standard Web Ads' : '100% Ad-Free Experience'}</span>
+                  <span>{plan.ads ? 'Standard Web Interface' : 'Ad-Free Experience'}</span>
                 </li>
               </ul>
 
@@ -468,45 +481,45 @@ export default function PricingPage({ user, onOpenAuth, onNavigate }) {
           <tbody style={{ color: '#e2e8f0', fontSize: '13.5px' }}>
             <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Daily Downloads</td>
-              <td style={{ padding: '14px 16px' }}>5 / day</td>
-              <td style={{ padding: '14px 16px' }}>25 / day</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>100 / day</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>Unlimited</td>
+              <td style={{ padding: '14px 16px' }}>{freePlan.dailyDownloadLimit === -1 ? 'Unlimited (Fair Use)' : `${freePlan.dailyDownloadLimit} / day`}</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.dailyDownloadLimit === -1 ? 'Unlimited (Fair Use)' : `${basicPlan.dailyDownloadLimit} / day`}</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.dailyDownloadLimit === -1 ? 'Unlimited (Fair Use)' : `${proPlan.dailyDownloadLimit} / day`}</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.dailyDownloadLimit === -1 ? 'No Daily Cap (Fair Use)' : `${ultimatePlan.dailyDownloadLimit} / day`}</td>
             </tr>
             <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Max Video Resolution</td>
-              <td style={{ padding: '14px 16px' }}>720p HD</td>
-              <td style={{ padding: '14px 16px' }}>1080p Full HD</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>4K Ultra HD</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>4K &amp; 8K</td>
+              <td style={{ padding: '14px 16px' }}>{freePlan.maxVideoQuality || defaultFreeQuality}</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.maxVideoQuality || '1080p'}</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.maxVideoQuality || '4K'}</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.maxVideoQuality || '4K'}</td>
             </tr>
             <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Audio MP3 Bitrate</td>
-              <td style={{ padding: '14px 16px' }}>128 kbps</td>
-              <td style={{ padding: '14px 16px' }}>192 kbps</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>320 kbps High</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>320 kbps Studio</td>
+              <td style={{ padding: '14px 16px' }}>{freePlan.maxAudioQuality || 128} kbps</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.maxAudioQuality || 192} kbps</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.maxAudioQuality || 320} kbps</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.maxAudioQuality || 320} kbps</td>
             </tr>
             <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Batch Playlists</td>
-              <td style={{ padding: '14px 16px', color: '#64748b' }}>✗</td>
-              <td style={{ padding: '14px 16px' }}>Up to 10</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>Up to 50</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>Up to 500</td>
+              <td style={{ padding: '14px 16px', color: '#64748b' }}>{freePlan.playlistDownload ? `Up to ${freePlan.maxPlaylistItems}` : '✗'}</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.playlistDownload ? `Up to ${basicPlan.maxPlaylistItems}` : '✗'}</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.playlistDownload ? `Up to ${proPlan.maxPlaylistItems}` : '✗'}</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.playlistDownload ? `Up to ${ultimatePlan.maxPlaylistItems}` : '✗'}</td>
             </tr>
             <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Download Speed</td>
-              <td style={{ padding: '14px 16px' }}>Standard</td>
-              <td style={{ padding: '14px 16px' }}>Fast</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>High Priority</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>Ultra 256 Threads</td>
+              <td style={{ padding: '14px 16px' }}>{freePlan.speedPriority || 'Standard'}</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.speedPriority || 'Standard'}</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.speedPriority === 'high' ? 'High Priority' : (proPlan.speedPriority || 'High')}</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.speedPriority === 'ultra' ? 'Ultra Priority' : (ultimatePlan.speedPriority || 'Ultra')}</td>
             </tr>
             <tr>
               <td style={{ padding: '14px 16px', fontWeight: 600 }}>Ad-Free Experience</td>
-              <td style={{ padding: '14px 16px', color: '#64748b' }}>With Ads</td>
-              <td style={{ padding: '14px 16px' }}>Ad-Free</td>
-              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>Ad-Free</td>
-              <td style={{ padding: '14px 16px', fontWeight: 700 }}>Ad-Free + VIP Support</td>
+              <td style={{ padding: '14px 16px', color: '#64748b' }}>{freePlan.ads ? 'With Ads' : 'Ad-Free'}</td>
+              <td style={{ padding: '14px 16px' }}>{basicPlan.ads ? 'With Ads' : 'Ad-Free'}</td>
+              <td style={{ padding: '14px 16px', color: '#38bdf8', fontWeight: 700 }}>{proPlan.ads ? 'With Ads' : 'Ad-Free'}</td>
+              <td style={{ padding: '14px 16px', fontWeight: 700 }}>{ultimatePlan.ads ? 'With Ads' : 'Ad-Free + Priority Support'}</td>
             </tr>
           </tbody>
         </table>

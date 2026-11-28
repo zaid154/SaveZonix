@@ -339,8 +339,8 @@ export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate 
 
           <div style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
             {effectiveUser.vipExpiresAt
-              ? `Renews on ${new Date(effectiveUser.vipExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-              : 'Upgrade to PRO for 4K video, playlists & high-speed acceleration.'}
+              ? `Expires on ${new Date(effectiveUser.vipExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} (One-time pass, no auto-renew)`
+              : 'Upgrade for up to 4K YouTube downloads, playlists & higher daily limits.'}
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -376,7 +376,7 @@ export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate 
           </div>
 
           <p style={{ color: '#94a3b8', fontSize: '13px', lineHeight: 1.5, margin: 0 }}>
-            {currentPlan.ads ? 'Includes sponsored links and occasional ads.' : '100% Ad-Free, clean uninterrupted downloads.'}
+            {currentPlan.ads ? 'Standard web interface within free tier limits.' : 'Ad-free download interface.'}
           </p>
         </div>
       </div>

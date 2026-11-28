@@ -26,7 +26,7 @@ export default function Footer({ onOpenAdmin, onOpenLegal, onNavigate }) {
               </span>
             </div>
             <p style={{ fontSize: '13px', color: '#94a3b8', lineHeight: '1.6', margin: '0 0 16px 0' }}>
-              Fast universal video downloader &amp; 320kbps MP3 converter. 100% ad-free client-side stream remuxer for YouTube 4K, Instagram Reels, and web media.
+              YouTube video &amp; MP3 audio utility with plan-based quotas and a local companion extension for permitted non-DRM streams.
             </p>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '20px', fontSize: '11.5px', color: '#34d399', fontWeight: '600' }}>
               <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }}></span>All Systems Operational
@@ -36,32 +36,22 @@ export default function Footer({ onOpenAdmin, onOpenLegal, onNavigate }) {
           {/* Column 2: Free SEO Media Tools */}
           <div>
             <h4 style={{ fontSize: '13px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.8px', color: '#f8fafc', marginBottom: '16px' }}>
-              Free Online Tools
+              Web Utilities
             </h4>
             <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
               <li>
                 <a href="/youtube-downloader" onClick={(e) => handleNav('/youtube-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube Video Downloader
+                  YouTube Video Utility
                 </a>
               </li>
               <li>
                 <a href="/youtube-to-mp3" onClick={(e) => handleNav('/youtube-to-mp3', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube to MP3 (320kbps)
-                </a>
-              </li>
-              <li>
-                <a href="/instagram-reels-downloader" onClick={(e) => handleNav('/instagram-reels-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  Instagram Reels Downloader
+                  YouTube to MP3 Audio
                 </a>
               </li>
               <li>
                 <a href="/playlist-downloader" onClick={(e) => handleNav('/playlist-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube Playlist Downloader
-                </a>
-              </li>
-              <li>
-                <a href={CHROME_STORE_DEFAULT} target="_blank" rel="noopener noreferrer" style={{ color: '#38bdf8', fontWeight: '600', textDecoration: 'none' }}>
-                  Add Free Chrome Extension
+                  YouTube Playlist Tool
                 </a>
               </li>
             </ul>

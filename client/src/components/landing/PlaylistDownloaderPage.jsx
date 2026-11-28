@@ -7,25 +7,25 @@ export default function PlaylistDownloaderPage({ user, appConfig, onOpenGatekeep
   const schema = {
     "@context": "https://schema.org",
     "@type": "WebApplication",
-    "name": "SaveZonix YouTube Playlist Downloader",
+    "name": "SaveZonix YouTube Playlist Utility",
     "url": "https://savezonix-pro.vercel.app/playlist-downloader",
-    "description": "Download entire YouTube playlists, full albums, and music mixes online in bulk with one click.",
+    "description": "Queue and process permitted YouTube playlists within plan item limits.",
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "All",
     "offers": {
       "@type": "Offer",
       "price": "0",
-      "priceCurrency": "USD"
+      "priceCurrency": "INR"
     }
   };
 
   return (
     <div className="landing-page-container" style={{ maxWidth: '1200px', margin: '0 auto', padding: '30px 16px 80px' }}>
       <SEOHead
-        title="YouTube Playlist Downloader — Bulk Download Full Playlists | SaveZonix"
-        description="Download full YouTube playlists and mixes in batch online for free. Select multiple videos, download in 1080p MP4 or 320kbps MP3 audio with one click!"
+        title="YouTube Playlist Utility | SaveZonix"
+        description="Load and queue permitted YouTube playlists within your account tier limits."
         canonical="https://savezonix-pro.vercel.app/playlist-downloader"
-        keywords="playlist downloader, download YouTube playlist, batch video downloader, YouTube album downloader, download full playlist MP3"
+        keywords="YouTube playlist tool, batch playlist queue, SaveZonix"
         schema={schema}
       />
 

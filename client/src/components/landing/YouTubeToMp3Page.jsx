@@ -7,25 +7,25 @@ export default function YouTubeToMp3Page({ user, appConfig, onOpenGatekeeper, on
   const schema = {
     "@context": "https://schema.org",
     "@type": "WebApplication",
-    "name": "SaveZonix YouTube to MP3 Converter",
+    "name": "SaveZonix YouTube Audio Utility",
     "url": "https://savezonix-pro.vercel.app/youtube-to-mp3",
-    "description": "Convert and download YouTube videos to crystal-clear 320kbps MP3 audio online for free.",
+    "description": "Extract MP3 audio tracks from permitted YouTube videos according to plan bitrate allowances.",
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "All",
     "offers": {
       "@type": "Offer",
       "price": "0",
-      "priceCurrency": "USD"
+      "priceCurrency": "INR"
     }
   };
 
   return (
     <div className="landing-page-container" style={{ maxWidth: '1200px', margin: '0 auto', padding: '30px 16px 80px' }}>
       <SEOHead
-        title="YouTube to MP3 Converter — Fast 320kbps Audio Downloader | SaveZonix"
-        description="Convert YouTube videos to high-bitrate 320kbps MP3 audio online for free. Fast, unlimited, and crystal-clear audio extraction with no software installation!"
+        title="YouTube to MP3 Audio Utility | SaveZonix"
+        description="Extract MP3 audio from permitted YouTube videos according to plan limits (128kbps to 320kbps depending on tier)."
         canonical="https://savezonix-pro.vercel.app/youtube-to-mp3"
-        keywords="YouTube to MP3, convert YouTube to MP3, 320kbps MP3 downloader, extract audio from YouTube, online audio converter"
+        keywords="YouTube to MP3 utility, YouTube audio extractor, SaveZonix audio tool"
         schema={schema}
       />
 
@@ -100,10 +100,10 @@ export default function YouTubeToMp3Page({ user, appConfig, onOpenGatekeeper, on
           </div>
           <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '16px', borderRadius: '12px', border: '1px solid rgba(255, 255, 255, 0.06)' }}>
             <h4 style={{ color: '#fff', fontSize: '1rem', fontWeight: '700', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShieldCheck size={16} color="#818cf8" /> No Tracking or Cookies
+              <ShieldCheck size={16} color="#818cf8" /> Minimal Operational Telemetry
             </h4>
             <p style={{ color: '#94a3b8', fontSize: '0.85rem', margin: 0, lineHeight: '1.5' }}>
-              SaveZonix respects your digital privacy. We never log your search history or downloaded media URLs.
+              SaveZonix records only account identifiers, format/quality counters, and hashed IPs needed for quota enforcement. See our Privacy Policy for details.
             </p>
           </div>
         </div>

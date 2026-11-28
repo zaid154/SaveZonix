@@ -4,20 +4,20 @@ export default function HowItWorks() {
   const steps = [
     {
       num: '01',
-      title: 'Copy Media URL',
-      desc: 'Copy any video or playlist link from YouTube, Instagram Reels, TikTok, or streaming web pages.',
+      title: 'Copy Permitted YouTube URL',
+      desc: 'Copy a YouTube video, Shorts, or playlist link that you own, have permission to save, or is Creative Commons licensed.',
       icon: ''
     },
     {
       num: '02',
-      title: 'Select 4K / 1080p or MP3',
-      desc: 'Choose your desired format and quality: from 360p up to 4K Ultra HD video, or 320kbps MP3 audio.',
+      title: 'Select Format & Quality',
+      desc: 'Confirm usage permission and choose a resolution or MP3 audio option allowed by your account plan.',
       icon: ''
     },
     {
       num: '03',
-      title: 'Instant Free Download',
-      desc: 'Click download to save the file directly to your smartphone, tablet, or PC without registration or watermarks.',
+      title: 'Save to Your Device',
+      desc: 'Initiate the download directly in your browser within your daily quota limits.',
       icon: ''
     }
   ];
@@ -26,8 +26,8 @@ export default function HowItWorks() {
     <section className="section-container" id="how-it-works">
       <div className="section-header">
         <span className="section-tag">How It Works</span>
-        <h2 className="section-title">How to Download Videos in 3 Easy Steps</h2>
-        <p className="section-desc">Fast, secure, and runs directly in your browser with no software required.</p>
+        <h2 className="section-title">How to Download Permitted YouTube Media</h2>
+        <p className="section-desc">Runs directly in your browser using plan-regulated quotas and quality limits.</p>
       </div>
 
       <div className="how-it-works-grid">

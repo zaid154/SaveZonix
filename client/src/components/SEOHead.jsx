@@ -5,8 +5,8 @@ import { useEffect } from 'react';
  * Updates document title, meta tags, canonical link, and JSON-LD schema on route changes
  */
 export default function SEOHead({
-  title = 'SaveZonix: Free Video Downloader — YouTube 4K, MP3 & Reels',
-  description = 'Download YouTube videos in 4K & 1080p, extract 320kbps MP3 audio, and save Instagram Reels with SaveZonix. 100% free, fast, and no registration required!',
+  title = 'SaveZonix — YouTube Video & Audio Utility',
+  description = 'Online YouTube video and MP3 audio utility with quality selection, playlist support, and a companion Chromium extension for permitted content.',
   canonical = 'https://savezonix-pro.vercel.app/',
   keywords,
   ogType = 'website',

@@ -1,11 +1,11 @@
 {
-  "name": "SaveZonix — Universal Video Downloader & Converter",
+  "name": "SaveZonix — YouTube Video & Audio Utility",
   "short_name": "SaveZonix",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#07090e",
   "theme_color": "#07090e",
-  "description": "Download YouTube, Instagram Reels, 4K videos, and MP3 audio at turbo speeds.",
+  "description": "SaveZonix YouTube video and MP3 audio utility with quality selection.",
   "icons": [
     {
       "src": "/logo.png",

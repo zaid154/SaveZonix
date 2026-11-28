@@ -1,48 +1,50 @@
 import React, { useState } from 'react';
 
-export default function FAQ() {
+export default function FAQ({ appConfig }) {
   const [openIdx, setOpenIdx] = useState(0);
+  const freeDailyLimit = appConfig?.guestDailyLimit || appConfig?.freeDailyLimit || 3;
+  const freeMaxQuality = appConfig?.guestMaxQuality || appConfig?.freeMaxQuality || '720p';
 
   const faqs = [
     {
-      q: 'How do I download YouTube videos in 4K or 1080p for free?',
-      a: 'To download YouTube videos in 4K UHD or 1080p Full HD, copy the video link from YouTube, paste it into the SaveZonix input box above, and click Analyze. Select your preferred resolution (2160p 4K, 1440p, or 1080p) and tap Download to save the file straight to your device with no watermarks or registration required.'
+      q: 'What video and audio formats are supported on the website?',
+      a: `SaveZonix supports permitted YouTube videos, Shorts, and playlists. Free and guest tiers allow up to ${freeDailyLimit} downloads per day at up to ${freeMaxQuality} resolution, while paid plans allow higher daily limits and up to 4K or 320kbps MP3 audio where available.`
     },
     {
-      q: 'How do I convert YouTube videos to 320kbps MP3 audio?',
-      a: 'Simply paste any YouTube video or music link into the SaveZonix search box and hit Analyze. Select the "MP3 (320k Audio)" quality option and click Download. SaveZonix extracts the native audio stream without lossy compression so your file plays in pristine studio quality.'
+      q: 'How do I convert YouTube videos to MP3 audio?',
+      a: 'Paste an eligible YouTube link into the input box, confirm usage permission, click Analyze, and select an audio option matching your plan bitrate allowance.'
     },
     {
-      q: 'Can I download Instagram Reels and Stories without logging in?',
-      a: 'Yes! SaveZonix is 100% anonymous and never asks for your Instagram login or password. Copy any public Reel, video post, or Story link from the Instagram app, paste it into SaveZonix, and download the clean MP4 video directly.'
+      q: 'Are Instagram, TikTok, Facebook, or Vimeo supported on the website?',
+      a: 'No. The SaveZonix web app only resolves eligible YouTube URLs. The unpacked browser companion extension offers best-effort detection for non-DRM streams on pages where you have permission to save media.'
     },
     {
-      q: 'How do I download an entire YouTube playlist at once?',
-      a: 'Switch to the "Playlist Studio" tab, paste any YouTube playlist or mix URL (containing list=...), and click Load Playlist. SaveZonix scans the full catalog, allowing you to select all videos or individual tracks and download them in batch.'
+      q: 'How does YouTube Playlist downloading work?',
+      a: 'On eligible paid plans, switch to the Playlist Studio tab, paste a YouTube playlist URL (containing list=...), click Load Playlist, and queue tracks within your plan playlist limit.'
     },
     {
-      q: 'Is SaveZonix completely free with no signup required?',
-      a: 'Yes, SaveZonix offers free guest downloads daily with up to 1080p Full HD resolution and multi-threaded stream acceleration. You do not need to register, provide an email, or submit a credit card to start downloading.'
+      q: 'What is the free plan quota?',
+      a: `When public mode is enabled, the free plan provides up to ${freeDailyLimit} downloads daily at up to ${freeMaxQuality} quality. In private access mode, an authorized login is required.`
     },
     {
-      q: 'Is downloading videos with SaveZonix safe and ad-free?',
-      a: 'Absolutely. Unlike legacy conversion sites loaded with popups, malware, and intrusive redirects, SaveZonix provides a clean, secure, SSL-encrypted environment with zero adware or tracking cookies.'
+      q: 'What data is stored when I use SaveZonix?',
+      a: 'We collect account profile data you submit during signup, operational download telemetry (platform, quality, format, timestamp, and hashed IP/counters for quota enforcement), and payment references for paid orders. Please review our Privacy Policy for exact details.'
     },
     {
       q: 'What devices and operating systems are supported?',
-      a: 'SaveZonix runs directly in modern web browsers including Google Chrome, Apple Safari, Mozilla Firefox, Microsoft Edge, and Brave. It works seamlessly across Windows, macOS, Linux, Android smartphones, iPhones, and iPads.'
+      a: 'SaveZonix runs in modern web browsers across Windows, macOS, Linux, Android, and iOS. The unpacked companion extension targets Chromium desktop browsers (Chrome, Edge, Brave).'
     },
     {
-      q: 'Does SaveZonix store or host any downloaded videos?',
-      a: 'No. SaveZonix operates as a direct client-side transport protocol analyzer and stream remuxer. We do not host, store, cache, mirror, or redistribute any media files on our servers. All downloads stream directly from origin content delivery networks to your local device.'
+      q: 'Does SaveZonix host videos or mux streams on the server?',
+      a: 'SaveZonix does not host a media catalog. Standard progressive streams can be delivered directly or through signed proxy endpoints, while combined high-definition formats may be temporarily muxed using FFmpeg on the backend before streaming to your device.'
     },
     {
-      q: 'How fast is the 64-thread turbo streaming download engine?',
-      a: 'Traditional download tools pull files over a single TCP connection, which ISPs and servers frequently throttle. SaveZonix splits large media streams into up to 64 parallel chunks simultaneously, maximizing your bandwidth for up to 100MB/s speeds.'
+      q: 'What speed limits apply to downloads?',
+      a: 'Available download speeds depend on origin CDN availability, network conditions, and the thread priority configured for your plan tier.'
     },
     {
-      q: 'Is it legal to download videos for personal offline use?',
-      a: 'Yes. SaveZonix is an authorized technical utility engineered for lawful personal archiving, educational fair use (17 U.S.C. § 107), Creative Commons media, and public domain preservation under the established Sony Betamax legal doctrine.'
+      q: 'What content am I allowed to download?',
+      a: 'You may only use SaveZonix for content you own, Creative Commons licensed media, public-domain works, or media for which you hold explicit written permission from the rights holder. DRM circumvention is prohibited.'
     }
   ];
 

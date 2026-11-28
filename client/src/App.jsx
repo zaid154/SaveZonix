@@ -70,7 +70,11 @@ export default function App() {
           latestAppVersion: '2.6.1',
           freeDailyLimit: 3,
           guestDailyLimit: 3,
+          guestMaxQuality: '720p',
+          freeMaxQuality: '720p',
           vipMonthlyPriceINR: 99,
+          vipAnnualPriceINR: 799,
+          vipLifetimePriceINR: 1999,
           chromeWebStoreUrl: CHROME_STORE_DEFAULT
         });
         setMaxFreeTrials(3);
@@ -161,6 +165,7 @@ export default function App() {
         ) : isPricingRoute ? (
           <PricingPage
             user={user}
+            appConfig={appConfig}
             onOpenAuth={() => setIsAuthOpen(true)}
             onNavigate={navigate}
           />
@@ -223,7 +228,7 @@ export default function App() {
               appConfig={appConfig}
               onSelectVip={() => setIsVipOpen(true)}
             />
-            <FAQ />
+            <FAQ appConfig={appConfig} />
           </>
         )}
       </main>

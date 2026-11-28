@@ -16,20 +16,20 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
       <div className="hero-container">
         <div className="hero-pill">
           <span className="pill-dot"></span>
-          <span>Online Video &amp; Audio Downloader</span>
+          <span>YouTube Video &amp; Audio Utility</span>
         </div>
 
         <h1 className="hero-title">
-          Fast, Free &amp; Clean<br />
-          <span className="gradient-text-hero">Universal Video Downloader</span>
+          Clean &amp; Simple<br />
+          <span className="gradient-text-hero">YouTube Media Utility</span>
         </h1>
 
         <p className="hero-subtitle">
-          Save YouTube, Instagram, Reels, and online streams in 4K, 1080p, or high-bitrate MP3. Fast, ad-free, and directly in your browser.
+          Save permitted YouTube videos and audio streams directly from your browser according to your plan limits, or use the local companion extension for non-DRM permitted streams.
         </p>
 
         <div className="hero-cta-group">
-          {/* Primary for Desktop: Add to Chrome */}
+          {/* Primary for Desktop: Local Chrome Extension */}
           <button
             type="button"
             onClick={onOpenExtensionModal}
@@ -52,12 +52,12 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
               <circle cx="12" cy="12" r="3.8" fill="#1A73E8"/>
             </svg>
             <div className="btn-text-wrap">
-              <span className="btn-main-label">Add to Chrome — It's Free</span>
-              <span className="btn-sub-label">YouTube Ad Blocker &amp; 1-Click Downloader</span>
+              <span className="btn-main-label">Install Local Extension</span>
+              <span className="btn-sub-label">Unpacked Chromium Companion (Non-DRM)</span>
             </div>
           </button>
 
-          {/* Web Downloader CTA (Becomes Full-Width Primary on Mobile) */}
+          {/* Web Downloader CTA */}
           <a
             href="#studio"
             onClick={scrollToStudio}
@@ -67,14 +67,14 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
               alignItems: 'center',
               gap: '10px'
             }}
-            aria-label="Use Web Downloader to download online video and audio"
+            aria-label="Open YouTube Web Utility"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
             </svg>
             <div className="btn-text-wrap" style={{ textAlign: 'left' }}>
-              <span style={{ fontSize: '15px', fontWeight: '700', color: '#fff' }}>Use Web Downloader</span>
-              <span style={{ fontSize: '11px', color: '#94a3b8' }}>Paste Link &amp; Download Online</span>
+              <span style={{ fontSize: '15px', fontWeight: '700', color: '#fff' }}>Open Web Utility</span>
+              <span style={{ fontSize: '11px', color: '#94a3b8' }}>Paste YouTube Link</span>
             </div>
           </a>
         </div>
@@ -82,13 +82,13 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
         {/* Feature badges under Hero */}
         <div className="hero-badges-row" style={{ display: 'flex', justifyContent: 'center', gap: '20px', flexWrap: 'wrap', marginTop: '16px', color: '#94a3b8', fontSize: '12px' }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> 4K Ultra HD &amp; 320kbps MP3
+            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> YouTube Video &amp; Audio
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> YouTube, Instagram &amp; Web Streams
+            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> Plan-Based Quality &amp; Daily Quotas
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> 100% Free &amp; Ad-Free
+            <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> Permitted &amp; Non-DRM Content Only
           </span>
         </div>
       </div>

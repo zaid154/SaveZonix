@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
 
 export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appConfig }) {
-  const [selectedPlan, setSelectedPlan] = useState('annual');
-  const monthlyPrice = appConfig?.vipMonthlyPriceINR || 99;
-  const annualPrice = appConfig?.vipAnnualPriceINR || 799;
-  const lifetimePrice = appConfig?.vipLifetimePriceINR || 1999;
+  const [selectedPlan, setSelectedPlan] = useState('monthly');
+  const monthlyPrice = Number(appConfig?.vipMonthlyPriceINR) || 99;
+  const annualPrice = Number(appConfig?.vipAnnualPriceINR) || Math.round(monthlyPrice * 12 * 0.8);
+  const lifetimePrice = Number(appConfig?.vipLifetimePriceINR) || 1999;
+  const selectedPlanPrice = selectedPlan === 'monthly'
+    ? monthlyPrice
+    : selectedPlan === 'annual'
+    ? annualPrice
+    : lifetimePrice;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -12,10 +17,6 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
   // Guest inputs
   const [guestEmail, setGuestEmail] = useState('');
   const [guestName, setGuestName] = useState('');
-
-  // Offline license key
-  const [showKeyInput, setShowKeyInput] = useState(false);
-  const [licenseKey, setLicenseKey] = useState('');
 
   if (!isOpen) return null;
 
@@ -142,50 +143,6 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
     }
   }
 
-  async function handleRedeemKey(e) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-
-    try {
-      const email = user?.email || guestEmail.trim();
-      if (!email) {
-        setError('Please enter your email to bind the license key to your account.');
-        setLoading(false);
-        return;
-      }
-
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_cloud_token') || '';
-      const res = await fetch('/api/payment/redeem-license', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ licenseKey, email })
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Invalid or expired key');
-
-      if (data.token) {
-        localStorage.setItem('savezonix_token', data.token);
-        localStorage.setItem('savezonix_cloud_token', data.token);
-      }
-      if (data.user) {
-        localStorage.setItem('savezonix_user', JSON.stringify(data.user));
-        localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
-      }
-
-      setSuccessMsg('License key activated successfully! All VIP capabilities are enabled.');
-      if (onSuccess) onSuccess(data.user);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <div
       style={{
@@ -300,10 +257,10 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                 VIP Pro
               </span>
               <h2 style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', margin: '0 0 6px 0' }}>
-                Upgrade to SaveZonix VIP
+                Upgrade SaveZonix Plan
               </h2>
               <p style={{ color: '#94a3b8', fontSize: '13px', margin: 0 }}>
-                Unlimited downloads, 4K Ultra HD video, and full speed without limits.
+                Higher daily download quotas, up to 4K YouTube resolution, and playlist support.
               </p>
             </div>
 
@@ -417,19 +374,19 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
               <div className="vip-checklist-grid">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>Unlimited daily downloads</span>
+                  <span>Higher daily quota (fair-use limits apply)</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>4K &amp; 8K Ultra HD quality</span>
+                  <span>Up to 4K YouTube video quality</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>High-speed parallel downloads</span>
+                  <span>Priority stream resolution</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>320kbps MP3 &amp; playlist downloader</span>
+                  <span>Up to 320kbps MP3 &amp; YouTube playlists</span>
                 </div>
               </div>
             </div>
@@ -464,7 +421,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
               </div>
             )}
 
-            {/* Action Buttons */}
+            {/* Action Button */}
             <button
               onClick={handleCheckout}
               disabled={loading}
@@ -478,48 +435,11 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                 fontSize: '14px',
                 fontWeight: 700,
                 cursor: 'pointer',
-                marginBottom: '12px'
+                marginBottom: '6px'
               }}
             >
-              {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlan === 'monthly' ? '99' : selectedPlan === 'annual' ? '799' : '1,999'})`}
+              {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlanPrice.toLocaleString('en-IN')})`}
             </button>
-
-            {/* License Key Redemption Toggle */}
-            <div style={{ textAlign: 'center' }}>
-              <button
-                type="button"
-                onClick={() => setShowKeyInput(!showKeyInput)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#64748b',
-                  fontSize: '11.5px',
-                  textDecoration: 'underline',
-                  cursor: 'pointer'
-                }}
-              >
-                {showKeyInput ? 'Hide license redemption' : 'Have an offline license key? Redeem here'}
-              </button>
-            </div>
-
-            {showKeyInput && (
-              <form onSubmit={handleRedeemKey} style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
-                <input
-                  type="text"
-                  value={licenseKey}
-                  onChange={(e) => setLicenseKey(e.target.value)}
-                  placeholder="SZ-VIP-..."
-                  style={{ flex: 1, padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  style={{ padding: '8px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#f8fafc', fontSize: '12px', cursor: 'pointer' }}
-                >
-                  Activate
-                </button>
-              </form>
-            )}
           </>
         )}
       </div>

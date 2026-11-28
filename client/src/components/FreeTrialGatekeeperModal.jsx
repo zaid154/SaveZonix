@@ -153,7 +153,7 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
                 letterSpacing: '0.5px'
               }}
             >
-              100% FREE FOREVER
+              LOCAL COMPANION
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', marginTop: '4px' }}>
@@ -175,22 +175,19 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
                 <h3 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: '#f8fafc' }}>
                   SaveZonix Extension
                 </h3>
-                <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 600 }}>Zero Server Delays</span>
+                <span style={{ fontSize: '12px', color: '#10b981', fontWeight: 600 }}>Best-Effort Local Companion</span>
               </div>
             </div>
 
             <ul style={{ listStyle: 'none', padding: 0, margin: '0 0 20px', flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <li style={{ fontSize: '13px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Check size={15} color="#10b981" /> <strong>Unlimited 4K & 8K</strong> Downloads
+                <Check size={15} color="#10b981" /> Non-DRM streams only (Permitted content)
               </li>
               <li style={{ fontSize: '13px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Check size={15} color="#10b981" /> <strong>Full Speed Direct</strong> Downloads (PC Hardware)
+                <Check size={15} color="#10b981" /> Runs locally in Chromium browsers
               </li>
               <li style={{ fontSize: '13px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Check size={15} color="#10b981" /> Built-in <strong>Ad & Popup Shield</strong>
-              </li>
-              <li style={{ fontSize: '13px', color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Check size={15} color="#10b981" /> No login or payment required
+                <Check size={15} color="#10b981" /> Manual unpacked installation guide
               </li>
             </ul>
 
@@ -219,7 +216,7 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
               onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
               onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
             >
-              <Zap size={16} /> Install Free Extension <ArrowRight size={15} />
+              <Zap size={16} /> View Extension Guide <ArrowRight size={15} />
             </button>
           </div>
 
@@ -315,7 +312,7 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
               onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
               onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
             >
-              <Crown size={16} /> Upgrade to VIP (₹99 / $4.99) <ArrowRight size={15} />
+              <Crown size={16} /> Upgrade Plan (₹{appConfig?.vipMonthlyPriceINR || 99}/mo) <ArrowRight size={15} />
             </button>
           </div>
         </div>
