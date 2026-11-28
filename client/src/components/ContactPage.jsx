@@ -3,17 +3,42 @@ import SEOHead from './SEOHead';
 import { Mail, MessageSquare, ShieldAlert, Send, CheckCircle2, Clock } from 'lucide-react';
 
 export default function ContactPage({ onNavigate }) {
-  const [formData, setFormData] = useState({ name: '', email: '', subject: 'general', message: '' });
+  const [formData, setFormData] = useState({ name: '', email: '', subject: 'general', message: '', website: '' });
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [submitResultMsg, setSubmitResultMsg] = useState('');
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.name || !formData.email || !formData.message) return;
-    setIsSubmitted(true);
+    setSubmitError('');
+    if (!formData.name.trim() || !formData.email.trim() || formData.message.trim().length < 5) {
+      setSubmitError('Please fill in your name, valid email, and a message (at least 5 characters).');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || `Submission failed (HTTP ${res.status})`);
+      }
+      setSubmitResultMsg(data.message || 'Your message has been received.');
+      setIsSubmitted(true);
+    } catch (err) {
+      setSubmitError(err.message || 'Unable to send your message right now. Please try again or email savezonix@gmail.com.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const schema = {
@@ -106,19 +131,50 @@ export default function ContactPage({ onNavigate }) {
           {isSubmitted ? (
             <div style={{ background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.4)', borderRadius: '12px', padding: '24px', textAlign: 'center', color: '#34d399' }}>
               <CheckCircle2 size={40} style={{ margin: '0 auto 12px' }} />
-              <h3 style={{ fontSize: '1.1rem', fontWeight: '700', color: '#fff', marginBottom: '6px' }}>Thank You for Reaching Out!</h3>
-              <p style={{ color: '#cbd5e1', fontSize: '0.88rem', margin: 0 }}>
-                Your message has been dispatched to our engineering team. We will review and reply to {formData.email} shortly.
+              <h3 style={{ fontSize: '1.1rem', fontWeight: '700', color: '#fff', marginBottom: '6px' }}>Message Recorded</h3>
+              <p style={{ color: '#cbd5e1', fontSize: '0.88rem', margin: '0 0 14px 0' }}>
+                {submitResultMsg || `Your message has been submitted for ${formData.email}.`}
               </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSubmitted(false);
+                  setSubmitResultMsg('');
+                  setFormData({ name: '', email: '', subject: 'general', message: '', website: '' });
+                }}
+                style={{ padding: '8px 16px', background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.16)', borderRadius: '8px', color: '#e2e8f0', fontSize: '0.82rem', cursor: 'pointer' }}
+              >
+                Send Another Message
+              </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px', position: 'relative' }}>
+              {/* Hidden Honeypot against automated spam */}
+              <input
+                type="text"
+                name="website"
+                value={formData.website}
+                onChange={(e) => setFormData({ ...formData, website: e.target.value })}
+                tabIndex={-1}
+                autoComplete="off"
+                aria-hidden="true"
+                style={{ position: 'absolute', left: '-9999px', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}
+              />
+
+              {submitError && (
+                <div style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '8px', color: '#fca5a5', fontSize: '0.85rem' }}>
+                  {submitError}
+                </div>
+              )}
+
               <div>
                 <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: '600', color: '#cbd5e1', marginBottom: '6px' }}>Your Name</label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Alex Miller"
+                  minLength={2}
+                  maxLength={120}
+                  placeholder="e.g. Rahul Sharma"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   style={{ width: '100%', padding: '10px 14px', background: 'rgba(255, 255, 255, 0.05)', border: '1px solid rgba(255, 255, 255, 0.12)', borderRadius: '8px', color: '#fff', outline: 'none' }}
@@ -130,6 +186,7 @@ export default function ContactPage({ onNavigate }) {
                 <input
                   type="email"
                   required
+                  maxLength={160}
                   placeholder="name@example.com"
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -146,9 +203,10 @@ export default function ContactPage({ onNavigate }) {
                 >
                   <option value="general">General Inquiry</option>
                   <option value="technical">Technical Support / Bug Report</option>
-                  <option value="dmca">DMCA / Copyright Compliance</option>
-                  <option value="vip">VIP Pro &amp; Billing</option>
-                  <option value="partnership">Partnership / API Access</option>
+                  <option value="grievance">DPDP Grievance / Privacy Request</option>
+                  <option value="dmca">Copyright / Takedown Compliance</option>
+                  <option value="vip">VIP Plans &amp; Billing</option>
+                  <option value="partnership">Partnership / Other</option>
                 </select>
               </div>
 
@@ -157,7 +215,9 @@ export default function ContactPage({ onNavigate }) {
                 <textarea
                   rows={4}
                   required
-                  placeholder="How can we assist you today? Please include video URL if reporting an issue..."
+                  minLength={5}
+                  maxLength={4000}
+                  placeholder="How can we assist you today?"
                   value={formData.message}
                   onChange={(e) => setFormData({ ...formData, message: e.target.value })}
                   style={{ width: '100%', padding: '10px 14px', background: 'rgba(255, 255, 255, 0.05)', border: '1px solid rgba(255, 255, 255, 0.12)', borderRadius: '8px', color: '#fff', outline: 'none', resize: 'vertical' }}
@@ -166,6 +226,7 @@ export default function ContactPage({ onNavigate }) {
 
               <button
                 type="submit"
+                disabled={isSubmitting}
                 style={{
                   background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
                   color: '#fff',
@@ -174,16 +235,17 @@ export default function ContactPage({ onNavigate }) {
                   borderRadius: '10px',
                   fontWeight: '700',
                   fontSize: '0.94rem',
-                  cursor: 'pointer',
+                  cursor: isSubmitting ? 'not-allowed' : 'pointer',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '8px',
                   boxShadow: '0 4px 18px rgba(37, 99, 235, 0.45)',
-                  marginTop: '4px'
+                  marginTop: '4px',
+                  opacity: isSubmitting ? 0.7 : 1
                 }}
               >
-                <Send size={16} /> Submit Message
+                <Send size={16} /> {isSubmitting ? 'Sending...' : 'Submit Message'}
               </button>
             </form>
           )}

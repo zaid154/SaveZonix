@@ -431,6 +431,46 @@ async function testEmailDelivery(targetEmail) {
   return await sendEmail({ to, subject, text, html, templateType: 'test_diagnostic' });
 }
 
+/**
+ * Forward validated contact form inquiry to support inbox
+ */
+async function sendContactNotificationEmail({ name, email, subject, message, contactId }) {
+  const supportInbox = (process.env.SUPPORT_EMAIL || process.env.ADMIN_EMAIL || 'savezonix@gmail.com').trim();
+  const safeSubjectTag = String(subject || 'general').replace(/[\r\n]/g, '').slice(0, 80);
+  const mailSubject = `SaveZonix Contact [${safeSubjectTag}] from ${String(name || 'User').replace(/[\r\n]/g, '').slice(0, 80)}`;
+  const timestamp = new Date().toUTCString();
+
+  const text = [
+    `New SaveZonix Contact Inquiry (${safeSubjectTag})`,
+    `Reference ID: ${contactId || 'N/A'}`,
+    `From: ${name} <${email}>`,
+    `Submitted At: ${timestamp}`,
+    '',
+    'Message:',
+    message
+  ].join('\n');
+
+  const html = `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:32px 16px;background-color:#f8fafc;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <div style="max-width:560px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:28px;">
+    <div style="color:#0284c7;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">CONTACT SUBMISSION • ${escapeHtml(safeSubjectTag)}</div>
+    <h2 style="color:#0f172a;font-size:20px;margin:0 0 14px 0;">New Support / Grievance Inquiry</h2>
+    <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px;font-size:13px;line-height:1.7;">
+      <div><strong>Ref ID:</strong> ${escapeHtml(contactId || 'N/A')}</div>
+      <div><strong>Name:</strong> ${escapeHtml(name)}</div>
+      <div><strong>Email:</strong> ${escapeHtml(email)}</div>
+      <div><strong>Category:</strong> ${escapeHtml(safeSubjectTag)}</div>
+      <div><strong>Submitted:</strong> ${escapeHtml(timestamp)}</div>
+    </div>
+    <div style="white-space:pre-wrap;font-size:14px;line-height:1.6;color:#334155;">${escapeHtml(message)}</div>
+  </div>
+</body>
+</html>`;
+
+  return await sendEmail({ to: supportInbox, subject: mailSubject, text, html, templateType: 'contact_message' });
+}
+
 module.exports = {
   generateOtp,
   getEmailConfig,
@@ -438,5 +478,6 @@ module.exports = {
   sendEmail,
   sendOtpEmail,
   sendSecurityAlertEmail,
-  testEmailDelivery
+  testEmailDelivery,
+  sendContactNotificationEmail
 };

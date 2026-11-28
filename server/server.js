@@ -16,6 +16,7 @@ const paymentRoutes = require('./routes/payment');
 const playlistRoutes = require('./routes/playlist');
 const downloadsRoutes = require('./routes/downloads');
 const feedbackRoutes = require('./routes/feedback');
+const contactRoutes = require('./routes/contact');
 const plansRoutes = require('./routes/plans');
 const downloadManager = require('./services/DownloadManager');
 const { securityHeaders } = require('./middleware/securityHeaders');
@@ -134,6 +135,7 @@ app.use('/api/playlist', playlistRoutes);
 app.use('/api/downloads', downloadsRoutes);
 app.use('/api/plans', plansRoutes);
 app.use('/api/feedback', feedbackRoutes);
+app.use('/api/contact', contactRoutes);
 app.use('/api/extension-updates.xml', extensionUpdatesRoutes);
 
 // Minimal Public Health Check (no secret/cookie internals or error traces exposed)

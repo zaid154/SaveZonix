@@ -272,6 +272,14 @@ const planUpdateSchema = planCreateOrUpdateSchema.partial();
 const updateProfileSchemaExport = updateProfileSchema;
 const deleteAccountSchemaExport = deleteAccountSchema;
 
+const contactSchema = z.object({
+  name: z.string().trim().min(2, 'Please enter your name (at least 2 characters)').max(120),
+  email: z.string().trim().email('Please provide a valid email address').max(160),
+  subject: z.string().trim().min(1).max(100).default('general'),
+  message: z.string().trim().min(5, 'Message must be at least 5 characters').max(4000),
+  website: z.string().max(200).optional()
+});
+
 module.exports = {
   validateBody,
   registerSchema,
@@ -286,6 +294,7 @@ module.exports = {
   googleAuthSchema,
   updateProfileSchema: updateProfileSchemaExport,
   deleteAccountSchema: deleteAccountSchemaExport,
+  contactSchema,
   planCreateOrUpdateSchema,
   planUpdateSchema,
   couponSchema,

@@ -115,6 +115,7 @@ export default function FeedbackPage({ onNavigate }) {
   const [email, setEmail] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -147,6 +148,13 @@ export default function FeedbackPage({ onNavigate }) {
 
   async function handleSubmit(e) {
     e.preventDefault();
+    setSubmitError('');
+
+    if (!rating && selectedReasons.length === 0 && !comment.trim()) {
+      setSubmitError('Please select a rating, reason, or write a short comment before submitting.');
+      return;
+    }
+
     setIsSubmitting(true);
 
     const payload = {
@@ -159,16 +167,20 @@ export default function FeedbackPage({ onNavigate }) {
     };
 
     try {
-      await fetch('/api/feedback', {
+      const res = await fetch('/api/feedback', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || `Feedback submission failed (HTTP ${res.status})`);
+      }
+      setSubmitted(true);
     } catch (err) {
-      console.warn('Feedback submission offline fallback:', err);
+      setSubmitError(err.message || 'Unable to submit feedback right now. Please try again later.');
     } finally {
       setIsSubmitting(false);
-      setSubmitted(true);
     }
   }
 
@@ -339,9 +351,9 @@ export default function FeedbackPage({ onNavigate }) {
             </div>
 
             {/* Optional Email */}
-            <div style={{ marginBottom: '28px' }}>
+            <div style={{ marginBottom: '20px' }}>
               <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 500, color: '#94a3b8', marginBottom: '6px' }}>
-                Email address <span style={{ color: '#64748b' }}>(Optional — if you'd like follow-up once addressed)</span>
+                Email address <span style={{ color: '#64748b' }}>(Optional — auto-purged per retention policy)</span>
               </label>
               <input
                 type="email"
@@ -361,6 +373,12 @@ export default function FeedbackPage({ onNavigate }) {
                 }}
               />
             </div>
+
+            {submitError && (
+              <div style={{ padding: '10px 12px', marginBottom: '16px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '8px', color: '#fca5a5', fontSize: '12.5px' }}>
+                {submitError}
+              </div>
+            )}
 
             {/* Actions */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>

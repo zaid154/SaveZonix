@@ -10,7 +10,7 @@ const EmailLogSchema = new mongoose.Schema({
   },
   templateType: {
     type: String,
-    enum: ['register_otp', 'reset_otp', 'security_alert', 'test_diagnostic'],
+    enum: ['register_otp', 'reset_otp', 'security_alert', 'test_diagnostic', 'contact_message'],
     required: true
   },
   channel: {
