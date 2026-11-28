@@ -33,11 +33,11 @@ Never enable `PRIVATE_MODE=false` or `ALLOW_LIVE_PAYMENTS=true` without completi
 - [ ] If analytics/GA4 is added in the future, ensure scripts never load before obtaining explicit Accept/Reject Cookie Consent banner confirmation.
 
 ## 6. Dark Pattern & Platform Honesty Audit
-- [ ] Re-verify and sign off against India's CCPA Dark Patterns guidelines (ensure zero false urgency/scarcity, zero basket sneaking, zero subscription traps).
+- [ ] Re-verify and sign off all 13 CCPA points in `docs/DARK_PATTERN_SELF_AUDIT.md`.
 - [ ] Confirm no fake ratings, fake reviews, fake countdown timers, pre-selected annual upsells, or unsupported platform claims exist anywhere on the site.
 
 ## 7. Security, Indexing & SEO Cutover
-- [ ] Rotate all production secrets (`JWT_SECRET`, `ADMIN_KEY`, `OTP_SECRET`, `SMTP_PASS`, `BREVO_API_KEY`, `RAZORPAY_KEY_SECRET`, Admin password) before public launch.
+- [ ] Rotate all production secrets (`JWT_SECRET`, `ADMIN_KEY`, `OTP_SECRET`, `STREAM_SECRET`, `SMTP_PASS`, `BREVO_API_KEY`, `RAZORPAY_KEY_SECRET`, Admin password) per `docs/SECRET_ROTATION_CHECKLIST.md` before public launch.
 - [ ] Alongside setting `PRIVATE_MODE=false`:
   - Update `client/public/robots.txt` to `Allow: /` (disallowing `/admin` and `/api/`).
   - Remove `X-Robots-Tag: noindex, nofollow` headers from `vercel.json` and `client/vercel.json` (root + `SaveZonix-Web/`) and redeploy.
