@@ -1,4 +1,8 @@
 const mongoose = require('mongoose');
+const { getRetentionDays } = require('../config/env');
+
+// [TODO: Set RETENTION_DAYS_AUDIT_LOG in .env after confirming exact DPDP retention window]
+const AUDIT_LOG_TTL_SECONDS = getRetentionDays('RETENTION_DAYS_AUDIT_LOG', 90) * 86400;
 
 const AuditLogSchema = new mongoose.Schema({
   adminId: {
@@ -30,12 +34,12 @@ const AuditLogSchema = new mongoose.Schema({
   },
   ipAddress: {
     type: String,
-    default: '127.0.0.1'
+    default: '' // Stores HMAC-SHA256 hash only
   },
   timestamp: {
     type: Date,
     default: Date.now,
-    index: true
+    expires: AUDIT_LOG_TTL_SECONDS
   }
 });
 

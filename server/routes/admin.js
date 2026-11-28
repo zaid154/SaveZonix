@@ -35,7 +35,7 @@ const {
   userBanSchema,
   refundSchema
 } = require('../middleware/validate');
-const { escapeRegex, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
+const { escapeRegex, hashIpAddress, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
 const { validateExternalUrl, isPrivateOrReservedIp } = require('../utils/ssrfGuard');
 const { publicCache, adminCache } = require('../utils/cache');
 
@@ -509,41 +509,24 @@ router.delete('/users/:id', adminAuth, async (req, res) => {
 async function recordDownloadHandler(req, res) {
   try {
     const body = req.body || {};
-    const rawFileName = body.fileName ? String(body.fileName).trim() : '';
-    const rawTitle = body.title ? String(body.title).trim() : '';
-
-    if (!rawFileName && !rawTitle) {
-      return res.status(400).json({ error: 'fileName or title is required.' });
-    }
-
-    const clientIp = getClientIp(req);
+    const clientIpHash = hashIpAddress(getClientIp(req));
     const isAdminKeyCall = Boolean(req.admin && req.admin.authMethod === 'admin_key');
     const verifiedUser = req.user || null;
 
     let downloadType = 'guest';
-    let email = 'Guest';
     let boundUserId = null;
 
     if (verifiedUser) {
-      email = verifiedUser.email;
       boundUserId = verifiedUser.userId;
       downloadType = verifiedUser.role === 'admin' ? 'admin' : 'user';
-    } else if (isAdminKeyCall && typeof body.userEmail === 'string') {
-      email = body.userEmail.trim().slice(0, 160);
+    } else if (isAdminKeyCall && typeof body.userId === 'string') {
       downloadType = 'admin';
-      if (typeof body.userId === 'string') boundUserId = body.userId.trim().slice(0, 64);
+      boundUserId = body.userId.trim().slice(0, 64);
     }
 
-    const safeOriginalUrl = sanitizeHttpUrl(body.originalUrl);
-    const safeThumb = sanitizeHttpUrl(body.thumbnailUrl);
-
     const updateData = {
-      title: (rawTitle || rawFileName || 'Media Item').slice(0, 240),
-      thumbnailUrl: resolveMediaThumbnail(safeThumb, safeOriginalUrl),
-      fileName: sanitizeHeaderFilename(rawFileName || rawTitle || 'download.mp4', 'download.mp4'),
-      originalUrl: safeOriginalUrl,
-      platform: String(body.platform || 'Web Stream').slice(0, 40),
-      quality: String(body.quality || '1080p').slice(0, 24),
+      platform: String(body.platform || 'YouTube').slice(0, 40),
+      quality: String(body.quality || '720p').slice(0, 24),
       fileSize: Math.max(0, Number(body.fileSize) || 0),
       downloadSpeedMBps: Math.max(0, Number(body.downloadSpeedMBps) || 0),
       peakSpeedMBps: Math.max(0, Number(body.peakSpeedMBps) || 0),
@@ -552,8 +535,7 @@ async function recordDownloadHandler(req, res) {
       downloadType,
       downloadSource: body.downloadSource === 'extension' ? 'extension' : (body.downloadSource === 'desktop' ? 'desktop' : 'web'),
       source: body.source === 'extension' ? 'extension' : 'web',
-      userEmail: email,
-      ipAddress: clientIp,
+      ipAddress: clientIpHash,
       createdAt: new Date()
     };
 
@@ -562,7 +544,6 @@ async function recordDownloadHandler(req, res) {
     }
     if (typeof body.downloadStrategy === 'string') updateData.downloadStrategy = body.downloadStrategy.slice(0, 80);
     if (typeof body.playlistCode === 'string') updateData.playlistCode = body.playlistCode.slice(0, 64);
-    if (typeof body.playlistTitle === 'string') updateData.playlistTitle = body.playlistTitle.slice(0, 200);
 
     let doc = null;
     if (typeof body.taskId === 'string' && body.taskId.trim()) {
@@ -600,29 +581,22 @@ router.get('/downloads', adminAuth, async (req, res) => {
     const search = escapeRegex(String(req.query.search || ''), 80);
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const platform = escapeRegex(String(req.query.platform || ''), 40);
-    const userEmail = escapeRegex(String(req.query.userEmail || ''), 120);
     const query = {};
 
     if (search) {
       query.$or = [
-        { fileName: { $regex: search, $options: 'i' } },
-        { originalUrl: { $regex: search, $options: 'i' } },
-        { title: { $regex: search, $options: 'i' } },
-        { userEmail: { $regex: search, $options: 'i' } },
+        { platform: { $regex: search, $options: 'i' } },
+        { quality: { $regex: search, $options: 'i' } },
+        { format: { $regex: search, $options: 'i' } },
         { downloadStrategy: { $regex: search, $options: 'i' } }
       ];
     }
     if (status) query.status = status;
     if (platform) query.platform = { $regex: platform, $options: 'i' };
-    if (userEmail) query.userEmail = { $regex: userEmail, $options: 'i' };
 
     const maxLimit = Math.min(Math.max(1, parseInt(req.query.limit, 10) || 1000), 2500);
     const downloads = await DownloadHistory.find(query).sort({ createdAt: -1 }).limit(maxLimit).lean();
-    const enriched = downloads.map((d) => ({
-      ...d,
-      thumbnailUrl: resolveMediaThumbnail(d.thumbnailUrl, d.originalUrl)
-    }));
-    return res.json(enriched);
+    return res.json(downloads);
   } catch {
     return res.status(500).json({ error: 'Failed to load downloads log' });
   }
@@ -1476,7 +1450,7 @@ async function recordAudit(req, action, targetType, targetId, details = {}) {
   try {
     const adminEmail = req.admin?.email || req.user?.email || (req.admin?.authMethod === 'admin_key' ? 'MasterKeyAdmin' : 'Admin');
     const adminId = req.admin?._id || req.user?.userId || null;
-    const ip = getClientIp(req);
+    const ipHash = hashIpAddress(getClientIp(req));
 
     await AuditLog.create({
       adminId,
@@ -1485,7 +1459,7 @@ async function recordAudit(req, action, targetType, targetId, details = {}) {
       targetType,
       targetId: targetId ? targetId.toString() : null,
       details,
-      ipAddress: ip
+      ipAddress: ipHash
     });
   } catch (err) {
     console.warn('[AuditLog] Failed to record audit log:', err.message);

@@ -1,4 +1,39 @@
+const crypto = require('crypto');
+const { getOtpSecret } = require('../config/env');
+
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Derive an irreversible HMAC-SHA256 pseudonym for client IPs (DPDP minimization).
+ */
+function hashIpAddress(rawIp) {
+  const ip = String(rawIp || '127.0.0.1').trim();
+  if (/^[a-f0-9]{64}$/i.test(ip)) return ip.toLowerCase();
+  return crypto
+    .createHmac('sha256', getOtpSecret())
+    .update(`savezonix-ip-hmac-v1:${ip}`)
+    .digest('hex');
+}
+
+/**
+ * Minimize User-Agent string to coarse OS/browser hint (max 48 chars) instead of raw fingerprint.
+ */
+function minimizeUserAgent(rawUa) {
+  const s = String(rawUa || '').trim();
+  if (!s) return '';
+  let os = 'Other';
+  if (/Windows/i.test(s)) os = 'Windows';
+  else if (/Android/i.test(s)) os = 'Android';
+  else if (/iPhone|iPad|iOS/i.test(s)) os = 'iOS';
+  else if (/Mac OS X|Macintosh/i.test(s)) os = 'macOS';
+  else if (/Linux/i.test(s)) os = 'Linux';
+  let browser = 'Browser';
+  if (/Edg\//i.test(s)) browser = 'Edge';
+  else if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) browser = 'Chrome';
+  else if (/Firefox\//i.test(s)) browser = 'Firefox';
+  else if (/Safari\//i.test(s) && !/Chrome/i.test(s)) browser = 'Safari';
+  return `${os}/${browser}`.slice(0, 48);
+}
 
 /**
  * Escape RegExp special characters and cap input length to mitigate ReDoS attacks.
@@ -96,6 +131,8 @@ function sanitizeHeaderFilename(name, fallback = 'SaveZonix_Media.mp4') {
 }
 
 module.exports = {
+  hashIpAddress,
+  minimizeUserAgent,
   escapeRegex,
   stripMongoOperators,
   sanitizeMongoInput,

@@ -1,4 +1,8 @@
 const mongoose = require('mongoose');
+const { getRetentionDays } = require('../config/env');
+
+// [TODO: Set RETENTION_DAYS_USAGE_LOG in .env after confirming exact DPDP retention window]
+const USAGE_LOG_TTL_SECONDS = getRetentionDays('RETENTION_DAYS_USAGE_LOG', 30) * 86400;
 
 const UsageLogSchema = new mongoose.Schema({
   userId: {
@@ -13,16 +17,12 @@ const UsageLogSchema = new mongoose.Schema({
   },
   ipAddress: {
     type: String,
-    default: '127.0.0.1',
+    default: '', // Stores HMAC-SHA256 hash only (never raw IP)
     index: true
-  },
-  url: {
-    type: String,
-    required: true
   },
   platform: {
     type: String,
-    default: 'Web Stream'
+    default: 'YouTube'
   },
   quality: {
     type: String,
@@ -45,11 +45,10 @@ const UsageLogSchema = new mongoose.Schema({
   timestamp: {
     type: Date,
     default: Date.now,
-    index: true
+    expires: USAGE_LOG_TTL_SECONDS
   }
 });
 
-// Index for high-velocity daily usage calculation: user/guest + timestamp
 UsageLogSchema.index({ userId: 1, timestamp: -1 });
 UsageLogSchema.index({ guestFingerprint: 1, timestamp: -1 });
 UsageLogSchema.index({ ipAddress: 1, timestamp: -1 });

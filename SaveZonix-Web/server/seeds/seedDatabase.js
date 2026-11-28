@@ -137,15 +137,12 @@ async function runSeed() {
       console.log(`[Seed] User account (${u.name} - ${u.email}) configured (VIP: ${u.isVip}).`);
     }
 
-    // 4. Realistic Download History Records (3 Records connected to Users)
-    console.log('[Seed] Seeding Realistic Download History Records (3 Records)...');
+    // 4. Minimized Download History Records (3 Records connected to Users, zero raw URLs/titles/IPs)
+    console.log('[Seed] Seeding Download History Records (3 Records)...');
+    const { hashIpAddress } = require('../utils/sanitize');
     const sampleDownloads = [
       {
         taskId: 'task_yt_982341',
-        title: 'Interstellar - 4K IMAX Docking Scene (Dolby Atmos)',
-        fileName: 'Interstellar_4K_IMAX_Docking_Scene.mp4',
-        originalUrl: 'https://www.youtube.com/watch?v=a3lcGnMhvsA',
-        thumbnailUrl: 'https://images.unsplash.com/photo-1506703719100-a0f3a48c0f86?w=600&auto=format&fit=crop&q=80',
         platform: 'YouTube',
         quality: '4K (2160p)',
         fileSize: 485621000,
@@ -155,16 +152,12 @@ async function runSeed() {
         status: 'Completed',
         userId: createdUsers[0]._id,
         userEmail: createdUsers[0].email,
-        ipAddress: '127.0.0.1',
+        ipAddress: hashIpAddress('127.0.0.1'),
         createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000)
       },
       {
         taskId: 'task_ig_551029',
-        title: 'Nature Photography Masterclass: Drone 1080p Reel',
-        fileName: 'Nature_Photography_Reel_1080p.mp4',
-        originalUrl: 'https://www.instagram.com/reel/Cx128AbcdEf/',
-        thumbnailUrl: 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?w=600&auto=format&fit=crop&q=80',
-        platform: 'Instagram',
+        platform: 'YouTube',
         quality: '1080p',
         fileSize: 38290000,
         downloadSpeedMBps: 18.4,
@@ -173,16 +166,12 @@ async function runSeed() {
         status: 'Completed',
         userId: createdUsers[1]._id,
         userEmail: createdUsers[1].email,
-        ipAddress: '127.0.0.1',
+        ipAddress: hashIpAddress('127.0.0.1'),
         createdAt: new Date(Date.now() - 6 * 60 * 60 * 1000)
       },
       {
         taskId: 'task_hls_881923',
-        title: 'Live Concert Webcast: Orchestral Symphony fMP4 Stream',
-        fileName: 'Orchestral_Symphony_Live_Master.mp4',
-        originalUrl: 'https://live-stream-cdn.savezonix.net/live/master.m3u8',
-        thumbnailUrl: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=600&auto=format&fit=crop&q=80',
-        platform: 'Web Stream',
+        platform: 'YouTube',
         quality: '1080p',
         fileSize: 194500000,
         downloadSpeedMBps: 31.5,
@@ -191,7 +180,7 @@ async function runSeed() {
         status: 'Completed',
         userId: createdUsers[2]._id,
         userEmail: createdUsers[2].email,
-        ipAddress: '127.0.0.1',
+        ipAddress: hashIpAddress('127.0.0.1'),
         createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000)
       }
     ];
@@ -202,7 +191,7 @@ async function runSeed() {
         { $set: d },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
-      console.log(`[Seed] Download history record (${d.title}) connected to ${d.userEmail}.`);
+      console.log(`[Seed] Download history record (${d.platform} ${d.quality}) connected to ${d.userEmail}.`);
     }
 
     // 5. Realistic Payment & License Records (2 Records)

@@ -5,6 +5,7 @@ const Feedback = require('../models/Feedback');
 const { adminAuth, getClientIp } = require('../middleware/auth');
 const { feedbackLimiter } = require('../middleware/rateLimiter');
 const { validateBody, feedbackSchema } = require('../middleware/validate');
+const { hashIpAddress } = require('../utils/sanitize');
 
 // POST /api/feedback — Rate-limited & Zod-validated feedback submission
 router.post('/', feedbackLimiter, validateBody(feedbackSchema), async (req, res) => {
@@ -17,8 +18,7 @@ router.post('/', feedbackLimiter, validateBody(feedbackSchema), async (req, res)
       reasons: Array.isArray(reasons) ? reasons.map((r) => String(r).slice(0, 120)).slice(0, 20) : [],
       comment: combinedComment,
       email: email ? String(email).trim().slice(0, 160) : '',
-      userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
-      ip: getClientIp(req)
+      ip: hashIpAddress(getClientIp(req))
     });
 
     await feedback.save();

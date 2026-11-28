@@ -812,11 +812,11 @@ export default function DownloadsTab({
                                               <MediaThumb record={sub} width={46} height={30} borderRadius={4} background="#070a10" />
 
                                               <div style={{ minWidth: 0, flex: 1 }}>
-                                                <div style={{ color: '#e2e8f0', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sub.title || sub.fileName}>
-                                                  {sub.title || sub.fileName}
+                                                <div style={{ color: '#e2e8f0', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={sub.title || sub.fileName || sub.platform}>
+                                                  {sub.title || sub.fileName || `${sub.platform || 'YouTube'} • ${sub.quality || '720p'}`}
                                                 </div>
                                                 <div style={{ color: '#475569', fontSize: '10.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                  {sub.originalUrl}
+                                                  {sub.format ? sub.format.toUpperCase() : 'MP4'} • {sub.status || 'Completed'}
                                                 </div>
                                               </div>
                                             </div>
@@ -881,11 +881,11 @@ export default function DownloadsTab({
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <MediaThumb record={entry} width={56} height={38} borderRadius={6} />
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.title || entry.fileName}>
-                            {entry.title || entry.fileName || 'Direct Stream'}
+                          <div style={{ fontWeight: 600, color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={entry.title || entry.fileName || entry.platform}>
+                            {entry.title || entry.fileName || `${entry.platform || 'YouTube'} • ${entry.quality || '720p'}`}
                           </div>
                           <div style={{ fontSize: '11.5px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {entry.originalUrl || 'Source URL'}
+                            {entry.format ? entry.format.toUpperCase() : 'MP4'} • {entry.status || 'Completed'}
                           </div>
                         </div>
                       </div>

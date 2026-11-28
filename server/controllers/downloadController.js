@@ -9,7 +9,7 @@ const { signStreamUrl, verifyStreamToken } = require('../utils/signedUrls');
 const { recordUsageLog } = require('../middleware/enforceDownloadLimits');
 const { getClientIp } = require('../middleware/auth');
 const { validateExternalUrl } = require('../utils/ssrfGuard');
-const { escapeRegex, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
+const { escapeRegex, hashIpAddress, sanitizeHeaderFilename } = require('../utils/sanitize');
 const { adminCache } = require('../utils/cache');
 
 const ALLOWED_PROXY_HOSTS = [
@@ -98,6 +98,7 @@ async function getHistory(req, res) {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '25', 10) || 25));
     const safeSearch = escapeRegex(String(req.query.search || ''), 80);
 
+    const clientIpHash = hashIpAddress(getClientIp(req));
     const conditions = [];
 
     if (req.user) {
@@ -107,25 +108,22 @@ async function getHistory(req, res) {
         idVariants.push(new mongoose.Types.ObjectId(userIdStr));
       }
       conditions.push({
-        $or: [
-          { userId: { $in: idVariants } },
-          { userId: null, userEmail: req.user.email }
-        ]
+        userId: { $in: idVariants }
       });
     } else {
-      const clientIp = getClientIp(req);
       conditions.push({
         userId: null,
         downloadType: 'guest',
-        ipAddress: clientIp
+        ipAddress: clientIpHash
       });
     }
 
     if (safeSearch) {
       conditions.push({
         $or: [
-          { title: { $regex: safeSearch, $options: 'i' } },
-          { fileName: { $regex: safeSearch, $options: 'i' } }
+          { platform: { $regex: safeSearch, $options: 'i' } },
+          { quality: { $regex: safeSearch, $options: 'i' } },
+          { format: { $regex: safeSearch, $options: 'i' } }
         ]
       });
     }
@@ -139,7 +137,7 @@ async function getHistory(req, res) {
       .limit(limit);
 
     if (!req.user) {
-      findQuery = findQuery.select('-ipAddress -userEmail -userId');
+      findQuery = findQuery.select('-ipAddress -userId');
     }
 
     const history = await findQuery.lean();
@@ -177,13 +175,12 @@ async function deleteHistoryItem(req, res) {
     if (!isAdmin) {
       if (req.user) {
         const ownsById = item.userId && String(item.userId) === String(req.user.userId);
-        const ownsByEmail = !item.userId && item.userEmail && item.userEmail.toLowerCase() === req.user.email;
-        if (!ownsById && !ownsByEmail) {
+        if (!ownsById) {
           return res.status(403).json({ success: false, message: 'Forbidden: You do not own this download record' });
         }
       } else {
-        const clientIp = getClientIp(req);
-        const ownsGuest = item.userId === null && item.downloadType === 'guest' && item.ipAddress === clientIp;
+        const clientIpHash = hashIpAddress(getClientIp(req));
+        const ownsGuest = item.userId === null && item.downloadType === 'guest' && item.ipAddress === clientIpHash;
         if (!ownsGuest) {
           return res.status(403).json({ success: false, message: 'Authentication required to delete this record' });
         }
@@ -200,18 +197,12 @@ async function deleteHistoryItem(req, res) {
 
 /**
  * POST /api/downloads/record (telemetry)
- * Strictly derives identity from verified req.user (never trusts client-sent userId/userEmail/role/ipAddress).
+ * Minimal privacy telemetry: stores only userId, platform, quality, format, counters, and HMAC-hashed IP (never URLs/titles/filenames).
  */
 async function recordDownloadTelemetry(req, res) {
   try {
     const body = req.body || {};
-    const title = String(body.title || body.fileName || '').trim().slice(0, 240);
-    const fileName = sanitizeHeaderFilename(body.fileName || body.title || 'download.mp4', 'download.mp4');
-    if (!title && !body.fileName) {
-      return res.status(400).json({ success: false, message: 'fileName or title is required' });
-    }
-
-    const clientIp = getClientIp(req);
+    const clientIpHash = hashIpAddress(getClientIp(req));
     const isAuthed = Boolean(req.user);
     const downloadType = isAuthed
       ? (req.user.role === 'admin' ? 'admin' : 'user')
@@ -219,23 +210,18 @@ async function recordDownloadTelemetry(req, res) {
 
     const doc = new DownloadHistory({
       taskId: typeof body.taskId === 'string' ? body.taskId.slice(0, 80) : null,
-      title: title || fileName,
-      thumbnailUrl: sanitizeHttpUrl(body.thumbnailUrl),
-      fileName,
       downloadType,
       downloadSource: body.downloadSource === 'extension' ? 'extension' : (body.downloadSource === 'desktop' ? 'desktop' : 'web'),
       source: body.source === 'extension' ? 'extension' : 'web',
-      originalUrl: sanitizeHttpUrl(body.originalUrl),
-      platform: String(body.platform || 'Web Stream').slice(0, 40),
-      quality: String(body.quality || '1080p').slice(0, 24),
+      platform: String(body.platform || 'YouTube').slice(0, 40),
+      quality: String(body.quality || '720p').slice(0, 24),
       fileSize: Math.max(0, Number(body.fileSize) || 0),
       downloadSpeedMBps: Math.max(0, Number(body.downloadSpeedMBps) || 0),
       peakSpeedMBps: Math.max(0, Number(body.peakSpeedMBps) || 0),
       format: String(body.format || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'mp4',
       status: ['Completed', 'Failed', 'Downloading', 'Corrupted', 'Cancelled'].includes(body.status) ? body.status : 'Completed',
       userId: isAuthed ? req.user.userId : null,
-      userEmail: isAuthed ? req.user.email : 'Guest',
-      ipAddress: clientIp
+      ipAddress: clientIpHash
     });
 
     await doc.save();
@@ -272,7 +258,6 @@ async function streamDownload(req, res) {
 
     if (req.authMeta) {
       await recordUsageLog(req.authMeta, {
-        url: urlCheck.url,
         platform: streamData.platform || 'YouTube',
         quality,
         format: streamData.type === 'audio' ? 'mp3' : 'mp4',

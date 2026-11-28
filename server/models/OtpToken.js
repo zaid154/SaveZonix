@@ -26,7 +26,7 @@ const OtpTokenSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['register', 'reset'],
+    enum: ['register', 'reset', 'delete'],
     required: true
   },
   tempData: {

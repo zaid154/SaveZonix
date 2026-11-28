@@ -5,7 +5,7 @@ const turboDownloader = require('./TurboDownloader');
 const mediaResolver = require('./MediaResolver');
 const ffmpegService = require('./FFmpegService');
 const DownloadHistory = require('../models/DownloadHistory');
-const { resolveMediaThumbnail } = require('../utils/mediaThumbnail');
+const { hashIpAddress } = require('../utils/sanitize');
 
 class DownloadManager {
     constructor() {
@@ -168,14 +168,11 @@ class DownloadManager {
             const actualSize = fs.existsSync(finalFilePath) ? fs.statSync(finalFilePath).size : finalFileSize;
             const avgSpeed = (actualSize / 1024 / 1024) / Math.max(0.01, elapsedSec);
 
-            // Persist into MongoDB
+            // Persist non-PII counters only (never store raw URL, title, thumbnail, or filename)
             try {
                 const historyRecord = new DownloadHistory({
                     taskId,
-                    title: streamData.title,
-                    thumbnailUrl: resolveMediaThumbnail(streamData.thumbnailUrl, url),
-                    fileName: path.basename(finalFilePath),
-                    originalUrl: url,
+                    platform: 'YouTube',
                     quality: quality,
                     format: path.extname(finalFilePath).replace('.', ''),
                     fileSize: actualSize,
@@ -184,7 +181,7 @@ class DownloadManager {
                     status: 'Completed',
                     downloadSource: 'web',
                     userId: user?._id || user?.userId || null,
-                    userEmail: user?.email || 'Guest'
+                    ipAddress: hashIpAddress('local')
                 });
                 await historyRecord.save();
             } catch (dbErr) {

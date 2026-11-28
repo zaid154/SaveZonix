@@ -5,6 +5,7 @@ const UsageLog = require('../models/UsageLog');
 const { checkUserSubscription } = require('../services/subscriptionService');
 const { publicCache } = require('../utils/cache');
 const { isPrivateMode } = require('../config/env');
+const { hashIpAddress } = require('../utils/sanitize');
 const {
   getClientIp,
   getUserRole,
@@ -180,7 +181,8 @@ async function enforceDownloadLimits(req, res, next) {
       planSlug = 'guest';
     }
 
-    // 4. Calculate Downloads Used Today since Midnight IST
+    // 4. Calculate Downloads Used Today since Midnight IST (using irreversible HMAC-SHA256 IP hash)
+    const ipHash = hashIpAddress(ip);
     const midnightIST = getMidnightIST();
     const usageQuery = {
       status: 'completed',
@@ -192,10 +194,10 @@ async function enforceDownloadLimits(req, res, next) {
     } else if (fingerprint) {
       usageQuery.$or = [
         { guestFingerprint: fingerprint },
-        { ipAddress: ip }
+        { ipAddress: ipHash }
       ];
     } else {
-      usageQuery.ipAddress = ip;
+      usageQuery.ipAddress = ipHash;
     }
 
     const usedToday = await UsageLog.countDocuments(usageQuery);
@@ -207,8 +209,8 @@ async function enforceDownloadLimits(req, res, next) {
         success: false,
         code: 'LIMIT_REACHED',
         message: user
-          ? `You have reached your daily limit of ${dailyLimit} downloads. Upgrade to Pro for unlimited downloads!`
-          : `You have reached the guest limit of ${dailyLimit} downloads today. Please Sign In or Upgrade to continue.`,
+          ? `You have reached your daily limit of ${dailyLimit} downloads. Upgrade plan for higher daily limits.`
+          : `You have reached the guest limit of ${dailyLimit} downloads today. Please Sign In to continue.`,
         dailyLimit,
         usedToday,
         remainingToday: 0,
@@ -251,7 +253,7 @@ async function enforceDownloadLimits(req, res, next) {
       maxVideoQuality,
       maxAudioQuality,
       playlistAllowed,
-      ip,
+      ipHash,
       fingerprint,
       resetsAt: getNextMidnightIST()
     };
@@ -268,9 +270,8 @@ async function recordUsageLog(authMeta, downloadDetails) {
     const doc = new UsageLog({
       userId: authMeta?.user?._id || null,
       guestFingerprint: authMeta?.fingerprint || null,
-      ipAddress: authMeta?.ip || '127.0.0.1',
-      url: downloadDetails.url,
-      platform: downloadDetails.platform || 'Web Stream',
+      ipAddress: authMeta?.ipHash || hashIpAddress(authMeta?.ip || '127.0.0.1'),
+      platform: downloadDetails.platform || 'YouTube',
       quality: downloadDetails.quality || authMeta?.maxVideoQuality || '720p',
       format: downloadDetails.format || 'mp4',
       fileSizeBytes: downloadDetails.fileSizeBytes || 0,

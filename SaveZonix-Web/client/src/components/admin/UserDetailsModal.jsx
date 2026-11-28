@@ -99,7 +99,7 @@ export default function UserDetailsModal({ inspectorData, onClose }) {
                   {inspectorData.recentDownloads?.map((dl) => (
                     <tr key={dl._id} style={{ borderBottom: '1px solid #131b2c', color: '#cbd5e1' }}>
                       <td style={{ padding: '8px 12px', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {dl.fileName || dl.originalUrl}
+                        {dl.fileName || `${dl.platform || 'YouTube'} • ${dl.quality || '720p'}`}
                       </td>
                       <td style={{ padding: '8px 12px', color: '#94a3b8' }}>{dl.platform || 'Web'}</td>
                       <td style={{ padding: '8px 12px' }}>

@@ -9,7 +9,11 @@ const registerSchema = z.object({
 const sendRegisterOtpSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(60),
   email: z.string().trim().email('Please enter a valid email address').max(160),
-  password: z.string().min(6, 'Password must be at least 6 characters').max(128)
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  ageAndTermsAccepted: z.literal(true, {
+    message: 'You must confirm you are 18+ and accept the Terms & Privacy Policy.'
+  }),
+  marketingOptIn: z.boolean().optional().default(false)
 });
 
 const verifyOtpSchema = z.object({
@@ -57,9 +61,22 @@ const changePasswordSchema = z.object({
 
 const googleAuthSchema = z.object({
   idToken: z.string().trim().min(20, 'Valid Google idToken is required').max(4096).optional(),
-  credential: z.string().trim().min(20, 'Valid Google credential is required').max(4096).optional()
+  credential: z.string().trim().min(20, 'Valid Google credential is required').max(4096).optional(),
+  ageAndTermsAccepted: z.boolean().optional(),
+  marketingOptIn: z.boolean().optional().default(false)
 }).refine((val) => Boolean(val.idToken || val.credential), {
   message: 'Google ID token (idToken or credential) is required.'
+});
+
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(60)
+});
+
+const deleteAccountSchema = z.object({
+  password: z.string().min(1).max(128).optional(),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be 6 digits').optional()
+}).refine((val) => Boolean(val.password || val.otp), {
+  message: 'Password or 6-digit verification OTP is required to confirm account deletion.'
 });
 
 const planCreateOrUpdateSchema = z.object({
@@ -107,7 +124,11 @@ const createOrderSchema = z.object({
   couponCode: z.string().trim().max(30).optional().nullable(),
   billingCycle: z.enum(['monthly', 'yearly', 'annual', 'lifetime']).optional(),
   email: z.string().trim().email().max(160).optional(),
-  name: z.string().trim().max(80).optional()
+  name: z.string().trim().max(80).optional(),
+  ageAndTermsAccepted: z.literal(true, {
+    message: 'Checkout requires confirming 18+ age and accepting Terms & Privacy Policy.'
+  }),
+  marketingOptIn: z.boolean().optional().default(false)
 });
 
 const verifyPaymentSchema = z.object({
@@ -248,6 +269,9 @@ function validateBody(schema) {
 
 const planUpdateSchema = planCreateOrUpdateSchema.partial();
 
+const updateProfileSchemaExport = updateProfileSchema;
+const deleteAccountSchemaExport = deleteAccountSchema;
+
 module.exports = {
   validateBody,
   registerSchema,
@@ -260,6 +284,8 @@ module.exports = {
   verifyResetOtpSchema,
   changePasswordSchema,
   googleAuthSchema,
+  updateProfileSchema: updateProfileSchemaExport,
+  deleteAccountSchema: deleteAccountSchemaExport,
   planCreateOrUpdateSchema,
   planUpdateSchema,
   couponSchema,

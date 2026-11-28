@@ -200,8 +200,8 @@ export default function OverviewTab({ stats, downloads, feedbacks = [], onNaviga
                   <td style={{ padding: '10px 12px', maxWidth: '300px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       <MediaThumb record={d} width={42} height={28} borderRadius={4} border="1px solid #1a2333" />
-                      <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500, color: '#f8fafc' }} title={d.title || d.fileName}>
-                        {d.title || d.fileName || d.originalUrl || 'Media Stream'}
+                      <div style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500, color: '#f8fafc' }} title={d.title || d.fileName || d.platform}>
+                        {d.title || d.fileName || `${d.platform || 'YouTube'} • ${d.quality || '720p'}`}
                       </div>
                     </div>
                   </td>

@@ -78,6 +78,17 @@ function assertPaymentModeSafe(keyIdOverride = null) {
   return mode;
 }
 
+const CURRENT_POLICY_VERSION = '2026-11-28';
+
+// [TODO: Set exact RETENTION_DAYS_* values in .env after confirming DPDP retention schedule]
+function getRetentionDays(envKey, fallbackDays = 30) {
+  const parsed = Number(process.env[envKey]);
+  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3650) {
+    return Math.floor(parsed);
+  }
+  return fallbackDays;
+}
+
 function isUsableSecret(value) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
@@ -175,6 +186,8 @@ module.exports = {
   isLivePaymentsAllowed,
   getPaymentMode,
   assertPaymentModeSafe,
+  CURRENT_POLICY_VERSION,
+  getRetentionDays,
   isUsableSecret,
   getJwtSecret,
   getOtpSecret,

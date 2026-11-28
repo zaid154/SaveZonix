@@ -25,7 +25,8 @@ const {
   timingSafeEqualStr,
   isPrivateMode,
   isLivePaymentsAllowed,
-  getPaymentMode
+  getPaymentMode,
+  CURRENT_POLICY_VERSION
 } = require('../config/env');
 const { publicCache, adminCache } = require('../utils/cache');
 
@@ -166,7 +167,10 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
   let claimedUserId = null;
 
   try {
-    const { planId, plan: legacyPlanName, email, name, couponCode, billingCycle } = req.body;
+    const { planId, plan: legacyPlanName, email, name, couponCode, billingCycle, ageAndTermsAccepted, marketingOptIn } = req.body;
+    if (ageAndTermsAccepted !== true) {
+      return res.status(400).json({ error: 'Checkout ke liye 18+ age aur Terms/Privacy consent confirm karna zaroori hai.' });
+    }
     const { keyId, keySecret, config } = await getRazorpayKeys();
 
     if (!keyId || !keySecret) {
@@ -234,6 +238,17 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
     if (!user) {
       return res.status(401).json({ error: 'Please sign in before creating a payment order.' });
     }
+
+    // Record DPDP consent & age confirmation timestamp on account
+    user.consentAccepted = true;
+    user.isAdultDeclared = true;
+    user.consentAcceptedAt = new Date();
+    user.consentPolicyVersion = CURRENT_POLICY_VERSION;
+    if (typeof marketingOptIn === 'boolean') {
+      user.marketingOptIn = marketingOptIn;
+      user.marketingOptInAt = marketingOptIn ? new Date() : user.marketingOptInAt;
+    }
+    await user.save().catch(() => {});
 
     const { basePrice, billingPeriod } = computeServerPrice({ plan, config, billingCycle: effectiveCycle });
     let finalPriceINR = basePrice;

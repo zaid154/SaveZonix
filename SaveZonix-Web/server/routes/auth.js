@@ -4,6 +4,9 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const Plan = require('../models/Plan');
 const UsageLog = require('../models/UsageLog');
+const DownloadHistory = require('../models/DownloadHistory');
+const Payment = require('../models/Payment');
+const Feedback = require('../models/Feedback');
 const OtpToken = require('../models/OtpToken');
 const EmailLog = require('../models/EmailLog');
 const { getMidnightIST, getNextMidnightIST } = require('../middleware/enforceDownloadLimits');
@@ -39,9 +42,12 @@ const {
   verifyResetOtpSchema,
   loginSchema,
   changePasswordSchema,
-  googleAuthSchema
+  googleAuthSchema,
+  updateProfileSchema,
+  deleteAccountSchema
 } = require('../middleware/validate');
-const { timingSafeEqualStr, isPrivateMode, isEmailAllowedInPrivateMode } = require('../config/env');
+const { timingSafeEqualStr, isPrivateMode, isEmailAllowedInPrivateMode, CURRENT_POLICY_VERSION } = require('../config/env');
+const { hashIpAddress, minimizeUserAgent } = require('../utils/sanitize');
 const { publicCache, adminCache } = require('../utils/cache');
 
 const router = express.Router();
@@ -53,8 +59,8 @@ const otpRateLimiter = createIpRateLimiter({
 
 function getClientMeta(req) {
   return {
-    ip: getClientIp(req),
-    userAgent: String(req.headers['user-agent'] || 'Unknown Device/Browser').slice(0, 300)
+    ip: hashIpAddress(getClientIp(req)),
+    userAgent: minimizeUserAgent(req.headers['user-agent']) || 'Browser'
   };
 }
 
@@ -103,7 +109,7 @@ router.post(
   checkDisposableEmail,
   async (req, res) => {
     try {
-      const { name, email, password } = req.body;
+      const { name, email, password, ageAndTermsAccepted, marketingOptIn } = req.body;
       const normalizedEmail = email.toLowerCase().trim();
 
       const existing = await User.findOne({
@@ -145,7 +151,14 @@ router.post(
           resetGrantHash: null,
           used: false,
           type: 'register',
-          tempData: { name: name.trim(), password: hashedPassword },
+          tempData: {
+            name: name.trim(),
+            password: hashedPassword,
+            ageAndTermsAccepted: Boolean(ageAndTermsAccepted),
+            marketingOptIn: Boolean(marketingOptIn),
+            consentPolicyVersion: CURRENT_POLICY_VERSION,
+            consentAcceptedAt: new Date()
+          },
           attempts: 0,
           lastSentAt: new Date(),
           createdAt: new Date()
@@ -236,7 +249,13 @@ router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSche
       planSlug: 'free',
       isActive: true,
       isVip: false,
-      tokenVersion: 0
+      tokenVersion: 0,
+      consentAccepted: Boolean(consumed.tempData?.ageAndTermsAccepted),
+      isAdultDeclared: Boolean(consumed.tempData?.ageAndTermsAccepted),
+      consentAcceptedAt: consumed.tempData?.consentAcceptedAt || new Date(),
+      consentPolicyVersion: consumed.tempData?.consentPolicyVersion || CURRENT_POLICY_VERSION,
+      marketingOptIn: Boolean(consumed.tempData?.marketingOptIn),
+      marketingOptInAt: consumed.tempData?.marketingOptIn ? new Date() : null
     });
     await newUser.save();
     adminCache.invalidate('admin:stats');
@@ -315,7 +334,13 @@ router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), 
         planSlug: 'free',
         isActive: true,
         isVip: false,
-        tokenVersion: 0
+        tokenVersion: 0,
+        consentAccepted: Boolean(consumed.tempData?.ageAndTermsAccepted),
+        isAdultDeclared: Boolean(consumed.tempData?.ageAndTermsAccepted),
+        consentAcceptedAt: consumed.tempData?.consentAcceptedAt || new Date(),
+        consentPolicyVersion: consumed.tempData?.consentPolicyVersion || CURRENT_POLICY_VERSION,
+        marketingOptIn: Boolean(consumed.tempData?.marketingOptIn),
+        marketingOptInAt: consumed.tempData?.marketingOptIn ? new Date() : null
       });
       await newUser.save();
       adminCache.invalidate('admin:stats');
@@ -851,6 +876,12 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
           error: 'Ye ek private project hai.'
         });
       }
+      if (req.body.ageAndTermsAccepted !== true) {
+        return res.status(400).json({
+          success: false,
+          message: 'You must confirm you are 18+ and accept the Terms & Privacy Policy before registering.'
+        });
+      }
       user = await User.create({
         name: String(tokenInfo.name || normalizedEmail.split('@')[0]).slice(0, 60),
         email: normalizedEmail,
@@ -859,7 +890,13 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
         planSlug: 'free',
         isActive: true,
         emailConfirmed: true,
-        tokenVersion: 0
+        tokenVersion: 0,
+        consentAccepted: true,
+        isAdultDeclared: true,
+        consentAcceptedAt: new Date(),
+        consentPolicyVersion: CURRENT_POLICY_VERSION,
+        marketingOptIn: Boolean(req.body.marketingOptIn),
+        marketingOptInAt: req.body.marketingOptIn ? new Date() : null
       });
       adminCache.invalidate('admin:stats');
     }
@@ -883,5 +920,219 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
     return res.status(500).json({ success: false, message: 'Google Sign-In verification failed.' });
   }
 });
+
+// ─────────────────────────────────────────────────────────────
+// Profile Edit (Right to Correction — DPDP)
+// ─────────────────────────────────────────────────────────────
+async function handleUpdateProfile(req, res) {
+  try {
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
+
+    const cleanName = req.body.name.trim();
+    user.name = cleanName;
+    user.FullName = cleanName;
+    await user.save();
+
+    return res.json({
+      success: true,
+      message: 'Profile updated successfully.',
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        isVip: user.isVip
+      }
+    });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to update profile.' });
+  }
+}
+
+router.put('/profile', authenticateToken, validateBody(updateProfileSchema), handleUpdateProfile);
+router.patch('/profile', authenticateToken, validateBody(updateProfileSchema), handleUpdateProfile);
+
+// ─────────────────────────────────────────────────────────────
+// Export Own Data (Right to Access — DPDP JSON Export)
+// ─────────────────────────────────────────────────────────────
+router.get('/my-data', authenticateToken, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.userId).select('-password -PasswordHash').lean();
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
+
+    const normalizedEmail = String(user.email || user.Email || '').toLowerCase().trim();
+    const [downloadHistory, usageLogs, payments, feedback] = await Promise.all([
+      DownloadHistory.find({ userId: user._id }).sort({ createdAt: -1 }).limit(500).select('-ipAddress').lean(),
+      UsageLog.find({ userId: user._id }).sort({ timestamp: -1 }).limit(500).select('-ipAddress').lean(),
+      Payment.find({ $or: [{ userId: user._id }, { userEmail: normalizedEmail }] })
+        .sort({ createdAt: -1 })
+        .select('orderId paymentId amount currency plan billingPeriod couponCode mode status createdAt updatedAt')
+        .lean(),
+      normalizedEmail
+        ? Feedback.find({ email: normalizedEmail }).sort({ createdAt: -1 }).select('source rating reasons comment email createdAt').lean()
+        : Promise.resolve([])
+    ]);
+
+    return res.json({
+      success: true,
+      exportedAt: new Date().toISOString(),
+      data: {
+        account: {
+          id: user._id,
+          name: user.name || user.FullName,
+          email: normalizedEmail,
+          role: user.role,
+          planSlug: user.planSlug,
+          isVip: user.isVip,
+          vipExpiresAt: user.vipExpiresAt,
+          consentAccepted: Boolean(user.consentAccepted),
+          consentAcceptedAt: user.consentAcceptedAt || null,
+          consentPolicyVersion: user.consentPolicyVersion || null,
+          isAdultDeclared: Boolean(user.isAdultDeclared),
+          marketingOptIn: Boolean(user.marketingOptIn),
+          createdAt: user.createdAt
+        },
+        downloadHistory,
+        usageLogs,
+        payments,
+        feedback
+      }
+    });
+  } catch {
+    return res.status(500).json({ success: false, message: 'Failed to export account data.' });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Send Account Deletion Confirmation OTP (for passwordless / OTP flow)
+// ─────────────────────────────────────────────────────────────
+router.post('/send-delete-otp', authenticateToken, otpRateLimiter, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
+
+    const normalizedEmail = String(user.email || user.Email || '').toLowerCase().trim();
+    const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'delete' });
+    if (existingOtp && existingOtp.lastSentAt) {
+      const elapsedMs = Date.now() - new Date(existingOtp.lastSentAt).getTime();
+      if (elapsedMs < 60000) {
+        const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
+        return res.status(429).json({
+          success: false,
+          message: `Please wait ${remainingSec} seconds before requesting another confirmation code.`
+        });
+      }
+    }
+
+    const otp = generateOtp();
+    await OtpToken.findOneAndUpdate(
+      { email: normalizedEmail, type: 'delete' },
+      {
+        email: normalizedEmail,
+        otpHash: hashWithPepper(otp),
+        magicTokenHash: null,
+        resetGrantHash: null,
+        used: false,
+        type: 'delete',
+        attempts: 0,
+        lastSentAt: new Date(),
+        createdAt: new Date()
+      },
+      { upsert: true, new: true }
+    );
+
+    await sendOtpEmail(normalizedEmail, otp, 'reset');
+    return res.json({
+      success: true,
+      message: `Account deletion confirmation OTP sent to ${normalizedEmail}.`
+    });
+  } catch {
+    return res.status(503).json({ success: false, message: 'Failed to send deletion confirmation code.' });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Self-Serve Account Deletion (Right to Erasure — DPDP)
+// ─────────────────────────────────────────────────────────────
+async function handleDeleteAccount(req, res) {
+  try {
+    const user = await User.findById(req.user.userId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
+    if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
+
+    if (getUserRole(user) === 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Admin accounts cannot be self-deleted via user portal. Rotate or demote via database administrator.'
+      });
+    }
+
+    const normalizedEmail = String(user.email || user.Email || '').toLowerCase().trim();
+    const { password, otp } = req.body || {};
+
+    let verified = false;
+    if (password && (user.password || user.PasswordHash)) {
+      verified = await bcrypt.compare(password, user.password || user.PasswordHash);
+    }
+
+    if (!verified && otp) {
+      const record = await OtpToken.findOne({ email: normalizedEmail, type: 'delete', used: { $ne: true } });
+      if (record) {
+        if (record.attempts >= 5) {
+          await OtpToken.deleteOne({ _id: record._id });
+          return res.status(400).json({ success: false, message: 'Too many invalid OTP attempts. Request a new code.' });
+        }
+        if (timingSafeEqualStr(hashWithPepper(String(otp).trim()), record.otpHash)) {
+          await OtpToken.deleteOne({ _id: record._id });
+          verified = true;
+        } else {
+          record.attempts = (record.attempts || 0) + 1;
+          await record.save();
+        }
+      }
+    }
+
+    if (!verified) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid password or verification OTP. Account deletion rejected.'
+      });
+    }
+
+    await Promise.all([
+      DownloadHistory.deleteMany({ $or: [{ userId: user._id }, { userId: String(user._id) }] }),
+      UsageLog.deleteMany({ $or: [{ userId: user._id }, { userId: String(user._id) }] }),
+      OtpToken.deleteMany({ email: normalizedEmail }),
+      Feedback.updateMany(
+        { email: normalizedEmail },
+        { $set: { email: '' }, $unset: { ip: '', userAgent: '' } }
+      ),
+      Payment.updateMany(
+        { $or: [{ userId: user._id }, { userEmail: normalizedEmail }] },
+        { $set: { userName: 'Deleted User', userEmail: 'deleted@anonymized.local' } }
+      )
+    ]);
+
+    await User.deleteOne({ _id: user._id });
+    clearAuthCookie(res);
+    adminCache.invalidate('admin:stats');
+    adminCache.invalidate('admin:diagnostics');
+
+    return res.json({
+      success: true,
+      message: 'Your account and associated personal data have been deleted/anonymized.'
+    });
+  } catch (err) {
+    console.error('[Delete Account Error]', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to delete account.' });
+  }
+}
+
+router.post('/delete-account', authenticateToken, validateBody(deleteAccountSchema), handleDeleteAccount);
+router.delete('/account', authenticateToken, validateBody(deleteAccountSchema), handleDeleteAccount);
 
 module.exports = router;

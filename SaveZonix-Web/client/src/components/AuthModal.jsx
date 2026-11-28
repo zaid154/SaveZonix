@@ -28,6 +28,8 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+  const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   const otpInputRefs = useRef([]);
 
@@ -222,6 +224,10 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   async function handleSendRegisterOtp(e) {
     e?.preventDefault();
+    if (!ageAndTermsAccepted) {
+      setError('Aapko confirm karna hoga ki aap 18+ hain aur Terms & Privacy Policy se sehmat hain.');
+      return;
+    }
     setError('');
     setLoading(true);
 
@@ -229,7 +235,13 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/send-register-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password })
+        body: JSON.stringify({
+          name,
+          email,
+          password,
+          ageAndTermsAccepted: Boolean(ageAndTermsAccepted),
+          marketingOptIn: Boolean(marketingOptIn)
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to send OTP');
@@ -480,6 +492,28 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                     )}
                   </button>
                 </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px', textAlign: 'left' }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#cbd5e1', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={ageAndTermsAccepted}
+                    onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
+                    required
+                    style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                  />
+                  <span>Main 18+ hoon aur Terms / Privacy Policy se sehmat hoon (required).</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={marketingOptIn}
+                    onChange={(e) => setMarketingOptIn(e.target.checked)}
+                    style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                  />
+                  <span>Updates aur feature alerts email par paane ke liye opt-in karein (optional).</span>
+                </label>
               </div>
 
               <button type="submit" className="btn-modal-submit" disabled={loading}>

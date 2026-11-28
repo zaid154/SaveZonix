@@ -12,6 +12,8 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
   const [couponLoading, setCouponLoading] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState(null); // planId being checked out
   const [paymentMode, setPaymentMode] = useState(appConfig?.paymentMode || 'test');
+  const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   const defaultFreeLimit = appConfig?.freeDailyLimit ?? 3;
   const defaultFreeQuality = appConfig?.freeMaxQuality || '720p';
@@ -93,6 +95,11 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
       return;
     }
 
+    if (!ageAndTermsAccepted) {
+      alert('Checkout se pehle confirm karein ki aap 18+ hain aur Terms/Privacy Policy se sehmat hain.');
+      return;
+    }
+
     setCheckoutLoading(plan._id || plan.id || plan.slug);
 
     try {
@@ -109,7 +116,9 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
           billingCycle,
           couponCode: appliedCoupon ? appliedCoupon.code : undefined,
           email: user?.email,
-          name: user?.name
+          name: user?.name,
+          ageAndTermsAccepted: true,
+          marketingOptIn: Boolean(marketingOptIn)
         })
       });
 
@@ -346,6 +355,28 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
             ✗ {couponError}
           </div>
         )}
+      </div>
+
+      {/* Consent & Age Verification before Checkout (DPDP compliance - unchecked by default) */}
+      <div style={{ maxWidth: '620px', margin: '0 auto 28px auto', padding: '14px 18px', background: 'rgba(15, 23, 42, 0.72)', border: ageAndTermsAccepted ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(255, 255, 255, 0.1)', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '13px', color: '#e2e8f0', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={ageAndTermsAccepted}
+            onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
+            style={{ marginTop: '2px', accentColor: '#38bdf8' }}
+          />
+          <span>Main 18+ hoon aur Terms of Service, Refund Policy &amp; Privacy Policy se sehmat hoon (checkout ke liye zaroori).</span>
+        </label>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '12.5px', color: '#94a3b8', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={marketingOptIn}
+            onChange={(e) => setMarketingOptIn(e.target.checked)}
+            style={{ marginTop: '2px', accentColor: '#38bdf8' }}
+          />
+          <span>Service updates aur promotional emails receive karna chahta hoon (optional).</span>
+        </label>
       </div>
 
       {/* Plans Pricing Grid */}

@@ -574,17 +574,13 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
       triggerBrowserDownload(dlUrl, data.fileName);
       recordTrialDownloadConsumed(user);
 
-      // Record telemetry in background (identity verified server-side via JWT)
+      // Record minimal non-PII telemetry in background (identity verified server-side via JWT)
       try {
         fetch(`${base}/api/downloads/record`, {
           method: 'POST',
           headers: getApiHeaders(),
           credentials: 'include',
           body: JSON.stringify({
-            title: data.title,
-            thumbnailUrl: resolvedMedia?.thumbnailUrl || '',
-            fileName: data.fileName,
-            originalUrl: finalUrl,
             platform: 'YouTube',
             quality: actualQuality,
             format: data.type === 'audio' ? 'mp3' : 'mp4',
@@ -1382,29 +1378,18 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 220px' }}>
                     {item.format === 'mp3' ? <Music color="#10b981" size={22} style={{ flexShrink: 0 }} /> : <Video color="#3b82f6" size={22} style={{ flexShrink: 0 }} />}
                     <div style={{ minWidth: 0 }}>
-                      <h4 style={{ color: '#fff', fontSize: '0.9rem', fontWeight: 600, wordBreak: 'break-word' }}>{item.title}</h4>
-                      <p style={{ color: '#9ca3af', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                        {item.fileName} • {(item.fileSize / 1024 / 1024).toFixed(2)} MB • {new Date(item.createdAt).toLocaleDateString()}
+                      <h4 style={{ color: '#fff', fontSize: '0.9rem', fontWeight: 600 }}>
+                        {item.platform || 'YouTube'} • {item.quality || '720p'}
+                      </h4>
+                      <p style={{ color: '#9ca3af', fontSize: '0.75rem' }}>
+                        {String(item.format || 'mp4').toUpperCase()} • {((item.fileSize || 0) / 1024 / 1024).toFixed(2)} MB • {new Date(item.createdAt).toLocaleDateString()}
                       </p>
                     </div>
                   </div>
                   <div className="sz-history-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
-                    {item.originalUrl ? (
-                      <button
-                        onClick={() => handleStartDownload(item.originalUrl, item.quality || '1080p')}
-                        style={{ padding: '6px 14px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600 }}>
-                        Download
-                      </button>
-                    ) : (
-                      <a
-                        href={getFileDownloadUrl(item.fileName)}
-                        download={item.fileName}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ padding: '6px 14px', background: '#2563eb', color: '#fff', borderRadius: '6px', textDecoration: 'none', fontSize: '0.85rem', fontWeight: 600 }}>
-                        Download
-                      </a>
-                    )}
+                    <span style={{ fontSize: '0.78rem', color: '#34d399', fontWeight: 600 }}>
+                      {item.status || 'Completed'}
+                    </span>
                     <button
                       onClick={() => handleDeleteHistory(item._id)}
                       style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '6px' }}>

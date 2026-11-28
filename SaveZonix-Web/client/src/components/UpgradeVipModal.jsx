@@ -28,6 +28,8 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
   // Guest inputs
   const [guestEmail, setGuestEmail] = useState('');
   const [guestName, setGuestName] = useState('');
+  const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   if (!isOpen) return null;
 
@@ -46,6 +48,10 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
 
   async function handleCheckout() {
     setError('');
+    if (!ageAndTermsAccepted) {
+      setError('Checkout se pehle confirm karein ki aap 18+ hain aur Terms / Privacy Policy se sehmat hain.');
+      return;
+    }
     setLoading(true);
 
     try {
@@ -73,7 +79,9 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
         body: JSON.stringify({
           plan: selectedPlan,
           email,
-          name
+          name,
+          ageAndTermsAccepted: true,
+          marketingOptIn: Boolean(marketingOptIn)
         })
       });
 
@@ -445,6 +453,28 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
                 </div>
               </div>
             )}
+
+            {/* Consent & Age Checkboxes (DPDP compliance - unchecked by default) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#e2e8f0', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={ageAndTermsAccepted}
+                  onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
+                  style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                />
+                <span>Main 18+ hoon aur Terms / Refund / Privacy Policy se sehmat hoon (required).</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={marketingOptIn}
+                  onChange={(e) => setMarketingOptIn(e.target.checked)}
+                  style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                />
+                <span>Updates aur offer alerts email par paana chahta hoon (optional).</span>
+              </label>
+            </div>
 
             {/* Action Button */}
             <button

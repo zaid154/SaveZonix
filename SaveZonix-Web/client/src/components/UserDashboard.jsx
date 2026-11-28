@@ -31,6 +31,16 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordStatus, setPasswordStatus] = useState({ loading: false, success: null, error: null });
 
+  // DPDP Profile / Export / Account Deletion state
+  const [editName, setEditName] = useState('');
+  const [profileStatus, setProfileStatus] = useState({ loading: false, success: null, error: null });
+  const [exportStatus, setExportStatus] = useState({ loading: false, error: null });
+  const [deleteOtpSent, setDeleteOtpSent] = useState(false);
+  const [deleteOtp, setDeleteOtp] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteStatus, setDeleteStatus] = useState({ loading: false, success: null, error: null });
+
   const token = typeof window !== 'undefined' ? localStorage.getItem('savezonix_token') : null;
 
   useEffect(() => {
@@ -54,6 +64,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
       const data = await res.json();
       if (data.success) {
         setProfileData(data.user);
+        setEditName(data.user?.name || '');
       }
     } catch (err) {
       console.warn('Failed to load profile:', err);
@@ -124,6 +135,119 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
     }
   }
 
+  async function handleUpdateProfile(e) {
+    e.preventDefault();
+    if (!editName.trim() || editName.trim().length < 2) {
+      setProfileStatus({ loading: false, success: null, error: 'Name kam se kam 2 characters ka hona chahiye.' });
+      return;
+    }
+    setProfileStatus({ loading: true, success: null, error: null });
+    try {
+      const res = await fetch('/api/auth/profile', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ name: editName.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to update profile');
+      }
+      setProfileData((prev) => ({ ...(prev || {}), ...data.user }));
+      const storedUser = localStorage.getItem('savezonix_user');
+      if (storedUser) {
+        try {
+          const parsed = JSON.parse(storedUser);
+          localStorage.setItem('savezonix_user', JSON.stringify({ ...parsed, name: data.user.name }));
+        } catch {}
+      }
+      setProfileStatus({ loading: false, success: 'Profile name updated.', error: null });
+    } catch (err) {
+      setProfileStatus({ loading: false, success: null, error: err.message });
+    }
+  }
+
+  async function handleExportMyData() {
+    setExportStatus({ loading: true, error: null });
+    try {
+      const res = await fetch('/api/auth/my-data', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to export data');
+      }
+      const blob = new Blob([JSON.stringify(data.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `savezonix-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportStatus({ loading: false, error: null });
+    } catch (err) {
+      setExportStatus({ loading: false, error: err.message });
+    }
+  }
+
+  async function handleSendDeleteOtp() {
+    setDeleteStatus({ loading: true, success: null, error: null });
+    try {
+      const res = await fetch('/api/auth/send-delete-otp', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to send deletion OTP');
+      }
+      setDeleteOtpSent(true);
+      setDeleteStatus({ loading: false, success: data.message || 'Verification OTP sent to your email.', error: null });
+    } catch (err) {
+      setDeleteStatus({ loading: false, success: null, error: err.message });
+    }
+  }
+
+  async function handleDeleteAccount(e) {
+    e.preventDefault();
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDeleteStatus({ loading: false, success: null, error: 'Confirm karne ke liye box mein DELETE likhein.' });
+      return;
+    }
+    if (!deletePassword && !deleteOtp) {
+      setDeleteStatus({ loading: false, success: null, error: 'Password ya Email OTP dein.' });
+      return;
+    }
+    setDeleteStatus({ loading: true, success: null, error: null });
+    try {
+      const res = await fetch('/api/auth/delete-account', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          ...(deletePassword ? { password: deletePassword } : {}),
+          ...(deleteOtp ? { otp: deleteOtp.trim() } : {})
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Account deletion failed');
+      }
+      localStorage.removeItem('savezonix_token');
+      localStorage.removeItem('savezonix_user');
+      localStorage.removeItem('savezonix_cloud_token');
+      window.location.href = '/';
+    } catch (err) {
+      setDeleteStatus({ loading: false, success: null, error: err.message });
+    }
+  }
+
   if (!user && !token) {
     return (
       <div className="section-container" style={{ minHeight: '65vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -188,7 +312,11 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   const filteredHistory = historyItems.filter((item) => {
     if (!historySearch) return true;
     const q = historySearch.toLowerCase();
-    return (item.title || '').toLowerCase().includes(q) || (item.fileName || '').toLowerCase().includes(q);
+    return (
+      (item.platform || '').toLowerCase().includes(q) ||
+      (item.quality || '').toLowerCase().includes(q) ||
+      (item.format || '').toLowerCase().includes(q)
+    );
   });
 
   return (
@@ -543,42 +671,30 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
                     </div>
                     <div style={{ overflow: 'hidden' }}>
                       <div style={{ color: '#f8fafc', fontWeight: 600, fontSize: '14px', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                        {item.title || item.fileName || 'Media Item'}
+                        {`${item.platform || 'YouTube'} • ${item.quality || '720p'}`}
                       </div>
                       <div style={{ display: 'flex', gap: '8px', fontSize: '12px', color: '#94a3b8', marginTop: '3px' }}>
-                        <span>{item.platform || 'Web'}</span>
-                        <span>•</span>
-                        <span style={{ color: '#38bdf8' }}>{item.quality || '1080p'}</span>
-                        <span>•</span>
                         <span>{item.format ? item.format.toUpperCase() : 'MP4'}</span>
+                        <span>•</span>
+                        <span>{item.status || 'Completed'}</span>
                         <span>•</span>
                         <span>{new Date(item.createdAt || item.timestamp).toLocaleDateString()}</span>
                       </div>
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    {item.originalUrl && (
-                      <a
-                        href={item.originalUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{
-                          padding: '6px 12px',
-                          background: 'rgba(255, 255, 255, 0.05)',
-                          border: '1px solid rgba(255, 255, 255, 0.1)',
-                          borderRadius: '8px',
-                          color: '#cbd5e1',
-                          fontSize: '12.5px',
-                          textDecoration: 'none',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px'
-                        }}
-                      >
-                        Source <ExternalLink size={12} />
-                      </a>
-                    )}
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <span style={{
+                      padding: '4px 10px',
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      border: '1px solid rgba(16, 185, 129, 0.25)',
+                      borderRadius: '8px',
+                      color: '#34d399',
+                      fontSize: '12px',
+                      fontWeight: 600
+                    }}>
+                      {item.status || 'Completed'}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -657,9 +773,54 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
         </div>
       )}
 
-      {/* Tab 3: Security & Password */}
+      {/* Tab 3: Security & Privacy Rights (DPDP) */}
       {activeTab === 'security' && (
-        <div style={{ maxWidth: '520px' }}>
+        <div style={{ maxWidth: '580px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {/* Profile Correction */}
+          <div style={{
+            background: 'rgba(15, 23, 42, 0.65)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            borderRadius: '16px',
+            padding: '24px'
+          }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#f8fafc', marginBottom: '6px' }}>
+              Profile Information
+            </h3>
+            <p style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
+              Apna display name update karein (Right to Correction under DPDP Act).
+            </p>
+            {profileStatus.success && (
+              <div style={{ padding: '10px 14px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34d399', fontSize: '13.5px', marginBottom: '12px' }}>
+                {profileStatus.success}
+              </div>
+            )}
+            {profileStatus.error && (
+              <div style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f87171', fontSize: '13.5px', marginBottom: '12px' }}>
+                {profileStatus.error}
+              </div>
+            )}
+            <form onSubmit={handleUpdateProfile} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                required
+                minLength={2}
+                placeholder="Your full name"
+                style={{ flex: 1, minWidth: '200px', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.3)', border: '1px solid rgba(255, 255, 255, 0.12)', borderRadius: '8px', color: '#f8fafc', fontSize: '14px' }}
+              />
+              <button
+                type="submit"
+                disabled={profileStatus.loading}
+                className="btn-plan primary"
+                style={{ padding: '10px 18px', fontSize: '13.5px' }}
+              >
+                {profileStatus.loading ? 'Saving...' : 'Save Name'}
+              </button>
+            </form>
+          </div>
+
+          {/* Change Password */}
           <div style={{
             background: 'rgba(15, 23, 42, 0.65)',
             border: '1px solid rgba(255, 255, 255, 0.08)',
@@ -734,6 +895,106 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
                 style={{ width: '100%', padding: '11px', fontSize: '14px' }}
               >
                 {passwordStatus.loading ? 'Updating Password...' : 'Save New Password'}
+              </button>
+            </form>
+          </div>
+
+          {/* Export Personal Data (Right to Access) */}
+          <div style={{
+            background: 'rgba(15, 23, 42, 0.65)',
+            border: '1px solid rgba(56, 189, 248, 0.25)',
+            borderRadius: '16px',
+            padding: '24px'
+          }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#f8fafc', marginBottom: '6px' }}>
+              Download My Data (JSON)
+            </h3>
+            <p style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
+              Apne account profile, download history, payment receipts aur feedback records ki JSON copy download karein.
+            </p>
+            {exportStatus.error && (
+              <div style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f87171', fontSize: '13.5px', marginBottom: '12px' }}>
+                {exportStatus.error}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleExportMyData}
+              disabled={exportStatus.loading}
+              className="btn-plan secondary"
+              style={{ padding: '10px 18px', fontSize: '13.5px' }}
+            >
+              {exportStatus.loading ? 'Preparing JSON...' : 'Download My Data (.json)'}
+            </button>
+          </div>
+
+          {/* Delete Account (Right to Erasure) */}
+          <div style={{
+            background: 'rgba(127, 29, 29, 0.16)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            borderRadius: '16px',
+            padding: '24px'
+          }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#fca5a5', marginBottom: '6px' }}>
+              Delete Account Permanently
+            </h3>
+            <p style={{ color: '#cbd5e1', fontSize: '13px', lineHeight: 1.5, marginBottom: '14px' }}>
+              Isse aapka account, download history aur usage logs permanently delete ho jayenge. Tax/audit compliance ke liye anonymized payment receipts bina naam/email ke preserve kiye jate hain.
+            </p>
+            {deleteStatus.success && (
+              <div style={{ padding: '10px 14px', background: 'rgba(16, 185, 129, 0.15)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34d399', fontSize: '13px', marginBottom: '12px' }}>
+                {deleteStatus.success}
+              </div>
+            )}
+            {deleteStatus.error && (
+              <div style={{ padding: '10px 14px', background: 'rgba(239, 68, 68, 0.2)', border: '1px solid rgba(239, 68, 68, 0.4)', borderRadius: '8px', color: '#fca5a5', fontSize: '13px', marginBottom: '12px' }}>
+                {deleteStatus.error}
+              </div>
+            )}
+
+            <div style={{ marginBottom: '12px' }}>
+              <button
+                type="button"
+                onClick={handleSendDeleteOtp}
+                disabled={deleteStatus.loading}
+                style={{ padding: '8px 14px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.35)', borderRadius: '8px', color: '#fca5a5', fontSize: '12.5px', cursor: 'pointer' }}
+              >
+                {deleteOtpSent ? 'Resend Email Deletion OTP' : 'Send Email OTP (for Google / OAuth accounts)'}
+              </button>
+            </div>
+
+            <form onSubmit={handleDeleteAccount} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <input
+                type="password"
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                placeholder="Current Password (agar email/password account hai)"
+                style={{ width: '100%', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f8fafc', fontSize: '13.5px' }}
+              />
+              {deleteOtpSent && (
+                <input
+                  type="text"
+                  value={deleteOtp}
+                  onChange={(e) => setDeleteOtp(e.target.value)}
+                  placeholder="6-digit Email OTP"
+                  maxLength={6}
+                  style={{ width: '100%', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f8fafc', fontSize: '13.5px' }}
+                />
+              )}
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="Confirm karne ke liye DELETE type karein"
+                required
+                style={{ width: '100%', padding: '10px 12px', background: 'rgba(0, 0, 0, 0.35)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#f8fafc', fontSize: '13.5px' }}
+              />
+              <button
+                type="submit"
+                disabled={deleteStatus.loading}
+                style={{ padding: '11px', background: '#dc2626', border: 'none', borderRadius: '8px', color: '#fff', fontSize: '13.5px', fontWeight: 700, cursor: 'pointer' }}
+              >
+                {deleteStatus.loading ? 'Deleting Account...' : 'Permanently Delete My Account'}
               </button>
             </form>
           </div>

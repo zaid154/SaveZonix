@@ -61,6 +61,30 @@ const UserSchema = new mongoose.Schema({
     type: Date,
     default: null
   },
+  consentAccepted: {
+    type: Boolean,
+    default: false
+  },
+  consentAcceptedAt: {
+    type: Date,
+    default: null
+  },
+  consentPolicyVersion: {
+    type: String,
+    default: null
+  },
+  isAdultDeclared: {
+    type: Boolean,
+    default: false
+  },
+  marketingOptIn: {
+    type: Boolean,
+    default: false
+  },
+  marketingOptInAt: {
+    type: Date,
+    default: null
+  },
   isBanned: {
     type: Boolean,
     default: false,
