@@ -122,8 +122,13 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
                 </button>
               </li>
               <li>
+                <button onClick={() => onOpenLegal('refund')} style={{ background: 'none', border: 'none', padding: 0, color: '#94a3b8', fontSize: '13px', cursor: 'pointer', textAlign: 'left' }}>
+                  Refund &amp; Cancellation Policy
+                </button>
+              </li>
+              <li>
                 <button onClick={() => onOpenLegal('dmca')} style={{ background: 'none', border: 'none', padding: 0, color: '#94a3b8', fontSize: '13px', cursor: 'pointer', textAlign: 'left' }}>
-                  DMCA &amp; Copyright Policy
+                  Copyright &amp; Takedown Policy
                 </button>
               </li>
               <li>
@@ -135,10 +140,26 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
           </div>
         </div>
 
-        {/* Global Legal & Safe-Harbor Disclaimer Notice */}
-        <div style={{ borderTop: '1px solid #1e293b', paddingTop: '18px', marginBottom: '18px' }}>
+        {/* Seller Info & Grievance Officer Disclosure (India Consumer / DPDP Compliance) */}
+        <div style={{ borderTop: '1px solid #1e293b', paddingTop: '16px', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', fontSize: '11.5px', color: '#94a3b8', lineHeight: '1.6' }}>
+          <div>
+            <strong style={{ color: '#e2e8f0' }}>Seller Disclosure:</strong><br />
+            Business: [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / abhi nahi])<br />
+            Address: [TODO: Registered Address (India)]<br />
+            Phone: [TODO: Phone Number] | GST: [TODO: GST number ya "GST registered nahi"]
+          </div>
+          <div>
+            <strong style={{ color: '#e2e8f0' }}>Grievance Officer &amp; Support:</strong><br />
+            Grievance Officer: [TODO: Grievance Officer Name]<br />
+            Support / Grievance Email: <a href="mailto:savezonix@gmail.com" style={{ color: '#38bdf8', textDecoration: 'none' }}>savezonix@gmail.com</a><br />
+            SLA: Acknowledge within 48 hours; resolve within 30 days
+          </div>
+        </div>
+
+        {/* Honest Technical & Content Compliance Notice */}
+        <div style={{ borderTop: '1px solid #1e293b', paddingTop: '16px', marginBottom: '18px' }}>
           <p style={{ fontSize: '11.5px', lineHeight: '1.6', color: '#64748b', margin: 0 }}>
-            <strong style={{ color: '#94a3b8' }}>Legal Disclaimer &amp; Safe Harbor:</strong> SaveZonix is an independent, client-side media transport protocol analyzer and offline recording utility for personal fair-use, educational analysis, and authorized private archiving. SaveZonix does not host, mirror, store, cache, stream, or redistribute any copyrighted video or audio files. All network requests are executed directly from the user's local device to origin servers. Users bear the sole and exclusive legal responsibility for verifying copyright ownership and ensuring full compliance with local laws and the terms of service of source platforms. Commercial infringement and DRM circumvention (e.g. Google Widevine, Apple FairPlay) are strictly prohibited. All third-party product names, logos, and trademarks belong exclusively to their respective owners.
+            <strong style={{ color: '#94a3b8' }}>Technical &amp; Usage Notice:</strong> SaveZonix does not host a media catalog. For web requests, SaveZonix processes eligible YouTube URLs and may temporarily relay streams or perform ephemeral FFmpeg muxing on our backend without archiving files. Users may only save content they own, have written permission to use, or that carries a valid open license (such as Creative Commons). Circumventing DRM (Widevine, FairPlay, PlayReady) is strictly prohibited.
           </p>
         </div>
 

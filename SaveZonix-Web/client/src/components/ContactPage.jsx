@@ -74,12 +74,17 @@ export default function ContactPage({ onNavigate }) {
               <div style={{ width: '38px', height: '38px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f87171' }}>
                 <ShieldAlert size={18} />
               </div>
-              <h3 style={{ color: '#fff', fontSize: '1.05rem', fontWeight: '700', margin: 0 }}>DMCA &amp; Copyright Compliance</h3>
+              <h3 style={{ color: '#fff', fontSize: '1.05rem', fontWeight: '700', margin: 0 }}>Seller Details &amp; Grievance Officer</h3>
             </div>
-            <p style={{ color: '#94a3b8', fontSize: '0.86rem', lineHeight: '1.6', margin: '0 0 10px 0' }}>
-              For copyright holders and legal representatives pursuant to 17 U.S.C. § 512 notice requirements.
-            </p>
-            <a href="mailto:savezonix@gmail.com?subject=DMCA%20Notice" style={{ color: '#f87171', fontWeight: '700', fontSize: '0.92rem', textDecoration: 'none' }}>
+            <div style={{ color: '#94a3b8', fontSize: '0.84rem', lineHeight: '1.65', display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '10px' }}>
+              <div><strong style={{ color: '#e2e8f0' }}>Legal Name:</strong> [TODO: Business Legal Name]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Entity Type:</strong> [TODO: Proprietorship / Company / Abhi nahi]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Registered Address:</strong> [TODO: Registered Address (India)]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Phone:</strong> [TODO: Phone Number]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>GST:</strong> [TODO: GST number ya "GST registered nahi"]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Grievance Officer:</strong> [TODO: Grievance Officer Name]</div>
+            </div>
+            <a href="mailto:savezonix@gmail.com?subject=Grievance%20or%20Copyright%20Notice" style={{ color: '#f87171', fontWeight: '700', fontSize: '0.92rem', textDecoration: 'none' }}>
               savezonix@gmail.com
             </a>
           </div>
@@ -87,7 +92,7 @@ export default function ContactPage({ onNavigate }) {
           <div style={{ background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.08)', borderRadius: '16px', padding: '20px', display: 'flex', alignItems: 'center', gap: '12px' }}>
             <Clock size={20} color="#34d399" />
             <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
-              <strong style={{ color: '#f1f5f9' }}>Response SLA:</strong> Inquiries are typically reviewed and resolved within 24 to 48 business hours.
+              <strong style={{ color: '#f1f5f9' }}>Grievance &amp; Support SLA:</strong> Acknowledged within 48 hours and resolved within 30 days (DPDP Act &amp; Consumer Protection Rules).
             </div>
           </div>
         </div>
