@@ -11,7 +11,8 @@ export default function SEOHead({
   keywords,
   ogType = 'website',
   ogImage = 'https://savezonix-pro.vercel.app/og-image.png',
-  schema = null
+  schema = null,
+  privateMode = null
 }) {
   useEffect(() => {
     // 1. Update Document Title
@@ -27,6 +28,21 @@ export default function SEOHead({
       }
       el.setAttribute('content', content);
     };
+
+    const effectivePrivate = privateMode !== null
+      ? Boolean(privateMode)
+      : (typeof window !== 'undefined' && window.__SAVEZONIX_PRIVATE_MODE__ !== undefined
+          ? Boolean(window.__SAVEZONIX_PRIVATE_MODE__)
+          : true);
+
+    setMetaTag(
+      'meta[name="robots"]',
+      'name',
+      'robots',
+      effectivePrivate
+        ? 'noindex, nofollow'
+        : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+    );
 
     // 2. Primary Meta Tags
     setMetaTag('meta[name="description"]', 'name', 'description', description);
@@ -75,7 +91,7 @@ export default function SEOHead({
     return () => {
       // Clean script on navigate
     };
-  }, [title, description, canonical, keywords, ogType, ogImage, schema]);
+  }, [title, description, canonical, keywords, ogType, ogImage, schema, privateMode]);
 
   return null;
 }

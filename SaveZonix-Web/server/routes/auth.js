@@ -41,7 +41,7 @@ const {
   changePasswordSchema,
   googleAuthSchema
 } = require('../middleware/validate');
-const { timingSafeEqualStr } = require('../config/env');
+const { timingSafeEqualStr, isPrivateMode, isEmailAllowedInPrivateMode } = require('../config/env');
 const { publicCache, adminCache } = require('../utils/cache');
 
 const router = express.Router();
@@ -111,6 +111,10 @@ router.post(
       });
       if (existing) {
         return res.status(400).json({ error: 'An account with this email already exists.' });
+      }
+
+      if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
+        return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
       }
 
       const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
@@ -216,6 +220,10 @@ router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSche
       return res.status(400).json({ error: 'An account with this email already exists.' });
     }
 
+    if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
+      return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
+    }
+
     const freePlan = await getFreePlanCached();
     const newUser = new User({
       name: consumed.tempData?.name || 'User',
@@ -279,6 +287,10 @@ router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), 
     }
 
     if (record.type === 'register') {
+      if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
+        return res.status(403).json({ success: false, error: 'Ye ek private project hai.' });
+      }
+
       const consumed = await OtpToken.findOneAndDelete({ _id: record._id });
       if (!consumed) {
         return res.status(400).json({ error: 'Verification link already used or expired.' });
@@ -832,6 +844,13 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
 
     const freePlan = await getFreePlanCached();
     if (!user) {
+      if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Ye ek private project hai.',
+          error: 'Ye ek private project hai.'
+        });
+      }
       user = await User.create({
         name: String(tokenInfo.name || normalizedEmail.split('@')[0]).slice(0, 60),
         email: normalizedEmail,

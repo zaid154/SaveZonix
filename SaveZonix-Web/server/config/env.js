@@ -35,6 +35,32 @@ function isProduction() {
   return process.env.NODE_ENV === 'production';
 }
 
+function isPrivateMode() {
+  const raw = process.env.PRIVATE_MODE;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    // Fail-closed private access unless explicitly disabled with PRIVATE_MODE=false
+    return true;
+  }
+  return String(raw).trim().toLowerCase() !== 'false';
+}
+
+function getAllowedEmails() {
+  const raw = String(process.env.ALLOWED_EMAILS || '');
+  return new Set(
+    raw
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function isEmailAllowedInPrivateMode(email) {
+  if (!isPrivateMode()) return true;
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return getAllowedEmails().has(normalized);
+}
+
 function isUsableSecret(value) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
@@ -126,6 +152,9 @@ function timingSafeEqualStr(a, b) {
 module.exports = {
   KNOWN_INSECURE_SECRETS,
   isProduction,
+  isPrivateMode,
+  getAllowedEmails,
+  isEmailAllowedInPrivateMode,
   isUsableSecret,
   getJwtSecret,
   getOtpSecret,

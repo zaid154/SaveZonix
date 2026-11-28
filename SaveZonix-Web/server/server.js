@@ -20,9 +20,9 @@ const plansRoutes = require('./routes/plans');
 const downloadManager = require('./services/DownloadManager');
 const { securityHeaders } = require('./middleware/securityHeaders');
 const { publicApiLimiter, downloadApiLimiter } = require('./middleware/rateLimiter');
-const { optionalAuth } = require('./middleware/auth');
+const { optionalAuth, requireAuthInPrivateMode } = require('./middleware/auth');
 const { sanitizeMongoInput, sanitizeHeaderFilename } = require('./utils/sanitize');
-const { isProduction } = require('./config/env');
+const { isProduction, isPrivateMode } = require('./config/env');
 
 // Crash prevention guards for unhandled background stream rejections
 process.on('unhandledRejection', (reason) => {
@@ -129,7 +129,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/app-config', configRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/payment', paymentRoutes);
-app.post('/api/telemetry/record-download', downloadApiLimiter, optionalAuth, adminRoutes.recordDownloadHandler);
+app.post('/api/telemetry/record-download', downloadApiLimiter, requireAuthInPrivateMode, optionalAuth, adminRoutes.recordDownloadHandler);
 app.use('/api/playlist', playlistRoutes);
 app.use('/api/downloads', downloadsRoutes);
 app.use('/api/plans', plansRoutes);
@@ -180,6 +180,15 @@ app.use((err, req, res, next) => {
     });
   }
   next(err);
+});
+
+// Dynamic robots.txt honoring PRIVATE_MODE
+app.get('/robots.txt', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  if (isPrivateMode()) {
+    return res.send('User-agent: *\nDisallow: /\n');
+  }
+  return res.send('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /admin/\nDisallow: /api/\n');
 });
 
 // Serve React SPA Frontend

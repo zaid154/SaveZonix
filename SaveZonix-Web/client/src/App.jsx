@@ -67,6 +67,7 @@ export default function App() {
       })
       .catch(() => {
         setAppConfig({
+          privateMode: true,
           latestAppVersion: '2.6.1',
           freeDailyLimit: 3,
           guestDailyLimit: 3,
@@ -80,6 +81,28 @@ export default function App() {
         setMaxFreeTrials(3);
       });
   }, []);
+
+  const privateMode = appConfig ? Boolean(appConfig.privateMode) : true;
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.__SAVEZONIX_PRIVATE_MODE__ = privateMode;
+    }
+    if (typeof document !== 'undefined') {
+      let el = document.querySelector('meta[name="robots"]');
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute('name', 'robots');
+        document.head.appendChild(el);
+      }
+      el.setAttribute(
+        'content',
+        privateMode
+          ? 'noindex, nofollow'
+          : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+      );
+    }
+  }, [privateMode]);
 
   // Listen for browser back / forward buttons
   useEffect(() => {
@@ -110,7 +133,7 @@ export default function App() {
   }
 
   const isAdminRoute = currentPath === '/admin' || currentPath.startsWith('/admin/');
-  const isLegalRoute = ['/privacy', '/terms', '/dmca', '/disclaimer'].includes(currentPath);
+  const isLegalRoute = ['/privacy', '/terms', '/dmca', '/disclaimer', '/refund'].includes(currentPath);
   const isFeedbackRoute = currentPath === '/feedback' || currentPath === '/uninstall';
   const isAboutRoute = currentPath === '/about';
   const isContactRoute = currentPath === '/contact';
@@ -121,11 +144,13 @@ export default function App() {
   const isInstagramReels = currentPath === '/instagram-reels-downloader';
   const isPlaylistDownloader = currentPath === '/playlist-downloader';
   const legalType = isLegalRoute ? currentPath.replace('/', '') : 'privacy';
+  const isPrivateLocked = Boolean(privateMode && !user && !isAdminRoute && !isLegalRoute && !isContactRoute);
 
   return (
     <div className="app-wrapper">
       <Navbar
         appConfig={appConfig}
+        privateMode={privateMode}
         user={user}
         onOpenAuth={() => setIsAuthOpen(true)}
         onOpenVip={() => setIsVipOpen(true)}
@@ -138,7 +163,60 @@ export default function App() {
       />
 
       <main>
-        {isAdminRoute ? (
+        {isPrivateLocked ? (
+          <section style={{ maxWidth: '640px', margin: '80px auto', padding: '0 16px' }}>
+            <SEOHead
+              title="SaveZonix — Private Access Required"
+              description="Private project. Authorized access only."
+              privateMode={true}
+            />
+            <div style={{
+              background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.9) 0%, rgba(10, 15, 29, 0.98) 100%)',
+              border: '1px solid rgba(56, 189, 248, 0.3)',
+              borderRadius: '20px',
+              padding: '40px 28px',
+              textAlign: 'center',
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.5)'
+            }}>
+              <div style={{
+                display: 'inline-block',
+                padding: '5px 14px',
+                borderRadius: '999px',
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#fbbf24',
+                fontSize: '12px',
+                fontWeight: '800',
+                letterSpacing: '0.6px',
+                marginBottom: '16px'
+              }}>
+                PRIVATE MODE ACTIVE
+              </div>
+              <h1 style={{ fontSize: 'clamp(1.6rem, 3vw, 2.1rem)', fontWeight: '800', color: '#f8fafc', margin: '0 0 12px 0' }}>
+                Private Project — Sign In Required
+              </h1>
+              <p style={{ color: '#94a3b8', fontSize: '0.96rem', lineHeight: '1.6', margin: '0 0 24px 0' }}>
+                Ye ek private project hai. Guest downloads aur public feature pages abhi band hain. Aage badhne ke liye apne authorized account se sign in karein.
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsAuthOpen(true)}
+                style={{
+                  background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
+                  color: '#fff',
+                  border: 'none',
+                  padding: '12px 28px',
+                  borderRadius: '10px',
+                  fontSize: '15px',
+                  fontWeight: '700',
+                  cursor: 'pointer'
+                }}
+              >
+                Sign In / Authorized Access
+              </button>
+            </div>
+          </section>
+        ) : isAdminRoute ? (
           <AdminDashboard
             user={user}
             currentPath={currentPath}
@@ -235,6 +313,8 @@ export default function App() {
 
       {!isAdminRoute && (
         <Footer
+          privateMode={privateMode}
+          user={user}
           onOpenAdmin={() => navigate('/admin/overview')}
           onOpenLegal={(type) => navigate(`/${type}`)}
           onNavigate={navigate}

@@ -1,7 +1,7 @@
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
-const { getJwtSecret, getAdminKey, isProduction, timingSafeEqualStr } = require('../config/env');
+const { getJwtSecret, getAdminKey, isProduction, isPrivateMode, timingSafeEqualStr } = require('../config/env');
 
 const AUTH_COOKIE_NAME = 'savezonix_token';
 
@@ -197,6 +197,45 @@ async function optionalAuth(req, res, next) {
 }
 
 /**
+ * In PRIVATE_MODE=true, blocks unauthenticated guest calls while allowing normal public flow when PRIVATE_MODE=false.
+ */
+async function requireAuthInPrivateMode(req, res, next) {
+  if (!isPrivateMode()) {
+    return next();
+  }
+  const token = extractBearerOrCookieToken(req);
+  if (!token) {
+    return res.status(403).json({
+      success: false,
+      code: 'PRIVATE_MODE',
+      error: 'Ye ek private project hai. Please sign in.',
+      message: 'Ye ek private project hai. Please sign in.'
+    });
+  }
+  try {
+    const result = await resolveVerifiedUserFromToken(token);
+    if (result.error) {
+      return res.status(result.status).json({
+        success: false,
+        code: result.code || undefined,
+        error: result.error,
+        message: result.error
+      });
+    }
+    req.user = result.decoded;
+    req.userDoc = result.user;
+    return next();
+  } catch {
+    return res.status(403).json({
+      success: false,
+      code: 'PRIVATE_MODE',
+      error: 'Ye ek private project hai. Invalid or expired session.',
+      message: 'Ye ek private project hai. Invalid or expired session.'
+    });
+  }
+}
+
+/**
  * Strict Admin authorization middleware: requires DB-backed Admin JWT OR configured strong process.env.ADMIN_KEY.
  */
 async function adminAuth(req, res, next) {
@@ -243,5 +282,6 @@ module.exports = {
   resolveVerifiedUserFromToken,
   authenticateToken,
   optionalAuth,
+  requireAuthInPrivateMode,
   adminAuth
 };

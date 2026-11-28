@@ -1,7 +1,7 @@
 import React from 'react';
 
-export default function Footer({ onOpenAdmin, onOpenLegal, onNavigate }) {
-  const CHROME_STORE_DEFAULT = 'https://chromewebstore.google.com/detail/adblock-for-youtube/cmedhionkhpnakcndndgjdbohmhepckk?hl=en&pli=1';
+export default function Footer({ privateMode = true, user = null, onOpenAdmin, onOpenLegal, onNavigate }) {
+  const isLockedGuest = Boolean(privateMode && !user);
 
   const handleNav = (path, e) => {
     if (e) e.preventDefault();
@@ -28,34 +28,42 @@ export default function Footer({ onOpenAdmin, onOpenLegal, onNavigate }) {
             <p style={{ fontSize: '13px', color: '#94a3b8', lineHeight: '1.6', margin: '0 0 16px 0' }}>
               YouTube video &amp; MP3 audio utility with plan-based quotas and a local companion extension for permitted non-DRM streams.
             </p>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '20px', fontSize: '11.5px', color: '#34d399', fontWeight: '600' }}>
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }}></span>All Systems Operational
-            </div>
+            {privateMode ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '6px 12px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '8px', fontSize: '12px', color: '#fbbf24', fontWeight: '700' }}>
+                Private project. Not for public use.
+              </div>
+            ) : (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '20px', fontSize: '11.5px', color: '#34d399', fontWeight: '600' }}>
+                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981' }}></span>All Systems Operational
+              </div>
+            )}
           </div>
 
-          {/* Column 2: Free SEO Media Tools */}
-          <div>
-            <h4 style={{ fontSize: '13px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.8px', color: '#f8fafc', marginBottom: '16px' }}>
-              Web Utilities
-            </h4>
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
-              <li>
-                <a href="/youtube-downloader" onClick={(e) => handleNav('/youtube-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube Video Utility
-                </a>
-              </li>
-              <li>
-                <a href="/youtube-to-mp3" onClick={(e) => handleNav('/youtube-to-mp3', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube to MP3 Audio
-                </a>
-              </li>
-              <li>
-                <a href="/playlist-downloader" onClick={(e) => handleNav('/playlist-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  YouTube Playlist Tool
-                </a>
-              </li>
-            </ul>
-          </div>
+          {/* Column 2: Web Utilities (hidden for locked guests in private mode) */}
+          {!isLockedGuest && (
+            <div>
+              <h4 style={{ fontSize: '13px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.8px', color: '#f8fafc', marginBottom: '16px' }}>
+                Web Utilities
+              </h4>
+              <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
+                <li>
+                  <a href="/youtube-downloader" onClick={(e) => handleNav('/youtube-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    YouTube Video Utility
+                  </a>
+                </li>
+                <li>
+                  <a href="/youtube-to-mp3" onClick={(e) => handleNav('/youtube-to-mp3', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    YouTube to MP3 Audio
+                  </a>
+                </li>
+                <li>
+                  <a href="/playlist-downloader" onClick={(e) => handleNav('/playlist-downloader', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    YouTube Playlist Tool
+                  </a>
+                </li>
+              </ul>
+            </div>
+          )}
 
           {/* Column 3: Company & Trust */}
           <div>
@@ -63,34 +71,30 @@ export default function Footer({ onOpenAdmin, onOpenLegal, onNavigate }) {
               Company &amp; Trust
             </h4>
             <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
-              <li>
-                <a href="/pricing" onClick={(e) => handleNav('/pricing', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  Subscription Plans &amp; Pricing
-                </a>
-              </li>
-              <li>
-                <a href="/dashboard" onClick={(e) => handleNav('/dashboard', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  User Dashboard &amp; Quota
-                </a>
-              </li>
-              <li>
-                <a href="/about" onClick={(e) => handleNav('/about', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  About SaveZonix
-                </a>
-              </li>
+              {(!privateMode && !isLockedGuest) && (
+                <li>
+                  <a href="/pricing" onClick={(e) => handleNav('/pricing', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    Subscription Plans &amp; Pricing
+                  </a>
+                </li>
+              )}
+              {user && (
+                <li>
+                  <a href="/dashboard" onClick={(e) => handleNav('/dashboard', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    User Dashboard &amp; Quota
+                  </a>
+                </li>
+              )}
+              {!isLockedGuest && (
+                <li>
+                  <a href="/about" onClick={(e) => handleNav('/about', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
+                    About SaveZonix
+                  </a>
+                </li>
+              )}
               <li>
                 <a href="/contact" onClick={(e) => handleNav('/contact', e)} style={{ color: '#94a3b8', textDecoration: 'none' }}>
                   Contact &amp; Support
-                </a>
-              </li>
-              <li>
-                <a href="#how-it-works" onClick={(e) => { e.preventDefault(); handleNav('/'); setTimeout(() => document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth' }), 200); }} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  How It Works Guide
-                </a>
-              </li>
-              <li>
-                <a href="#faq" onClick={(e) => { e.preventDefault(); handleNav('/'); setTimeout(() => document.getElementById('faq')?.scrollIntoView({ behavior: 'smooth' }), 200); }} style={{ color: '#94a3b8', textDecoration: 'none' }}>
-                  Frequently Asked Questions
                 </a>
               </li>
               <li>

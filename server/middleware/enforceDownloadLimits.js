@@ -4,6 +4,7 @@ const AppConfig = require('../models/AppConfig');
 const UsageLog = require('../models/UsageLog');
 const { checkUserSubscription } = require('../services/subscriptionService');
 const { publicCache } = require('../utils/cache');
+const { isPrivateMode } = require('../config/env');
 const {
   getClientIp,
   getUserRole,
@@ -108,7 +109,16 @@ async function enforceDownloadLimits(req, res, next) {
       }
     }
 
-    // 2. Load Cached Global Config (Singleflight + SWR)
+    // 2. Enforce Private Mode (disable guest downloads when PRIVATE_MODE=true)
+    if (isPrivateMode() && !user) {
+      return res.status(403).json({
+        success: false,
+        code: 'PRIVATE_MODE',
+        message: 'Ye ek private project hai. Please sign in.'
+      });
+    }
+
+    // 3. Load Cached Global Config (Singleflight + SWR)
     const config = await getCachedAppConfig();
 
     const isAdmin = Boolean(user && getUserRole(user) === 'admin');

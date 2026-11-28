@@ -1,4 +1,4 @@
-const { isProduction } = require('../config/env');
+const { isProduction, isPrivateMode } = require('../config/env');
 
 /**
  * Lightweight Express security headers middleware (Helmet-equivalent without extra dependency).
@@ -10,6 +10,10 @@ function securityHeaders(req, res, next) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+  if (isPrivateMode()) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
 
   if (req.path.startsWith('/api')) {
     res.setHeader(
