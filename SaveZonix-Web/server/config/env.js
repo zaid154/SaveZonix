@@ -61,6 +61,23 @@ function isEmailAllowedInPrivateMode(email) {
   return getAllowedEmails().has(normalized);
 }
 
+function isLivePaymentsAllowed() {
+  return String(process.env.ALLOW_LIVE_PAYMENTS || '').trim().toLowerCase() === 'true';
+}
+
+function getPaymentMode(keyIdOverride = null) {
+  const effectiveKeyId = String(keyIdOverride !== null ? keyIdOverride : (process.env.RAZORPAY_KEY_ID || '')).trim();
+  return effectiveKeyId.startsWith('rzp_live_') ? 'live' : 'test';
+}
+
+function assertPaymentModeSafe(keyIdOverride = null) {
+  const mode = getPaymentMode(keyIdOverride);
+  if (mode === 'live' && !isLivePaymentsAllowed()) {
+    throw new Error('CRITICAL PAYMENT SAFETY ERROR: Live Razorpay key (rzp_live_*) detected while ALLOW_LIVE_PAYMENTS!="true". Refusing to run.');
+  }
+  return mode;
+}
+
 function isUsableSecret(value) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
@@ -155,6 +172,9 @@ module.exports = {
   isPrivateMode,
   getAllowedEmails,
   isEmailAllowedInPrivateMode,
+  isLivePaymentsAllowed,
+  getPaymentMode,
+  assertPaymentModeSafe,
   isUsableSecret,
   getJwtSecret,
   getOtpSecret,

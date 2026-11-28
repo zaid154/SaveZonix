@@ -236,17 +236,31 @@ export default function App() {
         ) : isDashboardRoute ? (
           <UserDashboard
             user={user}
+            privateMode={privateMode}
             onOpenAuth={() => setIsAuthOpen(true)}
             onOpenVip={() => setIsVipOpen(true)}
             onNavigate={navigate}
           />
         ) : isPricingRoute ? (
-          <PricingPage
-            user={user}
-            appConfig={appConfig}
-            onOpenAuth={() => setIsAuthOpen(true)}
-            onNavigate={navigate}
-          />
+          privateMode ? (
+            <section style={{ maxWidth: '640px', margin: '80px auto', padding: '0 16px' }}>
+              <SEOHead title="Pricing Unavailable — SaveZonix" privateMode={true} />
+              <div style={{ background: 'rgba(15, 23, 42, 0.85)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '18px', padding: '32px', textAlign: 'center' }}>
+                <h1 style={{ fontSize: '1.5rem', color: '#f8fafc', marginBottom: '10px' }}>Pricing &amp; Payments Disabled</h1>
+                <p style={{ color: '#94a3b8', marginBottom: '20px' }}>Paid plans and checkouts are disabled while the project is in Private Mode.</p>
+                <button type="button" onClick={() => navigate('/')} style={{ background: '#0284c7', color: '#fff', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: 700, cursor: 'pointer' }}>
+                  Back to Home
+                </button>
+              </div>
+            </section>
+          ) : (
+            <PricingPage
+              user={user}
+              appConfig={appConfig}
+              onOpenAuth={() => setIsAuthOpen(true)}
+              onNavigate={navigate}
+            />
+          )
         ) : isYouTubeDownloader ? (
           <YouTubeDownloaderPage
             user={user}
@@ -294,6 +308,7 @@ export default function App() {
               <DownloadStudio
                 user={user}
                 appConfig={appConfig}
+                privateMode={privateMode}
                 onOpenGatekeeper={() => setIsGatekeeperOpen(true)}
                 onOpenExtensionModal={() => setIsExtensionModalOpen(true)}
                 onOpenVip={() => setIsVipOpen(true)}
@@ -302,10 +317,12 @@ export default function App() {
             <SupportedPlatforms />
             <Features />
             <HowItWorks />
-            <Pricing
-              appConfig={appConfig}
-              onSelectVip={() => setIsVipOpen(true)}
-            />
+            {!privateMode && (
+              <Pricing
+                appConfig={appConfig}
+                onSelectVip={() => setIsVipOpen(true)}
+              />
+            )}
             <FAQ appConfig={appConfig} />
           </>
         )}
@@ -327,13 +344,15 @@ export default function App() {
         onAuthSuccess={(u) => setUser(u)}
       />
 
-      <UpgradeVipModal
-        isOpen={isVipOpen}
-        onClose={() => setIsVipOpen(false)}
-        user={user}
-        appConfig={appConfig}
-        onSuccess={(u) => setUser(u)}
-      />
+      {!privateMode && (
+        <UpgradeVipModal
+          isOpen={isVipOpen}
+          onClose={() => setIsVipOpen(false)}
+          user={user}
+          appConfig={appConfig}
+          onSuccess={(u) => setUser(u)}
+        />
+      )}
 
       <ExtensionInstallModal
         isOpen={isExtensionModalOpen}
@@ -343,6 +362,7 @@ export default function App() {
       <FreeTrialGatekeeperModal
         isOpen={isGatekeeperOpen}
         appConfig={appConfig}
+        privateMode={privateMode}
         onClose={() => setIsGatekeeperOpen(false)}
         onOpenExtension={() => setIsExtensionModalOpen(true)}
         onOpenVip={() => setIsVipOpen(true)}

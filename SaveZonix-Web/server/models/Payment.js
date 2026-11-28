@@ -65,6 +65,12 @@ const PaymentSchema = new mongoose.Schema({
     type: String,
     default: 'unknown'
   },
+  mode: {
+    type: String,
+    enum: ['test', 'live'],
+    default: 'test',
+    index: true
+  },
   razorpaySignature: {
     type: String
   },

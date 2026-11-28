@@ -22,7 +22,7 @@ const { securityHeaders } = require('./middleware/securityHeaders');
 const { publicApiLimiter, downloadApiLimiter } = require('./middleware/rateLimiter');
 const { optionalAuth, requireAuthInPrivateMode } = require('./middleware/auth');
 const { sanitizeMongoInput, sanitizeHeaderFilename } = require('./utils/sanitize');
-const { isProduction, isPrivateMode } = require('./config/env');
+const { isProduction, isPrivateMode, assertPaymentModeSafe } = require('./config/env');
 
 // Crash prevention guards for unhandled background stream rejections
 process.on('unhandledRejection', (reason) => {
@@ -210,6 +210,13 @@ if (fs.existsSync(clientDist)) {
 let warmupFallbackTimer = null;
 
 if (require.main === module) {
+  try {
+    assertPaymentModeSafe(process.env.RAZORPAY_KEY_ID || '');
+  } catch (paymentBootErr) {
+    console.error(paymentBootErr.message);
+    process.exit(1);
+  }
+
   server.listen(PORT, () => {
     console.log(`[SaveZonix Server] MERN Server running on http://localhost:${PORT}`);
     warmupFallbackTimer = setTimeout(() => {
@@ -238,6 +245,14 @@ if (require.main === module) {
 
         const config = await AppConfig.findOne();
         if (config) {
+          if (config.razorpayKeyId) {
+            try {
+              assertPaymentModeSafe(config.razorpayKeyId);
+            } catch (dbPaymentErr) {
+              console.error(dbPaymentErr.message);
+              process.exit(1);
+            }
+          }
           let dirty = false;
           if (config.guestDailyLimit === 2 || config.guestDailyLimit === 10 || !config.guestDailyLimit) {
             config.guestDailyLimit = 3;

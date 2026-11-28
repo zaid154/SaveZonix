@@ -17,7 +17,7 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 
-export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate }) {
+export default function UserDashboard({ user, privateMode = false, onOpenAuth, onOpenVip, onNavigate }) {
   const [activeTab, setActiveTab] = useState('history'); // history | billing | security
   const [profileData, setProfileData] = useState(null);
   const [historyItems, setHistoryItems] = useState([]);
@@ -41,8 +41,10 @@ export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate 
 
     fetchProfile();
     fetchHistory();
-    fetchInvoices();
-  }, [token]);
+    if (!privateMode) {
+      fetchInvoices();
+    }
+  }, [token, privateMode]);
 
   async function fetchProfile() {
     try {
@@ -234,15 +236,17 @@ export default function UserDashboard({ user, onOpenAuth, onOpenVip, onNavigate 
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button
-            onClick={() => onNavigate('/pricing')}
-            className="btn-plan primary"
-            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px', fontSize: '13.5px' }}
-          >
-            <Sparkles size={16} /> Upgrade / Change Plan
-          </button>
-        </div>
+        {!privateMode && (
+          <div style={{ display: 'flex', gap: '12px' }}>
+            <button
+              onClick={() => onNavigate('/pricing')}
+              className="btn-plan primary"
+              style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px', fontSize: '13.5px' }}
+            >
+              <Sparkles size={16} /> Upgrade / Change Plan
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Overview Metric Cards */}

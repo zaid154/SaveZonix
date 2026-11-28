@@ -12,7 +12,7 @@ const ChromeIcon = ({ size = 20 }) => (
   </svg>
 );
 
-export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtension, onOpenVip, onOpenAuth, appConfig }) {
+export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtension, onOpenVip, onOpenAuth, appConfig, privateMode = false }) {
   const maxTrials = appConfig?.guestDailyLimit || appConfig?.freeDailyLimit || 3;
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -220,7 +220,8 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
             </button>
           </div>
 
-          {/* Option 2: VIP Cloud Pass */}
+          {/* Option 2: Paid Web Plan (Hidden in PRIVATE_MODE) */}
+          {!privateMode && (
           <div
             style={{
               background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.08) 0%, rgba(15, 23, 42, 0.6) 100%)',
@@ -315,6 +316,7 @@ export default function FreeTrialGatekeeperModal({ isOpen, onClose, onOpenExtens
               <Crown size={16} /> Upgrade Plan (₹{appConfig?.vipMonthlyPriceINR || 99}/mo) <ArrowRight size={15} />
             </button>
           </div>
+          )}
         </div>
 
         {/* Sign In Footer for Existing VIP Users */}

@@ -3,7 +3,7 @@ const AppConfig = require('../models/AppConfig');
 const { publicCache, adminCache } = require('../utils/cache');
 const { adminAuth } = require('../middleware/auth');
 const { validateBody, appConfigUpdateSchema } = require('../middleware/validate');
-const { isPrivateMode } = require('../config/env');
+const { isPrivateMode, getPaymentMode } = require('../config/env');
 
 const router = express.Router();
 
@@ -63,6 +63,7 @@ router.get('/', async (req, res) => {
     return res.json({
       success: true,
       privateMode: isPrivateMode(),
+      paymentMode: getPaymentMode(config.razorpayKeyId || process.env.RAZORPAY_KEY_ID || ''),
       latestAppVersion: config.latestAppVersion,
       minAllowedVersion: config.minAllowedVersion,
       forceUpdate: config.forceUpdate,
@@ -101,6 +102,7 @@ router.get('/', async (req, res) => {
     return res.json({
       success: true,
       privateMode: isPrivateMode(),
+      paymentMode: getPaymentMode(),
       ...DEFAULT_CONFIG,
       offlineFallback: true
     });

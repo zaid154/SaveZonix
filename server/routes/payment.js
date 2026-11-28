@@ -21,10 +21,38 @@ const {
   createOrderSchema,
   verifyPaymentSchema
 } = require('../middleware/validate');
-const { timingSafeEqualStr } = require('../config/env');
+const {
+  timingSafeEqualStr,
+  isPrivateMode,
+  isLivePaymentsAllowed,
+  getPaymentMode
+} = require('../config/env');
 const { publicCache, adminCache } = require('../utils/cache');
 
 const router = express.Router();
+
+// Phase 3.2: Block all payment routes while site runs in PRIVATE_MODE=true
+router.use((req, res, next) => {
+  if (isPrivateMode()) {
+    return res.status(503).json({
+      success: false,
+      code: 'PAYMENTS_DISABLED_PRIVATE_MODE',
+      error: 'Payments are disabled while this project is in private mode.'
+    });
+  }
+  return next();
+});
+
+// GET /api/payment/mode — Expose active payment mode ("test" | "live")
+router.get('/mode', async (req, res) => {
+  try {
+    const { keyId } = await getRazorpayKeys();
+    const mode = getPaymentMode(keyId);
+    return res.json({ success: true, mode });
+  } catch {
+    return res.json({ success: true, mode: getPaymentMode() });
+  }
+});
 
 async function getRazorpayKeys() {
   const config = await AppConfig.findOne().lean();
@@ -144,6 +172,13 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
     if (!keyId || !keySecret) {
       return res.status(503).json({
         error: 'Razorpay gateway is not configured yet. Configure Key ID and Secret in Admin Settings.'
+      });
+    }
+
+    const paymentMode = getPaymentMode(keyId);
+    if (paymentMode === 'live' && !isLivePaymentsAllowed()) {
+      return res.status(503).json({
+        error: 'Live payments are locked until ALLOW_LIVE_PAYMENTS="true" is explicitly enabled.'
       });
     }
 
@@ -286,11 +321,13 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
       plan: plan.slug,
       billingPeriod,
       couponCode: appliedCoupon ? appliedCoupon.code : null,
+      mode: paymentMode,
       status: 'pending'
     });
 
     return res.json({
       success: true,
+      mode: paymentMode,
       orderId: rzpOrder.id,
       amount: finalPriceINR,
       currency: 'INR',

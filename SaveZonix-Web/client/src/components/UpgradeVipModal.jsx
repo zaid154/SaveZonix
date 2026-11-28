@@ -1,7 +1,18 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 
 export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appConfig }) {
   const [selectedPlan, setSelectedPlan] = useState('monthly');
+  const [paymentMode, setPaymentMode] = useState(appConfig?.paymentMode || 'test');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/payment/mode')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.mode) setPaymentMode(data.mode);
+      })
+      .catch(() => {});
+  }, [isOpen]);
   const monthlyPrice = Number(appConfig?.vipMonthlyPriceINR) || 99;
   const annualPrice = Number(appConfig?.vipAnnualPriceINR) || Math.round(monthlyPrice * 12 * 0.8);
   const lifetimePrice = Number(appConfig?.vipLifetimePriceINR) || 1999;
@@ -262,6 +273,20 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
               <p style={{ color: '#94a3b8', fontSize: '13px', margin: 0 }}>
                 Higher daily download quotas, up to 4K YouTube resolution, and playlist support.
               </p>
+              {paymentMode !== 'live' && (
+                <div style={{
+                  marginTop: '12px',
+                  padding: '8px 12px',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  borderRadius: '8px',
+                  color: '#fbbf24',
+                  fontSize: '12.5px',
+                  fontWeight: 700
+                }}>
+                  Demo mode: koi asli paisa nahi katega.
+                </div>
+              )}
             </div>
 
             {error && (

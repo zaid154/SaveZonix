@@ -11,9 +11,19 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
   const [couponError, setCouponError] = useState(null);
   const [couponLoading, setCouponLoading] = useState(false);
   const [checkoutLoading, setCheckoutLoading] = useState(null); // planId being checked out
+  const [paymentMode, setPaymentMode] = useState(appConfig?.paymentMode || 'test');
 
   const defaultFreeLimit = appConfig?.freeDailyLimit ?? 3;
   const defaultFreeQuality = appConfig?.freeMaxQuality || '720p';
+
+  useEffect(() => {
+    fetch('/api/payment/mode')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.mode) setPaymentMode(data.mode);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetch('/api/plans')
@@ -209,6 +219,22 @@ export default function PricingPage({ user, appConfig, onOpenAuth, onNavigate })
         <p className="section-desc" style={{ maxWidth: '640px', margin: '0 auto' }}>
           Choose a plan based on your daily quota, resolution requirements (up to 4K), and YouTube playlist usage. All paid plans are one-time passes without auto-renewal.
         </p>
+
+        {paymentMode !== 'live' && (
+          <div style={{
+            maxWidth: '580px',
+            margin: '18px auto 0 auto',
+            padding: '10px 16px',
+            borderRadius: '10px',
+            background: 'rgba(245, 158, 11, 0.14)',
+            border: '1px solid rgba(245, 158, 11, 0.4)',
+            color: '#fbbf24',
+            fontSize: '13.5px',
+            fontWeight: 700
+          }}>
+            Demo mode: koi asli paisa nahi katega.
+          </div>
+        )}
 
         {/* Billing Cycle Switcher */}
         <div style={{

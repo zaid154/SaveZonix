@@ -23,7 +23,7 @@ import { getRemainingTrials, hasFreeTrialsRemaining, recordTrialDownloadConsumed
 
 const RENDER_API_BASE = 'https://savezonix.onrender.com';
 
-export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOpenExtensionModal, onOpenVip }) {
+export default function DownloadStudio({ user, appConfig, privateMode = false, onOpenGatekeeper, onOpenExtensionModal, onOpenVip }) {
   const [activeTab, setActiveTab] = useState('single'); // 'single' | 'playlist' | 'history'
   
   // Single Downloader State
@@ -871,14 +871,16 @@ export default function DownloadStudio({ user, appConfig, onOpenGatekeeper, onOp
               <Zap size={14} />
               <span>Local Extension Guide</span>
             </button>
-            <button
-              type="button"
-              onClick={onOpenGatekeeper}
-              className="sz-btn-unlock-vip-cta"
-            >
-              <Crown size={14} />
-              <span>Upgrade Plan</span>
-            </button>
+            {!privateMode && (
+              <button
+                type="button"
+                onClick={onOpenGatekeeper}
+                className="sz-btn-unlock-vip-cta"
+              >
+                <Crown size={14} />
+                <span>Upgrade Plan</span>
+              </button>
+            )}
           </div>
         </div>
       )}
