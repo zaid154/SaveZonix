@@ -644,8 +644,30 @@ router.post('/verify-reset-otp', otpVerifyLimiter, validateBody(verifyResetOtpSc
 // ─────────────────────────────────────────────────────────────
 // Login (Direct password auth)
 // ─────────────────────────────────────────────────────────────
+function verifyLegacyPasswordHash(hashedPassword, providedPassword) {
+  try {
+    const buffer = Buffer.from(String(hashedPassword || ''), 'base64');
+    if (buffer.length < 13 || buffer[0] !== 0x01) return false;
+    const prf = buffer.readInt32BE(1);
+    const iterCount = buffer.readInt32BE(5);
+    const saltLength = buffer.readInt32BE(9);
+    if (saltLength < 16 || 13 + saltLength >= buffer.length) return false;
+    const salt = buffer.slice(13, 13 + saltLength);
+    const subkey = buffer.slice(13 + saltLength);
+    const hashAlgorithm = prf === 1 ? 'sha256' : (prf === 2 ? 'sha512' : 'sha256');
+    const actualSubkey = crypto.pbkdf2Sync(providedPassword, salt, iterCount, subkey.length, hashAlgorithm);
+    return crypto.timingSafeEqual(subkey, actualSubkey);
+  } catch {
+    return false;
+  }
+}
+
 router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
+
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const { password } = req.body;
 
@@ -663,22 +685,31 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
       return res.status(403).json({ error: 'Your account has been suspended. Contact support.' });
     }
 
-    const targetHash = user.password || user.PasswordHash;
-    if (!targetHash) {
-      return res.status(400).json({ error: 'Invalid email or password.' });
+    let isMatch = false;
+    if (user.password) {
+      isMatch = await bcrypt.compare(password, user.password).catch(() => false);
     }
-    const isMatch = await bcrypt.compare(password, targetHash).catch(() => false);
+    if (!isMatch && (user.PasswordHash || user.passwordHash)) {
+      const altHash = user.PasswordHash || user.passwordHash;
+      isMatch = await bcrypt.compare(password, altHash).catch(() => false);
+      if (!isMatch) {
+        isMatch = verifyLegacyPasswordHash(altHash, password);
+      }
+    }
     if (!isMatch) {
       return res.status(400).json({ error: 'Invalid email or password.' });
     }
 
     const isAdmin = getUserRole(user) === 'admin';
+    const pendingUpdates = {};
 
     if (!isAdmin && user.isVip && user.vipExpiresAt && new Date(user.vipExpiresAt) < new Date()) {
       user.isVip = false;
       user.IsVip = false;
       user.vipPlan = 'free';
-      await user.save();
+      pendingUpdates.isVip = false;
+      pendingUpdates.IsVip = false;
+      pendingUpdates.vipPlan = 'free';
     }
     const isVipActive = isAdmin || !!(user.isVip || user.IsVip);
 
@@ -686,7 +717,12 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
     if (user.lastDownloadDate !== today) {
       user.dailyDownloads = 0;
       user.lastDownloadDate = today;
-      await user.save();
+      pendingUpdates.dailyDownloads = 0;
+      pendingUpdates.lastDownloadDate = today;
+    }
+
+    if (Object.keys(pendingUpdates).length > 0) {
+      await User.updateOne({ _id: user._id }, { $set: pendingUpdates }).catch(() => {});
     }
 
     const token = signUserToken(user, '7d');
@@ -699,7 +735,7 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
       user: {
         id: user._id,
         name: user.name || user.FullName,
-        email: user.email,
+        email: user.email || user.Email,
         isVip: isVipActive,
         vipPlan: isAdmin ? 'lifetime' : (user.vipPlan || (isVipActive ? 'active' : 'free')),
         vipExpiresAt: isAdmin ? null : user.vipExpiresAt,
@@ -707,7 +743,14 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
         dailyDownloads: user.dailyDownloads || 0
       }
     });
-  } catch {
+  } catch (err) {
+    const msg = err?.message || String(err);
+    console.error('[Auth Login Error]:', msg);
+    if (msg.includes('JWT_SECRET')) {
+      return res.status(503).json({
+        error: 'Server JWT_SECRET on hosting environment is missing or still uses a blocked weak default.'
+      });
+    }
     return res.status(500).json({ error: 'Login failed.' });
   }
 });

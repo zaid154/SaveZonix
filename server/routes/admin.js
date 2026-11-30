@@ -185,7 +185,14 @@ router.post('/login', adminLoginLimiter, validateBody(adminLoginSchema), async (
         role: 'Admin'
       }
     });
-  } catch {
+  } catch (err) {
+    const msg = err?.message || String(err);
+    console.error('[Admin Login Error]:', msg);
+    if (msg.includes('JWT_SECRET')) {
+      return res.status(503).json({
+        error: 'Server JWT_SECRET on hosting environment is missing or still uses a blocked weak default.'
+      });
+    }
     return res.status(500).json({ error: 'Admin sign-in failed' });
   }
 });
