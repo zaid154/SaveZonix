@@ -59,6 +59,16 @@ async function startDownload(req, res) {
     const taskId = crypto.randomUUID();
     const taskToken = signTaskRoomToken(taskId, ownerId, 120);
 
+    if (req.authMeta) {
+      await recordUsageLog(req.authMeta, {
+        platform: 'YouTube',
+        quality: effectiveQuality,
+        format: format || 'mp4',
+        fileSizeBytes: 0,
+        status: 'completed'
+      });
+    }
+
     const downloadPromise = downloadManager.startDownload(urlCheck.url, effectiveQuality, verifiedUser, taskId);
 
     if (req.query?.sync === 'true') {

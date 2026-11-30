@@ -34,7 +34,7 @@ const {
   setAuthCookie,
   clearAuthCookie
 } = require('../middleware/auth');
-const { authLimiter, otpVerifyLimiter } = require('../middleware/rateLimiter');
+const { authLimiter, otpVerifyLimiter, checkAndTriggerCooldown } = require('../middleware/rateLimiter');
 const {
   validateBody,
   sendRegisterOtpSchema,
@@ -205,15 +205,16 @@ router.post(
       const { name, email, password, ageAndTermsAccepted, marketingOptIn } = req.body;
       const normalizedEmail = email.toLowerCase().trim();
 
+      // Check Private Mode before account existence lookup to prevent account enumeration
+      if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
+        return res.status(403).json({ success: false, error: 'This is a private project.' });
+      }
+
       const existing = await User.findOne({
         $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
       });
       if (existing) {
         return res.status(400).json({ error: 'An account with this email already exists.' });
-      }
-
-      if (isPrivateMode() && !isEmailAllowedInPrivateMode(normalizedEmail)) {
-        return res.status(403).json({ success: false, error: 'This is a private project.' });
       }
 
       const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'register' });
@@ -486,23 +487,21 @@ router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema),
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const genericMsg = `If ${normalizedEmail} is registered, a password reset code has been sent.`;
 
+    // Enforce identical 60s cooldown for both registered & unregistered emails to prevent enumeration
+    const emailCooldownKey = crypto.createHash('sha256').update(normalizedEmail).digest('hex').slice(0, 24);
+    const cooldownState = await checkAndTriggerCooldown(`reset:${emailCooldownKey}`, 60000);
+    if (cooldownState.active) {
+      return res.status(429).json({
+        error: `Please wait ${cooldownState.remainingSec} seconds before requesting another reset code.`
+      });
+    }
+
     const user = await User.findOne({
       $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
     });
 
     if (!user || !isUserActive(user)) {
       return res.json({ success: true, message: genericMsg });
-    }
-
-    const existingOtp = await OtpToken.findOne({ email: normalizedEmail, type: 'reset' });
-    if (existingOtp && existingOtp.lastSentAt) {
-      const elapsedMs = Date.now() - new Date(existingOtp.lastSentAt).getTime();
-      if (elapsedMs < 60000) {
-        const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
-        return res.status(429).json({
-          error: `Please wait ${remainingSec} seconds before requesting another reset code.`
-        });
-      }
     }
 
     const otp = generateOtp();
@@ -612,6 +611,7 @@ router.post('/verify-reset-otp', otpVerifyLimiter, validateBody(verifyResetOtpSc
 
     targetUser.password = hashedPassword;
     targetUser.PasswordHash = undefined;
+    targetUser.passwordHash = undefined;
     targetUser.passwordChangedAt = new Date();
     targetUser.tokenVersion = (targetUser.tokenVersion ?? 0) + 1;
     await targetUser.save();
@@ -901,6 +901,7 @@ router.post('/change-password', authenticateToken, validateBody(changePasswordSc
 
     user.password = await bcrypt.hash(newPassword, 10);
     user.PasswordHash = undefined;
+    user.passwordHash = undefined;
     user.passwordChangedAt = new Date();
     user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     await user.save();

@@ -199,9 +199,102 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {});
 });
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isSameHostOrigin(originStr, hostHeader) {
+  if (!originStr || !hostHeader) return false;
+  try {
+    const u = new URL(originStr);
+    return u.host.toLowerCase() === String(hostHeader).trim().toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mitigates cross-site request forgery on SameSite=None cookie-authenticated mutating requests.
+ * Requests carrying explicit Bearer / x-admin-key credentials, no auth cookie, or Razorpay HMAC webhooks bypass cleanly.
+ */
+function csrfOriginProtection(req, res, next) {
+  if (!MUTATING_METHODS.has(req.method)) return next();
+
+  const fullPath = String(req.originalUrl || req.path || '').split('?')[0];
+  if (fullPath === '/api/payment/webhook') return next();
+
+  const authHeader = typeof req.headers['authorization'] === 'string' ? req.headers['authorization'].trim() : '';
+  const adminKeyHeader = typeof req.headers['x-admin-key'] === 'string' ? req.headers['x-admin-key'].trim() : '';
+  if (authHeader.toLowerCase().startsWith('bearer ') || adminKeyHeader) {
+    return next();
+  }
+
+  const cookieToken = parseCookie(req, AUTH_COOKIE_NAME);
+  if (!cookieToken) {
+    return next();
+  }
+
+  const originHeader = typeof req.headers['origin'] === 'string'
+    ? req.headers['origin'].trim().replace(/\/+$/, '')
+    : '';
+  const refererHeader = typeof req.headers['referer'] === 'string' ? req.headers['referer'].trim() : '';
+  const fetchSite = typeof req.headers['sec-fetch-site'] === 'string'
+    ? req.headers['sec-fetch-site'].trim().toLowerCase()
+    : '';
+  const hostHeader = req.headers['host'] || '';
+
+  const isTrustedOrigin = (candidate) => Boolean(
+    candidate && (
+      allowedCorsOrigins.has(candidate) ||
+      isSameHostOrigin(candidate, hostHeader) ||
+      isAllowedExtensionOrigin(candidate, fullPath)
+    )
+  );
+
+  if (originHeader) {
+    if (!isTrustedOrigin(originHeader)) {
+      return res.status(403).json({
+        success: false,
+        code: 'CSRF_ORIGIN_DENIED',
+        message: 'Cross-site request rejected: untrusted Origin.'
+      });
+    }
+    return next();
+  }
+
+  if (refererHeader) {
+    try {
+      const refOrigin = new URL(refererHeader).origin.replace(/\/+$/, '');
+      if (!isTrustedOrigin(refOrigin)) {
+        return res.status(403).json({
+          success: false,
+          code: 'CSRF_ORIGIN_DENIED',
+          message: 'Cross-site request rejected: untrusted Referer.'
+        });
+      }
+      return next();
+    } catch {
+      return res.status(403).json({
+        success: false,
+        code: 'CSRF_ORIGIN_DENIED',
+        message: 'Cross-site request rejected: malformed Referer.'
+      });
+    }
+  }
+
+  if (fetchSite === 'cross-site') {
+    return res.status(403).json({
+      success: false,
+      code: 'CSRF_ORIGIN_DENIED',
+      message: 'Cross-site cookie mutation rejected.'
+    });
+  }
+
+  return next();
+}
+
 // Core Security & Parsing Middleware
 app.use(securityHeaders);
 app.use(cors(createHttpCorsOptionsDelegate()));
+app.use('/api', csrfOriginProtection);
 app.use(express.json({
   limit: '1mb',
   verify: (req, res, buf) => {
@@ -387,6 +480,23 @@ if (require.main === module) {
       console.warn(`[SaveZonix Server] MongoDB connection notice: ${err.message} (Running in fallback mode)`);
       require('./services/MediaResolver').warmup().catch(() => {});
     });
+
+  // Graceful shutdown for Render/Docker zero-downtime restarts
+  const gracefulShutdown = (signal) => {
+    console.log(`[SaveZonix Server] Received ${signal}, shutting down gracefully...`);
+    if (warmupFallbackTimer) {
+      clearTimeout(warmupFallbackTimer);
+      warmupFallbackTimer = null;
+    }
+    downloadManager.stopCleanupTimer?.();
+    io.close(() => {});
+    server.close(() => {
+      mongoose.connection.close(false).then(() => process.exit(0)).catch(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 module.exports = { app, server, io };

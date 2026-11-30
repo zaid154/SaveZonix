@@ -4,6 +4,9 @@ const fs = require('fs');
 const { ALLOWED_PROXY_HOSTS, validateExternalUrl } = require('../utils/ssrfGuard');
 const { sanitizeHeaderFilename } = require('../utils/sanitize');
 
+const DEFAULT_FFMPEG_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_LIVE_MUX_TIMEOUT_MS = 15 * 60 * 1000;
+
 class FFmpegService {
     constructor() {
         this.ffmpegPath = this._locateFFmpeg();
@@ -46,6 +49,12 @@ class FFmpegService {
             ];
 
             const proc = spawn(this.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            let timedOut = false;
+            const timer = setTimeout(() => {
+                timedOut = true;
+                try { proc.kill('SIGKILL'); } catch {}
+            }, DEFAULT_FFMPEG_TIMEOUT_MS);
+            if (timer.unref) timer.unref();
 
             let errorOutput = '';
             proc.stderr.on('data', (d) => {
@@ -53,14 +62,20 @@ class FFmpegService {
             });
 
             proc.on('close', (code) => {
-                if (code === 0 && fs.existsSync(outputPath)) {
+                clearTimeout(timer);
+                if (timedOut) {
+                    reject(new Error('FFmpeg muxing timed out cleanly after execution ceiling.'));
+                } else if (code === 0 && fs.existsSync(outputPath)) {
                     resolve(outputPath);
                 } else {
                     reject(new Error(`FFmpeg muxing failed with code ${code}: ${errorOutput.slice(-300)}`));
                 }
             });
 
-            proc.on('error', (err) => reject(new Error(`FFmpeg process spawn error: ${err.message}`)));
+            proc.on('error', (err) => {
+                clearTimeout(timer);
+                reject(new Error(`FFmpeg process spawn error: ${err.message}`));
+            });
         });
     }
 
@@ -79,6 +94,12 @@ class FFmpegService {
             ];
 
             const proc = spawn(this.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            let timedOut = false;
+            const timer = setTimeout(() => {
+                timedOut = true;
+                try { proc.kill('SIGKILL'); } catch {}
+            }, DEFAULT_FFMPEG_TIMEOUT_MS);
+            if (timer.unref) timer.unref();
 
             let errorOutput = '';
             proc.stderr.on('data', (d) => {
@@ -86,14 +107,20 @@ class FFmpegService {
             });
 
             proc.on('close', (code) => {
-                if (code === 0 && fs.existsSync(outputMp3Path)) {
+                clearTimeout(timer);
+                if (timedOut) {
+                    reject(new Error('FFmpeg audio conversion timed out cleanly after execution ceiling.'));
+                } else if (code === 0 && fs.existsSync(outputMp3Path)) {
                     resolve(outputMp3Path);
                 } else {
                     reject(new Error(`FFmpeg audio conversion failed with code ${code}: ${errorOutput.slice(-300)}`));
                 }
             });
 
-            proc.on('error', (err) => reject(new Error(`FFmpeg process spawn error: ${err.message}`)));
+            proc.on('error', (err) => {
+                clearTimeout(timer);
+                reject(new Error(`FFmpeg process spawn error: ${err.message}`));
+            });
         });
     }
 
@@ -152,6 +179,10 @@ class FFmpegService {
             ];
 
             const proc = spawn(this.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            const timer = setTimeout(() => {
+                try { proc.kill('SIGKILL'); } catch {}
+            }, DEFAULT_LIVE_MUX_TIMEOUT_MS);
+            if (timer.unref) timer.unref();
 
             proc.stdout.pipe(res);
 
@@ -161,6 +192,7 @@ class FFmpegService {
             });
 
             proc.on('close', (code) => {
+                clearTimeout(timer);
                 if (code === 0) {
                     resolve();
                 } else {
@@ -170,6 +202,7 @@ class FFmpegService {
             });
 
             proc.on('error', (err) => {
+                clearTimeout(timer);
                 console.error('[FFmpegService] Stream muxing spawn error:', err);
                 if (!res.headersSent) {
                     res.status(502).json({ success: false, message: 'FFmpeg stream mux error' });
@@ -178,6 +211,7 @@ class FFmpegService {
             });
 
             res.on('close', () => {
+                clearTimeout(timer);
                 try {
                     proc.kill('SIGKILL');
                 } catch {}

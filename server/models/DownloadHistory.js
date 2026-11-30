@@ -80,4 +80,8 @@ const DownloadHistorySchema = new mongoose.Schema({
   }
 });
 
+DownloadHistorySchema.index({ userId: 1, createdAt: -1 });
+DownloadHistorySchema.index({ ipAddress: 1, downloadType: 1, createdAt: -1 });
+DownloadHistorySchema.index({ status: 1, createdAt: -1 });
+
 module.exports = mongoose.model('DownloadHistory', DownloadHistorySchema);

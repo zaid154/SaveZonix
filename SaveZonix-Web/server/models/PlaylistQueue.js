@@ -15,6 +15,7 @@ const PlaylistItemSchema = new mongoose.Schema({
 
 const PlaylistQueueSchema = new mongoose.Schema({
   queueKey: { type: String, required: true, unique: true, index: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   url: { type: String, required: true },
   title: { type: String, default: 'YouTube Playlist' },
   author: { type: String, default: 'YouTube' },

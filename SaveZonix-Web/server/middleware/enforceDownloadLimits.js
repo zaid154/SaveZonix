@@ -13,6 +13,53 @@ const {
   resolveVerifiedUserFromToken
 } = require('./auth');
 
+const MAX_SLOT_ENTRIES = 10000;
+const SLOT_TTL_MS = 120 * 1000;
+const activeDownloadSlots = new Map();
+
+function pruneStaleSlots(now = Date.now()) {
+  for (const [k, rec] of activeDownloadSlots.entries()) {
+    if (!rec || rec.count <= 0 || (now - rec.updatedAt) > SLOT_TTL_MS) {
+      activeDownloadSlots.delete(k);
+    }
+  }
+}
+
+function getActiveSlotCount(quotaKey) {
+  const now = Date.now();
+  const rec = activeDownloadSlots.get(quotaKey);
+  if (!rec || (now - rec.updatedAt) > SLOT_TTL_MS) {
+    activeDownloadSlots.delete(quotaKey);
+    return 0;
+  }
+  return Math.max(0, rec.count);
+}
+
+function acquireSlot(quotaKey) {
+  const now = Date.now();
+  const current = getActiveSlotCount(quotaKey);
+  activeDownloadSlots.delete(quotaKey);
+  activeDownloadSlots.set(quotaKey, { count: current + 1, updatedAt: now });
+  while (activeDownloadSlots.size > MAX_SLOT_ENTRIES) {
+    const oldestKey = activeDownloadSlots.keys().next().value;
+    if (oldestKey === undefined) break;
+    activeDownloadSlots.delete(oldestKey);
+  }
+}
+
+function releaseSlot(quotaKey) {
+  const rec = activeDownloadSlots.get(quotaKey);
+  if (!rec) return;
+  if (rec.count <= 1) {
+    activeDownloadSlots.delete(quotaKey);
+  } else {
+    rec.count -= 1;
+    rec.updatedAt = Date.now();
+  }
+}
+
+setInterval(() => pruneStaleSlots(), 5 * 60 * 1000).unref();
+
 const QUALITY_RANKS = {
   '360p': 1,
   '480p': 2,
@@ -142,6 +189,8 @@ async function enforceDownloadLimits(req, res, next) {
 
     // 3. Resolve Limits & Quota
     let dailyLimit = 3;
+    let monthlyLimit = -1;
+    let maxConcurrent = 1;
     let maxVideoQuality = '720p';
     let maxAudioQuality = 128;
     let playlistAllowed = false;
@@ -150,6 +199,8 @@ async function enforceDownloadLimits(req, res, next) {
 
     if (isAdmin) {
       dailyLimit = -1;
+      monthlyLimit = -1;
+      maxConcurrent = 20;
       maxVideoQuality = '4K';
       maxAudioQuality = 320;
       playlistAllowed = true;
@@ -167,6 +218,8 @@ async function enforceDownloadLimits(req, res, next) {
       dailyLimit = user.customDailyLimit !== null && user.customDailyLimit !== undefined
         ? user.customDailyLimit
         : rawFreeLimit;
+      monthlyLimit = Number(plan?.monthlyDownloadLimit ?? -1);
+      maxConcurrent = Math.max(1, Number(plan?.concurrentDownloads || 1));
 
       maxVideoQuality = user.customMaxQuality || plan?.maxVideoQuality || config.freeMaxQuality || '720p';
       maxAudioQuality = plan?.maxAudioQuality || 128;
@@ -174,6 +227,7 @@ async function enforceDownloadLimits(req, res, next) {
     } else {
       const rawGuest = config.guestDailyLimit || config.guestDailyDownloadLimit;
       dailyLimit = (rawGuest === 2 || rawGuest === 10 || !rawGuest) ? 3 : rawGuest;
+      maxConcurrent = 1;
       maxVideoQuality = config.guestMaxQuality || config.freeMaxQuality || '720p';
       maxAudioQuality = 128;
       playlistAllowed = false;
@@ -181,8 +235,19 @@ async function enforceDownloadLimits(req, res, next) {
       planSlug = 'guest';
     }
 
-    // 4. Calculate Downloads Used Today since Midnight IST (using irreversible HMAC-SHA256 IP hash)
+    // 4. Calculate Downloads Used Today since Midnight IST (and reserve active concurrency slot)
     const ipHash = hashIpAddress(ip);
+    const quotaKey = user ? `user:${String(user._id)}` : `guest:${ipHash}`;
+    const inFlightCount = getActiveSlotCount(quotaKey);
+
+    if (inFlightCount >= maxConcurrent) {
+      return res.status(429).json({
+        success: false,
+        code: 'CONCURRENT_LIMIT_REACHED',
+        message: `Too many concurrent downloads in progress (max ${maxConcurrent} allowed on your plan). Please wait for active tasks to finish.`
+      });
+    }
+
     const midnightIST = getMidnightIST();
     const usageQuery = {
       status: 'completed',
@@ -200,11 +265,18 @@ async function enforceDownloadLimits(req, res, next) {
       usageQuery.ipAddress = ipHash;
     }
 
-    const usedToday = await UsageLog.countDocuments(usageQuery);
+    const usedTodayPromise = UsageLog.countDocuments(usageQuery);
+    const monthStart = new Date(Date.UTC(midnightIST.getUTCFullYear(), midnightIST.getUTCMonth(), 1));
+    const usedMonthPromise = (user && !isAdmin && monthlyLimit > 0)
+      ? UsageLog.countDocuments({ userId: user._id, status: 'completed', timestamp: { $gte: monthStart } })
+      : Promise.resolve(0);
+
+    const [usedToday, usedThisMonth] = await Promise.all([usedTodayPromise, usedMonthPromise]);
+    const effectiveDailyUsed = usedToday + inFlightCount;
     const remainingToday = dailyLimit === -1 ? 999999 : Math.max(0, dailyLimit - usedToday);
 
-    // 5. Enforce Daily Limit (if not unlimited)
-    if (dailyLimit !== -1 && usedToday >= dailyLimit) {
+    // 5. Enforce Daily & Monthly Limits (accounting for active concurrent slots to block quota race bursts)
+    if (dailyLimit !== -1 && effectiveDailyUsed >= dailyLimit) {
       return res.status(403).json({
         success: false,
         code: 'LIMIT_REACHED',
@@ -218,6 +290,27 @@ async function enforceDownloadLimits(req, res, next) {
         resetsAt: getNextMidnightIST()
       });
     }
+
+    if (user && !isAdmin && monthlyLimit > 0 && (usedThisMonth + inFlightCount) >= monthlyLimit) {
+      return res.status(403).json({
+        success: false,
+        code: 'MONTHLY_LIMIT_REACHED',
+        message: `You have reached your monthly plan allowance of ${monthlyLimit} downloads.`,
+        monthlyLimit,
+        usedThisMonth,
+        planName
+      });
+    }
+
+    acquireSlot(quotaKey);
+    let slotReleased = false;
+    const safeReleaseSlot = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      releaseSlot(quotaKey);
+    };
+    res.on('finish', safeReleaseSlot);
+    res.on('close', safeReleaseSlot);
 
     // 6. Enforce Video Quality Ceiling
     const requestedQuality = (req.body?.quality || req.query?.quality || '720p').toString().toLowerCase();

@@ -28,7 +28,8 @@ const UserSchema = new mongoose.Schema({
   Email: {
     type: String,
     lowercase: true,
-    trim: true
+    trim: true,
+    index: true
   },
   password: {
     type: String
@@ -163,5 +164,7 @@ const UserSchema = new mongoose.Schema({
     index: true
   }
 }, { strict: true });
+
+UserSchema.index({ isVip: 1, role: 1 });
 
 module.exports = mongoose.model('User', UserSchema);

@@ -20,6 +20,51 @@ class DownloadManager {
         if (!fs.existsSync(this.mediaFolder)) {
             fs.mkdirSync(this.mediaFolder, { recursive: true });
         }
+        this.cleanupExpiredMediaDirs();
+        this._cleanupTimer = setInterval(() => this.cleanupExpiredMediaDirs(), 30 * 60 * 1000);
+        if (this._cleanupTimer.unref) this._cleanupTimer.unref();
+    }
+
+    stopCleanupTimer() {
+        if (this._cleanupTimer) {
+            clearInterval(this._cleanupTimer);
+            this._cleanupTimer = null;
+        }
+    }
+
+    _removeTaskDirQuietly(taskId) {
+        try {
+            const cleanTaskId = String(taskId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+            if (!cleanTaskId) return;
+            const resolved = path.resolve(this.mediaFolder, cleanTaskId);
+            const prefix = this.mediaFolder.endsWith(path.sep) ? this.mediaFolder : this.mediaFolder + path.sep;
+            if (resolved.startsWith(prefix) && fs.existsSync(resolved)) {
+                fs.rmSync(resolved, { recursive: true, force: true });
+            }
+        } catch {}
+    }
+
+    /**
+     * Periodically evicts expired per-task media directories (default 3 hours, past the 2-hour signed link expiry).
+     */
+    cleanupExpiredMediaDirs(maxAgeMs = 3 * 60 * 60 * 1000) {
+        try {
+            if (!fs.existsSync(this.mediaFolder)) return;
+            const now = Date.now();
+            const entries = fs.readdirSync(this.mediaFolder, { withFileTypes: true });
+            for (const entry of entries) {
+                if (!entry.isDirectory()) continue;
+                const fullPath = path.resolve(this.mediaFolder, entry.name);
+                const prefix = this.mediaFolder.endsWith(path.sep) ? this.mediaFolder : this.mediaFolder + path.sep;
+                if (!fullPath.startsWith(prefix)) continue;
+                try {
+                    const stats = fs.statSync(fullPath);
+                    if ((now - stats.mtimeMs) > maxAgeMs) {
+                        fs.rmSync(fullPath, { recursive: true, force: true });
+                    }
+                } catch {}
+            }
+        } catch {}
     }
 
     setSocketIO(io) {
@@ -303,6 +348,7 @@ class DownloadManager {
 
         } catch (error) {
             console.error('[DownloadManager] Download failed:', error.message);
+            this._removeTaskDirQuietly(taskId);
             this._emitScoped('download:error', { taskId, error: error.message }, scope);
             throw error;
         }

@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { getOtpSecret } = require('../config/env');
-const { getClientIp } = require('./auth');
+const { getClientIp } = require('../utils/sanitize');
 
 const DISPOSABLE_DOMAINS = new Set([
   'tempmail.com', 'temp-mail.org', 'temp-mail.io', 'guerrillamail.com', 'guerrillamail.net',

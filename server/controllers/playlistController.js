@@ -73,6 +73,7 @@ async function importTabQueue(req, res) {
 
     const queueDoc = new PlaylistQueue({
       queueKey,
+      userId: req.authMeta?.user?._id || null,
       url: sanitizeHttpUrl(url) || '',
       title: String(title || 'YouTube Playlist').slice(0, 200),
       author: String(author || 'YouTube').slice(0, 120),
@@ -112,6 +113,16 @@ async function loadPlaylist(req, res) {
       }
       const queueDoc = await PlaylistQueue.findOne({ queueKey }).lean();
       if (queueDoc) {
+        if (queueDoc.userId) {
+          const requesterId = req.user?.userId ? String(req.user.userId) : '';
+          const isAdmin = req.user?.role === 'admin';
+          if (!requesterId || (!isAdmin && String(queueDoc.userId) !== requesterId)) {
+            return res.status(403).json({
+              success: false,
+              message: 'Forbidden: Playlist queue belongs to a different account.'
+            });
+          }
+        }
         return res.json({
           success: true,
           id: queueDoc.queueKey,

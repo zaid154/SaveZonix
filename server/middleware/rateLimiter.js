@@ -161,11 +161,38 @@ async function clearAdminKeyFailures(ip) {
   return resetRateLimitKey(`ratelimit:admin-key-fail:${ip}`);
 }
 
+/**
+ * Uniform cooldown guard (e.g. 60s between OTP/reset emails) independent of account existence.
+ */
+async function checkAndTriggerCooldown(scopeKey, cooldownMs = 60000) {
+  const key = `ratelimit:cooldown:${scopeKey}`;
+  const now = Date.now();
+
+  if (upstashRedis) {
+    try {
+      const ttlRemaining = await upstashRedis.pttl(key);
+      if (ttlRemaining > 0) {
+        return { active: true, remainingSec: Math.max(1, Math.ceil(ttlRemaining / 1000)) };
+      }
+      await upstashRedis.set(key, '1', { px: cooldownMs });
+      return { active: false, remainingSec: 0 };
+    } catch {}
+  }
+
+  const record = memoryStore.get(key);
+  if (record && now < record.resetTime) {
+    return { active: true, remainingSec: Math.max(1, Math.ceil((record.resetTime - now) / 1000)) };
+  }
+  touchMemoryEntry(key, { count: 1, resetTime: now + cooldownMs });
+  return { active: false, remainingSec: 0 };
+}
+
 module.exports = {
   createRateLimiter,
   isAdminKeyRateLimited,
   recordInvalidAdminKeyAttempt,
   clearAdminKeyFailures,
+  checkAndTriggerCooldown,
   authLimiter: createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 10,

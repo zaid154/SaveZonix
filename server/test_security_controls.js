@@ -175,6 +175,93 @@ async function run() {
     const unsignedProxy = await httpRequest(apiPort, 'GET', '/api/downloads/proxy-stream?url=https%3A%2F%2Fr1---sn-test.googlevideo.com%2Fvideoplayback&token=forged');
     assert.equal(unsignedProxy.status, 403, 'Forged proxy stream signature must return 403');
     console.log('  PASS 6: Payment authentication & signed proxy enforcement');
+
+    // 3f. CSRF Origin defense on cookie-authenticated mutating routes
+    const csrfRefererRes = await httpRequest(apiPort, 'POST', '/api/auth/logout', {
+      Cookie: 'savezonix_token=dummy',
+      Referer: 'https://evil-attacker.example/csrf.html',
+      'Sec-Fetch-Site': 'cross-site'
+    });
+    assert.equal(csrfRefererRes.status, 403, 'Cross-site cookie POST with untrusted Referer must be rejected (403)');
+    assert.equal(csrfRefererRes.json?.code, 'CSRF_ORIGIN_DENIED');
+
+    const csrfSecFetchOnly = await httpRequest(apiPort, 'POST', '/api/auth/logout', {
+      Cookie: 'savezonix_token=dummy',
+      'Sec-Fetch-Site': 'cross-site'
+    });
+    assert.equal(csrfSecFetchOnly.status, 403, 'Cross-site cookie POST with Sec-Fetch-Site:cross-site must be rejected (403)');
+
+    const trustedOriginLogout = await httpRequest(apiPort, 'POST', '/api/auth/logout', {
+      Cookie: 'savezonix_token=dummy',
+      Origin: 'https://savezonix-pro.vercel.app'
+    });
+    assert.equal(trustedOriginLogout.status, 200, 'Trusted frontend origin cookie logout must succeed');
+
+    const bearerBypassCsrf = await httpRequest(apiPort, 'POST', '/api/auth/logout', {
+      Authorization: 'Bearer dummy_token',
+      Cookie: 'savezonix_token=dummy',
+      Referer: 'https://savezonix-pro.vercel.app/'
+    });
+    assert.equal(bearerBypassCsrf.status, 200, 'Explicit Bearer token requests remain unaffected');
+    console.log('  PASS 7: SameSite=None cookie CSRF origin defense');
+
+    // 3g. Uniform cooldown helper & ResilientCache singleflight/LRU resilience
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { checkAndTriggerCooldown } = require('./middleware/rateLimiter');
+    const { ResilientCache } = require('./utils/cache');
+    const downloadManager = require('./services/DownloadManager');
+    const DownloadHistory = require('./models/DownloadHistory');
+    const Payment = require('./models/Payment');
+    const User = require('./models/User');
+    const PlaylistQueue = require('./models/PlaylistQueue');
+
+    const cooldownKey = `test-reset-${crypto.randomBytes(6).toString('hex')}`;
+    const c1 = await checkAndTriggerCooldown(cooldownKey, 60000);
+    const c2 = await checkAndTriggerCooldown(cooldownKey, 60000);
+    assert.equal(c1.active, false);
+    assert.equal(c2.active, true);
+    assert(c2.remainingSec >= 1);
+
+    // Verify singleflight coalescing & bounded LRU eviction
+    let loads = 0;
+    const testCache = new ResilientCache({ name: 'test-resilience', maxEntries: 2, defaultTtlMs: 5000 });
+    const [rA, rB, rC] = await Promise.all([
+      testCache.getOrLoad('shared-key', async () => { loads += 1; await new Promise((r) => setTimeout(r, 25)); return { ok: true }; }),
+      testCache.getOrLoad('shared-key', async () => { loads += 1; return { ok: false }; }),
+      testCache.getOrLoad('shared-key', async () => { loads += 1; return { ok: false }; })
+    ]);
+    assert.equal(loads, 1, 'ResilientCache must coalesce concurrent identical loads into 1');
+    assert.deepEqual(rA, { ok: true });
+    assert.deepEqual(rB, { ok: true });
+    assert.deepEqual(rC, { ok: true });
+    testCache.set('k2', 2);
+    testCache.set('k3', 3);
+    assert.equal(testCache.get('shared-key'), undefined, 'ResilientCache must evict oldest entry past maxEntries');
+    console.log('  PASS 8: Cooldown parity oracle defense & ResilientCache stampede/LRU checks');
+
+    // Verify disk cleanup and DB compound indexes
+    const fakeExpiredTask = `test_expired_${Date.now()}`;
+    const fakeTaskDir = path.join(downloadManager.mediaFolder, fakeExpiredTask);
+    fs.mkdirSync(fakeTaskDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeTaskDir, 'stale.tmp'), 'stale');
+    const pastSec = (Date.now() - 5 * 3600 * 1000) / 1000;
+    fs.utimesSync(fakeTaskDir, pastSec, pastSec);
+    downloadManager.cleanupExpiredMediaDirs(3 * 3600 * 1000);
+    assert.equal(fs.existsSync(fakeTaskDir), false, 'Expired media directories must be swept automatically');
+
+    const dhIndexes = DownloadHistory.schema.indexes().map((i) => Object.keys(i[0]).join(','));
+    assert(dhIndexes.includes('userId,createdAt'), 'DownloadHistory must declare compound userId+createdAt index');
+    const payIndexes = Payment.schema.indexes().map((i) => Object.keys(i[0]).join(','));
+    assert(payIndexes.includes('userId,status,createdAt'), 'Payment must declare compound userId+status+createdAt index');
+    assert(Boolean(PlaylistQueue.schema.path('userId')), 'PlaylistQueue must bind optional userId owner field');
+    assert(User.schema.path('Email').options.index === true, 'User.Email must be indexed');
+
+    // Verify securityMiddleware loads without circular warnings
+    require('./middleware/securityMiddleware');
+    void os;
+    console.log('  PASS 9: Media directory TTL sweep, DB compound indexes & schema hardening');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => redirectTrapServer.close(resolve));
