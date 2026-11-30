@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 
-export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appConfig }) {
+export default function UpgradeVipModal({ isOpen, onClose, onSuccess, onOpenAuth, user, appConfig }) {
   const [selectedPlan, setSelectedPlan] = useState('monthly');
   const [paymentMode, setPaymentMode] = useState(appConfig?.paymentMode || 'test');
 
@@ -25,9 +25,6 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Guest inputs
-  const [guestEmail, setGuestEmail] = useState('');
-  const [guestName, setGuestName] = useState('');
   const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
   const [marketingOptIn, setMarketingOptIn] = useState(false);
 
@@ -48,6 +45,11 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
 
   async function handleCheckout() {
     setError('');
+    if (!user) {
+      onClose?.();
+      if (onOpenAuth) onOpenAuth();
+      return;
+    }
     if (!ageAndTermsAccepted) {
       setError('Before checkout, please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
       return;
@@ -55,31 +57,24 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
     setLoading(true);
 
     try {
-      const email = user?.email || guestEmail.trim();
-      const name = user?.name || guestName.trim() || 'Customer';
-
-      if (!email) {
-        setError('Please enter a valid email address to associate with your subscription.');
-        setLoading(false);
-        return;
-      }
+      const email = user.email;
+      const name = user.name || 'Customer';
 
       const scriptLoaded = await loadRazorpayScript();
       if (!scriptLoaded) {
         throw new Error('Unable to load payment gateway. Check your internet connection.');
       }
 
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_cloud_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const orderRes = await fetch('/api/payment/create-order', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
           plan: selectedPlan,
-          email,
-          name,
           ageAndTermsAccepted: true,
           marketingOptIn: Boolean(marketingOptIn)
         })
@@ -132,11 +127,9 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
 
             if (verifyData.token) {
               localStorage.setItem('savezonix_token', verifyData.token);
-              localStorage.setItem('savezonix_cloud_token', verifyData.token);
             }
             if (verifyData.user) {
               localStorage.setItem('savezonix_user', JSON.stringify(verifyData.user));
-              localStorage.setItem('savezonix_cloud_user', JSON.stringify(verifyData.user));
             }
 
             setSuccessMsg(`Your ${selectedPlan} VIP subscription is now active! All restrictions have been unlocked.`);
@@ -424,77 +417,82 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user, appC
               </div>
             </div>
 
-            {/* User Details Input if Guest */}
-            {!user && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '16px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', color: '#94a3b8', marginBottom: '4px' }}>
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={guestEmail}
-                    onChange={(e) => setGuestEmail(e.target.value)}
-                    placeholder="user@example.com"
-                    style={{ width: '100%', padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', color: '#94a3b8', marginBottom: '4px' }}>
-                    Full Name (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="Your Name"
-                    style={{ width: '100%', padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                  />
-                </div>
+            {/* Require authenticated sign-in before checkout */}
+            {!user ? (
+              <div style={{
+                background: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.25)',
+                borderRadius: '10px',
+                padding: '14px',
+                textAlign: 'center',
+                marginBottom: '12px'
+              }}>
+                <p style={{ color: '#e2e8f0', fontSize: '12.5px', margin: '0 0 10px 0' }}>
+                  Please sign in to your SaveZonix account before purchasing or upgrading a subscription.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => { onClose?.(); if (onOpenAuth) onOpenAuth(); }}
+                  style={{
+                    width: '100%',
+                    padding: '11px',
+                    background: '#0284c7',
+                    border: 'none',
+                    borderRadius: '8px',
+                    color: '#ffffff',
+                    fontSize: '13.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Sign In / Create Account to Continue
+                </button>
               </div>
+            ) : (
+              <>
+                {/* Consent & Age Checkboxes (DPDP compliance - unchecked by default) */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#e2e8f0', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={ageAndTermsAccepted}
+                      onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
+                      style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                    />
+                    <span>I confirm I am 18+ and agree to the Terms / Refund / Privacy Policy (required).</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                    />
+                    <span>I want to receive product updates and offer alerts via email (optional).</span>
+                  </label>
+                </div>
+
+                {/* Action Button */}
+                <button
+                  onClick={handleCheckout}
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    background: '#2563eb',
+                    border: 'none',
+                    borderRadius: '8px',
+                    color: '#ffffff',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    marginBottom: '6px'
+                  }}
+                >
+                  {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlanPrice.toLocaleString('en-IN')})`}
+                </button>
+              </>
             )}
-
-            {/* Consent & Age Checkboxes (DPDP compliance - unchecked by default) */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#e2e8f0', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={ageAndTermsAccepted}
-                  onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
-                  style={{ marginTop: '2px', accentColor: '#2563eb' }}
-                />
-                <span>I confirm I am 18+ and agree to the Terms / Refund / Privacy Policy (required).</span>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={marketingOptIn}
-                  onChange={(e) => setMarketingOptIn(e.target.checked)}
-                  style={{ marginTop: '2px', accentColor: '#2563eb' }}
-                />
-                <span>I want to receive product updates and offer alerts via email (optional).</span>
-              </label>
-            </div>
-
-            {/* Action Button */}
-            <button
-              onClick={handleCheckout}
-              disabled={loading}
-              style={{
-                width: '100%',
-                padding: '12px',
-                background: '#2563eb',
-                border: 'none',
-                borderRadius: '8px',
-                color: '#ffffff',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                marginBottom: '6px'
-              }}
-            >
-              {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlanPrice.toLocaleString('en-IN')})`}
-            </button>
           </>
         )}
       </div>

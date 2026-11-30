@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const mongoose = require('mongoose');
 const User = require('../models/User');
@@ -24,6 +25,7 @@ const {
 } = require('../middleware/securityMiddleware');
 const {
   authenticateToken,
+  optionalAuth,
   adminAuth,
   getClientIp,
   getUserRole,
@@ -48,9 +50,100 @@ const {
 } = require('../middleware/validate');
 const { timingSafeEqualStr, isPrivateMode, isEmailAllowedInPrivateMode, CURRENT_POLICY_VERSION } = require('../config/env');
 const { hashIpAddress, minimizeUserAgent } = require('../utils/sanitize');
-const { publicCache, adminCache } = require('../utils/cache');
+const { publicCache, adminCache, ResilientCache } = require('../utils/cache');
 
 const router = express.Router();
+
+const googleCertsCache = new ResilientCache({
+  name: 'google-jwks',
+  maxEntries: 5,
+  defaultTtlMs: 3600 * 1000,
+  defaultStaleTtlMs: 3000 * 1000,
+  jitterRatio: 0.1
+});
+
+async function getGoogleJwksKeys(forceRefresh = false) {
+  if (forceRefresh) googleCertsCache.clear();
+  return googleCertsCache.getOrLoad(
+    'google:v3:certs',
+    async () => {
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/certs', {
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!res.ok) throw new Error('Failed to fetch Google JWKS certificates');
+      const data = await res.json();
+      if (!data || !Array.isArray(data.keys)) throw new Error('Invalid Google JWKS payload');
+      return data.keys;
+    },
+    { skipCacheIf: (v) => !Array.isArray(v) || v.length === 0 }
+  );
+}
+
+/**
+ * Cryptographically verifies a Google OAuth ID Token locally against Google's JWKS RS256 keys,
+ * enforcing strict iss, aud, exp, nbf, and email_verified claims without exposing id_token in GET URLs.
+ */
+async function verifyGoogleIdToken(rawIdToken, expectedClientId, jwksOverride = null) {
+  const parts = String(rawIdToken || '').trim().split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed Google ID token.');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid Google ID token encoding.');
+  }
+
+  if (header?.alg !== 'RS256' || !header?.kid) {
+    throw new Error('Unsupported Google ID token algorithm or missing key id.');
+  }
+
+  let keys = Array.isArray(jwksOverride) ? jwksOverride : await getGoogleJwksKeys(false);
+  let jwk = keys.find((k) => k && k.kid === header.kid);
+  if (!jwk && !jwksOverride) {
+    keys = await getGoogleJwksKeys(true);
+    jwk = keys.find((k) => k && k.kid === header.kid);
+  }
+  if (!jwk) {
+    throw new Error('Google signing certificate not found.');
+  }
+
+  const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+
+  const signatureOk = verifier.verify(publicKey, Buffer.from(sigB64, 'base64url'));
+  if (!signatureOk) {
+    throw new Error('Invalid Google token signature.');
+  }
+
+  if (!expectedClientId || payload.aud !== expectedClientId) {
+    throw new Error('Google token audience mismatch.');
+  }
+  if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
+    throw new Error('Invalid Google token issuer.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.exp && nowSec > Number(payload.exp) + 60) {
+    throw new Error('Google authentication token has expired.');
+  }
+  if (payload.nbf && nowSec + 60 < Number(payload.nbf)) {
+    throw new Error('Google authentication token not yet valid.');
+  }
+
+  const emailVerified = payload.email_verified === true || payload.email_verified === 'true';
+  if (!emailVerified || !payload.email) {
+    throw new Error('Verified Google email required.');
+  }
+
+  return payload;
+}
 
 const otpRateLimiter = createIpRateLimiter({
   windowMs: 60 * 60 * 1000,
@@ -619,8 +712,11 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
   }
 });
 
-// Logout endpoint clearing HTTP-only auth cookie
-router.post('/logout', (req, res) => {
+// Logout endpoint clearing cookie and revoking active Bearer/cookie JWTs via tokenVersion bump
+router.post('/logout', optionalAuth, async (req, res) => {
+  if (req.user?.userId) {
+    await User.updateOne({ _id: req.user.userId }, { $inc: { tokenVersion: 1 } }).catch(() => {});
+  }
   clearAuthCookie(res);
   return res.json({ success: true, message: 'Logged out successfully.' });
 });
@@ -838,24 +934,11 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
     }
 
     const rawIdToken = (req.body.idToken || req.body.credential || '').trim();
-    const verifyRes = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(rawIdToken)}`,
-      { signal: AbortSignal.timeout(5000) }
-    );
-
-    if (!verifyRes.ok) {
-      return res.status(401).json({ success: false, message: 'Invalid or expired Google authentication token.' });
-    }
-
-    const tokenInfo = await verifyRes.json().catch(() => null);
-    if (!tokenInfo || tokenInfo.aud !== googleClientId) {
-      return res.status(401).json({ success: false, message: 'Google token audience mismatch.' });
-    }
-
-    const emailVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
-    const expiresAtMs = Number(tokenInfo.exp || 0) * 1000;
-    if (!emailVerified || !tokenInfo.email || (expiresAtMs && Date.now() > expiresAtMs)) {
-      return res.status(401).json({ success: false, message: 'Verified Google email required.' });
+    let tokenInfo = null;
+    try {
+      tokenInfo = await verifyGoogleIdToken(rawIdToken, googleClientId);
+    } catch (verifyErr) {
+      return res.status(401).json({ success: false, message: verifyErr.message || 'Invalid or expired Google authentication token.' });
     }
 
     const normalizedEmail = String(tokenInfo.email).toLowerCase().trim();
@@ -1135,4 +1218,5 @@ async function handleDeleteAccount(req, res) {
 router.post('/delete-account', authenticateToken, validateBody(deleteAccountSchema), handleDeleteAccount);
 router.delete('/account', authenticateToken, validateBody(deleteAccountSchema), handleDeleteAccount);
 
+router.verifyGoogleIdToken = verifyGoogleIdToken;
 module.exports = router;

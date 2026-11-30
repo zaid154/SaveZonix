@@ -21,9 +21,12 @@ function securityHeaders(req, res, next) {
       "default-src 'self'; media-src 'self' https: blob:; frame-ancestors 'self'; object-src 'none'"
     );
   } else {
+    const localConnect = (!isProduction() || process.env.DESKTOP_LOCAL === 'true')
+      ? ' http://localhost:5001 ws://localhost:5001'
+      : '';
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https: wss:; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+      `default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com https://*.cdninstagram.com https://savezonix.onrender.com; media-src 'self' blob: https://*.googlevideo.com https://*.gvt1.com https://savezonix.onrender.com; connect-src 'self' https://savezonix.onrender.com wss://savezonix.onrender.com https://checkout.razorpay.com https://api.razorpay.com https://lumberjack.razorpay.com${localConnect}; frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'`
     );
   }
 

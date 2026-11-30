@@ -71,7 +71,43 @@ const AppConfigSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  MaintenanceMode: {
+    type: Boolean,
+    default: false
+  },
+  maintenanceDurationMinutes: {
+    type: Number,
+    default: 15
+  },
+  maintenanceEndsAt: {
+    type: Date,
+    default: null
+  },
+  maintenanceMessage: {
+    type: String,
+    default: ''
+  },
   allowSignups: {
+    type: Boolean,
+    default: true
+  },
+  registrationEnabled: {
+    type: Boolean,
+    default: true
+  },
+  RegistrationEnabled: {
+    type: Boolean,
+    default: true
+  },
+  allowGuestDownloads: {
+    type: Boolean,
+    default: false
+  },
+  guestDailyDownloadLimit: {
+    type: Number,
+    default: 3
+  },
+  lock4KForVip: {
     type: Boolean,
     default: true
   },
@@ -108,6 +144,10 @@ const AppConfigSchema = new mongoose.Schema({
     type: Number,
     default: 1999
   },
+  razorpayEnabled: {
+    type: Boolean,
+    default: true
+  },
   razorpayKeyId: {
     type: String,
     default: ''
@@ -116,6 +156,10 @@ const AppConfigSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  stripeEnabled: {
+    type: Boolean,
+    default: false
+  },
   stripePublishableKey: {
     type: String,
     default: ''
@@ -123,6 +167,10 @@ const AppConfigSchema = new mongoose.Schema({
   stripeSecretKey: {
     type: String,
     default: ''
+  },
+  turnstileEnabled: {
+    type: Boolean,
+    default: false
   },
   turnstileSiteKey: {
     type: String,
@@ -143,13 +191,41 @@ const AppConfigSchema = new mongoose.Schema({
     type: Number,
     default: 64
   },
+  DefaultThreads: {
+    type: Number,
+    default: 64
+  },
   maxThreads: {
+    type: Number,
+    default: 256
+  },
+  MaxThreads: {
     type: Number,
     default: 256
   },
   strictCdnMaxThreads: {
     type: Number,
     default: 32
+  },
+  StrictCdnMaxThreads: {
+    type: Number,
+    default: 32
+  },
+  openCdnMaxThreads: {
+    type: Number,
+    default: 128
+  },
+  freeMaxSpeedMBps: {
+    type: Number,
+    default: 15
+  },
+  vipMaxSpeedMBps: {
+    type: Number,
+    default: 0
+  },
+  platformThreadCaps: {
+    type: mongoose.Schema.Types.Mixed,
+    default: () => ({ youtube: 64, instagram: 24, tiktok: 24, directCdn: 128 })
   },
   hlsChunkConcurrency: {
     type: Number,
@@ -175,6 +251,6 @@ const AppConfigSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   }
-}, { strict: false });
+}, { strict: true });
 
 module.exports = mongoose.model('AppConfig', AppConfigSchema);

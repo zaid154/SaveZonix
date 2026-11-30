@@ -221,7 +221,7 @@
     // but the extension can obtain the fresh signed stream from the
     // already-open reel tab. Keep this restricted to the dashboard origins so
     // arbitrary web pages cannot request the user's captured media URLs.
-    const dashboardHosts = new Set(['localhost', '127.0.0.1', 'zonix-downloader.onrender.com']);
+    const dashboardHosts = new Set(['localhost', '127.0.0.1', 'savezonix-pro.vercel.app', 'savezonix.onrender.com']);
     const isSaveZonixDashboard = dashboardHosts.has(window.location.hostname);
     if (isTopFrame && isSaveZonixDashboard) {
         window.addEventListener('message', (event) => {

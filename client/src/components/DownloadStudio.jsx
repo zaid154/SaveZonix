@@ -112,7 +112,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     fetchHistory();
   }, []);
 
-  // Connect to Socket.IO with reactive host (local engine vs cloud Render)
+  // Connect to Socket.IO with reactive host & verified auth/credentials
   useEffect(() => {
     const socketBase = localEngineActive
       ? 'http://localhost:5001'
@@ -120,8 +120,15 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           ? 'https://savezonix.onrender.com'
           : '/');
 
+    let token = '';
+    try {
+      token = localStorage.getItem('savezonix_token') || '';
+    } catch {}
+
     const socket = io(socketBase, {
       transports: ['websocket', 'polling'],
+      auth: token ? { token } : undefined,
+      withCredentials: true,
       reconnectionAttempts: 5,
       timeout: 10000
     });
@@ -147,7 +154,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     return () => {
       socket.disconnect();
     };
-  }, [localEngineActive]);
+  }, [localEngineActive, user]);
 
   // Safe JSON parser that never throws on HTML error pages (e.g. Vercel 502/504 or Express HTML errors)
   const safeJsonParse = async (response) => {
@@ -502,6 +509,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         const res = await fetch(`${base}/api/downloads/start`, {
           method: 'POST',
           headers: getApiHeaders(),
+          credentials: 'include',
           body: JSON.stringify({
             url: finalUrl,
             quality: actualQuality || selectedQuality,
@@ -513,6 +521,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           setErrorMsg(data.message || 'Failed to start download.');
           setIsDownloading(false);
         } else {
+          if (data.taskId && data.taskToken && socketRef.current) {
+            socketRef.current.emit('subscribe:task', { taskId: data.taskId, taskToken: data.taskToken });
+          }
           recordTrialDownloadConsumed(user);
         }
       } catch (err) {
@@ -690,10 +701,12 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     try {
       const res = await fetch('/api/playlist/load', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getApiHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
           queueKey: queueKey || undefined,
-          url: customUrl.trim() || undefined
+          url: customUrl.trim() || undefined,
+          userPermittedConfirmed: Boolean(userPermittedConfirmed)
         })
       });
       const data = await res.json();
@@ -1210,16 +1223,22 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                     </div>
 
                     <div className="sz-completed-actions">
-                      <a
-                        href={completedTask.downloadUrl || getFileDownloadUrl(completedTask.fileName)}
-                        download={completedTask.fileName}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="sz-btn-save-video"
-                      >
-                        <Download size={18} />
-                        <span>Save Video</span>
-                      </a>
+                      {completedTask.downloadUrl ? (
+                        <a
+                          href={completedTask.downloadUrl.startsWith('/') && localEngineActive ? `http://localhost:5001${completedTask.downloadUrl}` : completedTask.downloadUrl}
+                          download={completedTask.fileName}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="sz-btn-save-video"
+                        >
+                          <Download size={18} />
+                          <span>Save Video</span>
+                        </a>
+                      ) : (
+                        <span className="sz-stat-chip sz-stat-verified">
+                          <Check size={14} /> Saved Locally
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

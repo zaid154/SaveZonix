@@ -33,8 +33,15 @@ const {
   userPlanOverrideSchema,
   userLimitsSchema,
   userBanSchema,
-  refundSchema
+  refundSchema,
+  adminSettingsSchema,
+  adminVipToggleSchema,
+  adminYoutubeCookieSchema,
+  adminLicenseKeySchema,
+  adminBulkDeleteSchema,
+  telemetryRecordSchema
 } = require('../middleware/validate');
+const { getMidnightIST } = require('../middleware/enforceDownloadLimits');
 const { escapeRegex, hashIpAddress, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
 const { validateExternalUrl, isPrivateOrReservedIp } = require('../utils/ssrfGuard');
 const { publicCache, adminCache } = require('../utils/cache');
@@ -165,7 +172,7 @@ router.post('/login', adminLoginLimiter, validateBody(adminLoginSchema), async (
       return res.status(403).json({ error: 'Access denied: Account does not have Administrator privileges.' });
     }
 
-    const token = signUserToken(user, '7d');
+    const token = signUserToken(user, '12h');
     setAuthCookie(res, token);
 
     return res.json({
@@ -393,7 +400,7 @@ router.get('/users/:id/details', adminAuth, async (req, res) => {
   }
 });
 
-router.post('/users/:id/vip', adminAuth, async (req, res) => {
+router.post('/users/:id/vip', adminAuth, validateBody(adminVipToggleSchema), async (req, res) => {
   try {
     const { action, plan, email, userEmail } = req.body || {};
     const targetEmail = typeof (email || userEmail) === 'string' ? (email || userEmail) : undefined;
@@ -548,15 +555,23 @@ async function recordDownloadHandler(req, res) {
     let doc = null;
     if (typeof body.taskId === 'string' && body.taskId.trim()) {
       const cleanTaskId = body.taskId.trim().slice(0, 80);
-      const existing = await DownloadHistory.findOne({ taskId: cleanTaskId }).lean();
-      if (existing && !isAdminKeyCall && (!verifiedUser || String(existing.userId) !== String(verifiedUser.userId))) {
-        doc = await DownloadHistory.create(updateData);
-      } else {
+      if (isAdminKeyCall || verifiedUser?.role === 'admin') {
         doc = await DownloadHistory.findOneAndUpdate(
           { taskId: cleanTaskId },
           { $set: updateData },
           { new: true, upsert: true, setDefaultsOnInsert: true }
         );
+      } else if (verifiedUser) {
+        doc = await DownloadHistory.findOneAndUpdate(
+          { taskId: cleanTaskId, userId: verifiedUser.userId },
+          { $set: updateData },
+          { new: true }
+        );
+        if (!doc) {
+          doc = await DownloadHistory.create(updateData);
+        }
+      } else {
+        doc = await DownloadHistory.create(updateData);
       }
     } else {
       doc = await DownloadHistory.create(updateData);
@@ -571,7 +586,7 @@ async function recordDownloadHandler(req, res) {
   }
 }
 
-router.post('/record-download', downloadApiLimiter, optionalAuth, recordDownloadHandler);
+router.post('/record-download', adminAuth, validateBody(telemetryRecordSchema), recordDownloadHandler);
 
 // ─────────────────────────────────────────────────────────────
 // 3. Downloads History & Audit Log
@@ -628,7 +643,7 @@ router.delete('/downloads/:id', adminAuth, async (req, res) => {
   }
 });
 
-router.post('/downloads/bulk-delete', adminAuth, async (req, res) => {
+router.post('/downloads/bulk-delete', adminAuth, validateBody(adminBulkDeleteSchema), async (req, res) => {
   try {
     const { ids } = req.body || {};
     if (!Array.isArray(ids) || ids.length === 0) {
@@ -1040,7 +1055,7 @@ router.get('/settings', adminAuth, async (req, res) => {
   }
 });
 
-router.post('/settings', adminAuth, async (req, res) => {
+router.post('/settings', adminAuth, validateBody(adminSettingsSchema), async (req, res) => {
   try {
     let config = await AppConfig.findOne();
     if (!config) {
@@ -1055,7 +1070,6 @@ router.post('/settings', adminAuth, async (req, res) => {
       'forceUpdate',
       'gracePeriodDays',
       'appDownloadUrl',
-      'chromeWebStoreUrl',
       'updateChangelog',
       'silentAutoUpdate',
       'freeDailyLimit',
@@ -1221,7 +1235,7 @@ router.post('/settings', adminAuth, async (req, res) => {
 });
 
 // Hot-swap & verify YouTube Cloud Extractor Cookie
-router.post('/youtube-cookie', adminAuth, async (req, res) => {
+router.post('/youtube-cookie', adminAuth, validateBody(adminYoutubeCookieSchema), async (req, res) => {
   try {
     const mediaResolver = require('../services/MediaResolver');
     const clearRequested = req.body?.clear === true;
@@ -1433,7 +1447,7 @@ router.post('/refund', adminAuth, validateBody(refundSchema), async (req, res) =
   }
 });
 
-router.post('/generate-license-key', adminAuth, async (req, res) => {
+router.post('/generate-license-key', adminAuth, validateBody(adminLicenseKeySchema), async (req, res) => {
   try {
     const plan = String(req.body?.plan || 'monthly');
     const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -1618,9 +1632,8 @@ router.post('/users/:id/reset-usage', adminAuth, async (req, res) => {
     user.dailyDownloads = 0;
     await user.save();
 
-    const midnight = new Date();
-    midnight.setUTCHours(0, 0, 0, 0);
-    await UsageLog.deleteMany({ userId: user._id, timestamp: { $gte: midnight } });
+    const midnightIST = getMidnightIST();
+    await UsageLog.deleteMany({ userId: user._id, timestamp: { $gte: midnightIST } });
 
     adminCache.invalidatePrefix('admin:');
     await recordAudit(req, 'USER_USAGE_RESET', 'User', user._id, { email: user.email });

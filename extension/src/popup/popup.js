@@ -394,6 +394,7 @@ async function initPopup() {
                 try {
                     const postResp = await fetch(`${backendBaseUrl}/api/playlist/import-tab-queue`, {
                         method: 'POST',
+                        credentials: 'include',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             title: currentTabTitle || 'YouTube Mix',
@@ -873,7 +874,7 @@ async function initPopup() {
                     `;
                 } else {
                     const cinemaBtn = (!isYT && !video.isYouTube && video.url && video.url.startsWith('http'))
-                        ? `<button class="btn-cinema-watch" id="btn_cinema_${safeVidId}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;" onmouseover="this.style.background='rgba(16,185,129,0.2)'" onmouseout="this.style.background='rgba(16,185,129,0.1)'">
+                        ? `<button class="btn-cinema-watch" id="btn_cinema_${safeVidId}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
                                 <span>Watch Ad-Free in Zonix Cinema</span>
                             </button>`
@@ -955,14 +956,15 @@ async function initPopup() {
 
     // Bind Card Actions
     function bindCardActions(video, card, siteName) {
-        const dlBtn = card.querySelector(`#btn_dl_${video.id}`);
-        const qualSelect = card.querySelector(`#qual_${video.id}`);
-        const resTag = card.querySelector(`#res_tag_${video.id}`);
-        const errBanner = card.querySelector(`#err_${video.id}`);
+        const safeVidId = String(video.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const dlBtn = card.querySelector(`#btn_dl_${safeVidId}`);
+        const qualSelect = card.querySelector(`#qual_${safeVidId}`);
+        const resTag = card.querySelector(`#res_tag_${safeVidId}`);
+        const errBanner = card.querySelector(`#err_${safeVidId}`);
 
         if (video.isYouTube || siteName === 'YouTube' || isYT) {
             const durSeconds = video.durationSeconds || livePageMetadata?.durationSeconds || parseDurationSeconds(video.duration || livePageMetadata?.duration);
-            const sizeTag = card.querySelector(`#size_tag_${video.id}`);
+            const sizeTag = card.querySelector(`#size_tag_${safeVidId}`);
             const targetQuality = userSettings.defaultQuality || 'best';
 
             // Option 1: Live extracted qualities from page manifest / HTML5 player
@@ -1137,7 +1139,7 @@ async function initPopup() {
                 if (dlSpan) {
                     dlSpan.textContent = `Download Video (${optTag})`;
                 }
-                const btnSingleSpan = card.querySelector(`#btn_yt_single_${video.id} span`);
+                const btnSingleSpan = card.querySelector(`#btn_yt_single_${safeVidId} span`);
                 if (btnSingleSpan) {
                     btnSingleSpan.textContent = `Download Video (${optTag})`;
                 }
@@ -1145,8 +1147,8 @@ async function initPopup() {
 
             const getSelectedQuality = () => qualSelect.value || '1080p';
 
-            const btnYtSingle = card.querySelector(`#btn_yt_single_${video.id}`);
-            const btnYtPlaylist = card.querySelector(`#btn_yt_playlist_${video.id}`);
+            const btnYtSingle = card.querySelector(`#btn_yt_single_${safeVidId}`);
+            const btnYtPlaylist = card.querySelector(`#btn_yt_playlist_${safeVidId}`);
 
             if (btnYtSingle) {
                 btnYtSingle.addEventListener('click', async (e) => {
@@ -1220,7 +1222,7 @@ async function initPopup() {
         }
 
         // Cinema (Ad-Free Watch) button handler
-        const cinemaBtn = card.querySelector(`#btn_cinema_${video.id}`);
+        const cinemaBtn = card.querySelector(`#btn_cinema_${safeVidId}`);
         if (cinemaBtn) {
             cinemaBtn.addEventListener('click', async (e) => {
                 e.stopPropagation();
@@ -1436,10 +1438,6 @@ async function initPopup() {
                         await storageService.clearAllCompletedDownloads();
                     }
                 } catch { }
-
-                try {
-                    await fetch(`${backendBaseUrl}/api/extension/clear-history`, { method: 'POST' });
-                } catch { }
             });
         }
 
@@ -1461,7 +1459,7 @@ async function initPopup() {
             div.innerHTML = `
                 <div class="history-item-left">
                     <div class="history-thumb-wrap">
-                        ${safeThumbUrl ? `<img class="history-thumb-img" src="${escapeHtml(safeThumbUrl)}" alt="Cover" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">` : ''}
+                        ${safeThumbUrl ? `<img class="history-thumb-img" src="${escapeHtml(safeThumbUrl)}" alt="Cover">` : ''}
                         <div class="history-icon-badge" style="${safeThumbUrl ? 'display:none;' : ''}">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                         </div>
@@ -1486,6 +1484,14 @@ async function initPopup() {
                     </button>
                 </div>
             `;
+
+            const thumbImg = div.querySelector('.history-thumb-img');
+            if (thumbImg) {
+                thumbImg.addEventListener('error', () => {
+                    thumbImg.style.display = 'none';
+                    if (thumbImg.nextElementSibling) thumbImg.nextElementSibling.style.display = 'flex';
+                });
+            }
 
             const openBtn = div.querySelector('.btn-open-folder');
             if (openBtn) {
@@ -1514,10 +1520,6 @@ async function initPopup() {
                         if (storageService?.removeCompletedDownload) {
                             await storageService.removeCompletedDownload(targetId);
                         }
-                    } catch { }
-
-                    try {
-                        await fetch(`${backendBaseUrl}/api/extension/history/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
                     } catch { }
                 });
             }

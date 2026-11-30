@@ -117,9 +117,16 @@ export default function App() {
   }
 
   function handleLogout() {
-    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    const token = localStorage.getItem('savezonix_token');
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      credentials: 'include'
+    }).catch(() => {});
     localStorage.removeItem('savezonix_token');
     localStorage.removeItem('savezonix_user');
+    localStorage.removeItem('savezonix_cloud_token');
+    localStorage.removeItem('savezonix_cloud_user');
     localStorage.removeItem('savezonix_admin_token');
     localStorage.removeItem('savezonix_admin_user');
     localStorage.removeItem('savezonix_admin_key');
@@ -347,6 +354,7 @@ export default function App() {
           onClose={() => setIsVipOpen(false)}
           user={user}
           appConfig={appConfig}
+          onOpenAuth={() => setIsAuthOpen(true)}
           onSuccess={(u) => setUser(u)}
         />
       )}

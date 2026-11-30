@@ -1,6 +1,14 @@
 const mongoose = require('mongoose');
 
 const UserSchema = new mongoose.Schema({
+  id: {
+    type: String,
+    trim: true
+  },
+  Id: {
+    type: String,
+    trim: true
+  },
   name: {
     type: String,
     trim: true,
@@ -19,12 +27,16 @@ const UserSchema = new mongoose.Schema({
   },
   Email: {
     type: String,
+    lowercase: true,
     trim: true
   },
   password: {
     type: String
   },
   PasswordHash: {
+    type: String
+  },
+  passwordHash: {
     type: String
   },
   role: {
@@ -35,6 +47,10 @@ const UserSchema = new mongoose.Schema({
   },
   Role: {
     type: String
+  },
+  emailConfirmed: {
+    type: Boolean,
+    default: false
   },
   planId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -98,7 +114,21 @@ const UserSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  IsVip: {
+    type: Boolean
+  },
+  vipPlan: {
+    type: String,
+    default: 'free'
+  },
+  VipPlan: {
+    type: String
+  },
   vipExpiresAt: {
+    type: Date,
+    default: null
+  },
+  VipExpiresAt: {
     type: Date,
     default: null
   },
@@ -132,6 +162,6 @@ const UserSchema = new mongoose.Schema({
     default: Date.now,
     index: true
   }
-}, { strict: false });
+}, { strict: true });
 
 module.exports = mongoose.model('User', UserSchema);

@@ -23,6 +23,7 @@ const {
 } = require('../middleware/validate');
 const {
   timingSafeEqualStr,
+  isProduction,
   isPrivateMode,
   isLivePaymentsAllowed,
   getPaymentMode,
@@ -160,14 +161,14 @@ router.post('/apply-coupon', paymentLimiter, optionalAuth, validateBody(applyCou
 });
 
 // ─────────────────────────────────────────────────────────────
-// 2. Create Razorpay Order from Dynamic DB Plan (Atomic Coupon Claim)
+// 2. Create Razorpay Order from Dynamic DB Plan (Strict Authenticated User + Atomic Coupon Claim)
 // ─────────────────────────────────────────────────────────────
-router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOrderSchema), async (req, res) => {
+router.post('/create-order', paymentLimiter, authenticateToken, validateBody(createOrderSchema), async (req, res) => {
   let claimedCouponId = null;
   let claimedUserId = null;
 
   try {
-    const { planId, plan: legacyPlanName, email, name, couponCode, billingCycle, ageAndTermsAccepted, marketingOptIn } = req.body;
+    const { planId, plan: legacyPlanName, couponCode, billingCycle, ageAndTermsAccepted, marketingOptIn } = req.body;
     if (ageAndTermsAccepted !== true) {
       return res.status(400).json({ error: 'You must confirm 18+ age eligibility and accept the Terms & Privacy Policy before checkout.' });
     }
@@ -200,43 +201,10 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
       return res.status(400).json({ error: 'Free plans do not require payment.' });
     }
 
-    // Resolve authenticated user safely without allowing guest spoofing of existing password-protected accounts
-    let user = null;
-    if (req.user && req.user.userId) {
-      user = await User.findById(req.user.userId);
-      if (!user || !isUserActive(user)) {
-        return res.status(403).json({ error: 'Account unavailable for billing.' });
-      }
-    } else if (email) {
-      const normalizedEmail = email.toLowerCase().trim();
-      const existing = await User.findOne({
-        $or: [{ email: normalizedEmail }, { Email: normalizedEmail }]
-      });
-      if (existing) {
-        if (existing.password || existing.PasswordHash || String(existing.role || '').toLowerCase() === 'admin') {
-          return res.status(401).json({ error: 'An account with this email already exists. Please sign in first to upgrade.' });
-        }
-        if (!isUserActive(existing)) {
-          return res.status(403).json({ error: 'Account is suspended or banned.' });
-        }
-        user = existing;
-      } else {
-        const freePlan = await Plan.findOne({ slug: 'free' }).lean();
-        user = await User.create({
-          name: (name || normalizedEmail.split('@')[0]).slice(0, 60),
-          email: normalizedEmail,
-          role: 'free',
-          planId: freePlan ? freePlan._id : null,
-          planSlug: 'free',
-          isActive: true,
-          isVip: false,
-          tokenVersion: 0
-        });
-      }
-    }
-
-    if (!user) {
-      return res.status(401).json({ error: 'Please sign in before creating a payment order.' });
+    // Derive billing user strictly from verified JWT (prevents guest/OAuth account hijacking)
+    const user = await User.findById(req.user.userId);
+    if (!user || !isUserActive(user)) {
+      return res.status(403).json({ error: 'Account unavailable for billing.' });
     }
 
     // Record DPDP consent & age confirmation timestamp on account
@@ -373,9 +341,9 @@ router.post('/create-order', paymentLimiter, optionalAuth, validateBody(createOr
 });
 
 // ─────────────────────────────────────────────────────────────
-// 3. Verify Payment & Activate Plan (Idempotent, DB-Authoritative, Timing-Safe)
+// 3. Verify Payment & Activate Plan (Strict Auth Owner + Idempotent + Timing-Safe)
 // ─────────────────────────────────────────────────────────────
-router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentSchema), async (req, res) => {
+router.post('/verify', paymentLimiter, authenticateToken, validateBody(verifyPaymentSchema), async (req, res) => {
   try {
     const {
       razorpay_order_id,
@@ -394,8 +362,8 @@ router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentS
       return res.status(404).json({ error: 'Order record not found.' });
     }
 
-    // If caller is authenticated, verify they own this order
-    if (req.user && String(existingPayment.userId) !== String(req.user.userId) && req.user.role !== 'admin') {
+    // Strict owner/admin verification on authenticated session
+    if (String(existingPayment.userId) !== String(req.user.userId) && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Forbidden: Order belongs to a different account.' });
     }
 
@@ -418,11 +386,6 @@ router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentS
     const user = await User.findById(existingPayment.userId);
     if (!user || !isUserActive(user)) {
       return res.status(403).json({ error: 'User account unavailable.' });
-    }
-
-    // Prevent unauthenticated session hijacking for existing password-protected / admin accounts
-    if (!req.user && (user.password || user.PasswordHash || String(user.role || '').toLowerCase() === 'admin')) {
-      return res.status(401).json({ error: 'Please sign in to complete verification for your account.' });
     }
 
     // Derive plan strictly from DB Payment record (never client req.body)
@@ -464,13 +427,17 @@ router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentS
     }
 
     const refreshedUser = await User.findById(user._id);
-    const token = signUserToken(refreshedUser, '7d');
-    setAuthCookie(res, token);
+    const isSelfOwner = String(refreshedUser._id) === String(req.user.userId);
+    let refreshedToken = null;
+    if (isSelfOwner) {
+      refreshedToken = signUserToken(refreshedUser, '7d');
+      setAuthCookie(res, refreshedToken);
+    }
 
     return res.json({
       success: true,
       alreadyVerified: !updatedPayment,
-      token,
+      ...(refreshedToken ? { token: refreshedToken } : {}),
       user: {
         id: refreshedUser._id,
         name: refreshedUser.name,
@@ -503,12 +470,16 @@ router.post('/verify', paymentLimiter, optionalAuth, validateBody(verifyPaymentS
 router.post('/webhook', async (req, res) => {
   try {
     const { keySecret } = await getRazorpayKeys();
-    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || keySecret || '').trim();
+    const dedicatedWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+    const webhookSecret = dedicatedWebhookSecret || (isProduction() ? '' : (keySecret || '').trim());
     const webhookSignature = typeof req.headers['x-razorpay-signature'] === 'string'
       ? req.headers['x-razorpay-signature'].trim()
       : '';
 
-    if (!webhookSecret || !webhookSignature) {
+    if (!webhookSecret) {
+      return res.status(503).json({ error: 'RAZORPAY_WEBHOOK_SECRET is not configured.' });
+    }
+    if (!webhookSignature) {
       return res.status(401).json({ error: 'Missing required webhook verification signature.' });
     }
 

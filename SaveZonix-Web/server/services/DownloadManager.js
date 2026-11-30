@@ -6,13 +6,19 @@ const mediaResolver = require('./MediaResolver');
 const ffmpegService = require('./FFmpegService');
 const DownloadHistory = require('../models/DownloadHistory');
 const { hashIpAddress } = require('../utils/sanitize');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { signFileDownloadToken } = require('../utils/signedUrls');
 
 class DownloadManager {
     constructor() {
         this.io = null;
         this.downloadsFolder = path.resolve(__dirname, '../../downloads');
+        this.mediaFolder = path.join(this.downloadsFolder, 'media');
         if (!fs.existsSync(this.downloadsFolder)) {
             fs.mkdirSync(this.downloadsFolder, { recursive: true });
+        }
+        if (!fs.existsSync(this.mediaFolder)) {
+            fs.mkdirSync(this.mediaFolder, { recursive: true });
         }
     }
 
@@ -20,10 +26,22 @@ class DownloadManager {
         this.io = io;
     }
 
-    emitProgress(report) {
-        if (this.io) {
-            this.io.emit('download:progress', report);
+    _emitScoped(event, payload, { taskId = '', ownerId = '' } = {}) {
+        if (!this.io) return;
+        const rooms = [];
+        if (taskId) rooms.push(`task:${taskId}`);
+        if (ownerId) rooms.push(`user:${ownerId}`);
+        if (rooms.length === 0) return;
+
+        let emitter = this.io;
+        for (const room of rooms) {
+            emitter = emitter.to(room);
         }
+        emitter.emit(event, payload);
+    }
+
+    emitProgress(report, scope = {}) {
+        this._emitScoped('download:progress', report, scope);
     }
 
     sanitizeFileName(name) {
@@ -38,13 +56,49 @@ class DownloadManager {
         return cleaned || ('media_' + Date.now());
     }
 
-    _resolveContainedPath(filename) {
-        const resolved = path.resolve(this.downloadsFolder, filename);
-        const prefix = this.downloadsFolder.endsWith(path.sep)
-            ? this.downloadsFolder
-            : this.downloadsFolder + path.sep;
+    _resolveTaskDir(taskId) {
+        const cleanTaskId = String(taskId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanTaskId) throw new Error('Invalid download task identifier');
+        const resolved = path.resolve(this.mediaFolder, cleanTaskId);
+        const prefix = this.mediaFolder.endsWith(path.sep) ? this.mediaFolder : this.mediaFolder + path.sep;
+        if (!resolved.startsWith(prefix)) {
+            throw new Error('Unsafe task directory rejected');
+        }
+        if (!fs.existsSync(resolved)) {
+            fs.mkdirSync(resolved, { recursive: true });
+        }
+        return resolved;
+    }
+
+    _resolveContainedPath(taskId, filename) {
+        const taskDir = this._resolveTaskDir(taskId);
+        const safeName = path.basename(filename);
+        const resolved = path.resolve(taskDir, safeName);
+        const prefix = taskDir.endsWith(path.sep) ? taskDir : taskDir + path.sep;
         if (!resolved.startsWith(prefix)) {
             throw new Error('Unsafe file path rejected');
+        }
+        return resolved;
+    }
+
+    resolveSignedMediaPath(taskId, filename) {
+        const cleanTaskId = String(taskId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{8,64}$/.test(cleanTaskId)) {
+            throw new Error('Invalid task ID');
+        }
+        const safeName = path.basename(String(filename || ''));
+        if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('/') || safeName.includes('\\')) {
+            throw new Error('Invalid media filename');
+        }
+        const taskDir = path.resolve(this.mediaFolder, cleanTaskId);
+        const mediaPrefix = this.mediaFolder.endsWith(path.sep) ? this.mediaFolder : this.mediaFolder + path.sep;
+        if (!taskDir.startsWith(mediaPrefix)) {
+            throw new Error('Unsafe media folder reference');
+        }
+        const resolved = path.resolve(taskDir, safeName);
+        const taskPrefix = taskDir.endsWith(path.sep) ? taskDir : taskDir + path.sep;
+        if (!resolved.startsWith(taskPrefix)) {
+            throw new Error('Unsafe media path traversal');
         }
         return resolved;
     }
@@ -52,8 +106,10 @@ class DownloadManager {
     /**
      * Start a high-speed parallel download task for Audio or Video
      */
-    async startDownload(url, quality = '1080p', user = null) {
-        const taskId = crypto.randomUUID();
+    async startDownload(url, quality = '1080p', user = null, externalTaskId = null) {
+        const taskId = externalTaskId || crypto.randomUUID();
+        const ownerId = user?._id ? String(user._id) : (user?.userId ? String(user.userId) : '');
+        const scope = { taskId, ownerId };
         const startTime = Date.now();
 
         try {
@@ -62,7 +118,7 @@ class DownloadManager {
                 percentage: 2,
                 status: 'Resolving media stream manifests...',
                 speedMBps: 0
-            });
+            }, scope);
 
             const streamData = await mediaResolver.resolveSpecificStream(url, quality);
             const safeTitle = this.sanitizeFileName(streamData.title);
@@ -73,17 +129,23 @@ class DownloadManager {
 
             if (streamData.type === 'audio') {
                 // Audio Only Pipeline
-                const rawAudioPath = this._resolveContainedPath(`${safeTitle}_raw_${taskId}.tmp`);
-                finalFilePath = this._resolveContainedPath(`${safeTitle}.mp3`);
+                const streamCheck = await validateExternalUrl(streamData.stream?.url, { resolveDns: true });
+                if (!streamCheck.valid) {
+                    throw new Error(streamCheck.error || 'Unsafe resolved audio stream URL');
+                }
 
-                const result = await turboDownloader.downloadFile(streamData.stream.url, rawAudioPath, {
+                const rawAudioPath = this._resolveContainedPath(taskId, `${safeTitle}_raw.tmp`);
+                finalFilePath = this._resolveContainedPath(taskId, `${safeTitle}.mp3`);
+
+                await turboDownloader.downloadFile(streamCheck.url, rawAudioPath, {
                     taskId,
+                    ownerId,
                     totalSize: streamData.sizeBytes,
                     concurrency: 8,
                     sliceSizeBytes: 512 * 1024,
                     onProgress: (p) => {
                         if (p.speedMBps > peakSpeed) peakSpeed = p.speedMBps;
-                        this.emitProgress(p);
+                        this.emitProgress({ ...p, taskId }, scope);
                     }
                 });
 
@@ -92,17 +154,44 @@ class DownloadManager {
                     percentage: 95,
                     status: 'Converting to MP3 with FFmpeg...',
                     speedMBps: peakSpeed
-                });
+                }, scope);
 
                 // Convert/encode cleanly to MP3
                 await ffmpegService.convertToMp3(rawAudioPath, finalFilePath);
                 try { fs.unlinkSync(rawAudioPath); } catch {}
 
+            } else if (!streamData.audioStream || !streamData.audioStream.url) {
+                // Combined stream (video + audio already together)
+                const videoCheck = await validateExternalUrl(streamData.videoStream?.url, { resolveDns: true });
+                if (!videoCheck.valid) {
+                    throw new Error(videoCheck.error || 'Unsafe resolved video stream URL');
+                }
+                finalFilePath = this._resolveContainedPath(taskId, `${safeTitle}.mp4`);
+                const videoSize = parseInt(streamData.videoStream?.contentLength || '0', 10);
+
+                await turboDownloader.downloadFile(videoCheck.url, finalFilePath, {
+                    taskId: `${taskId}_v`,
+                    ownerId,
+                    totalSize: videoSize,
+                    concurrency: 16,
+                    sliceSizeBytes: 2 * 1024 * 1024,
+                    onProgress: (p) => {
+                        if (p.speedMBps > peakSpeed) peakSpeed = p.speedMBps;
+                        this.emitProgress({ ...p, taskId }, scope);
+                    }
+                });
             } else {
-                // Video + Audio Muxing Pipeline
-                const rawVideoPath = this._resolveContainedPath(`${safeTitle}_vraw_${taskId}.mp4`);
-                const rawAudioPath = this._resolveContainedPath(`${safeTitle}_araw_${taskId}.tmp`);
-                finalFilePath = this._resolveContainedPath(`${safeTitle}.mp4`);
+                // Separate Video + Audio Muxing Pipeline
+                const [videoCheck, audioCheck] = await Promise.all([
+                    validateExternalUrl(streamData.videoStream?.url, { resolveDns: true }),
+                    validateExternalUrl(streamData.audioStream?.url, { resolveDns: true })
+                ]);
+                if (!videoCheck.valid) throw new Error(videoCheck.error || 'Unsafe resolved video stream URL');
+                if (!audioCheck.valid) throw new Error(audioCheck.error || 'Unsafe resolved audio stream URL');
+
+                const rawVideoPath = this._resolveContainedPath(taskId, `${safeTitle}_vraw.mp4`);
+                const rawAudioPath = this._resolveContainedPath(taskId, `${safeTitle}_araw.tmp`);
+                finalFilePath = this._resolveContainedPath(taskId, `${safeTitle}.mp4`);
 
                 const videoSize = parseInt(streamData.videoStream.contentLength || '0', 10);
                 const audioSize = parseInt(streamData.audioStream.contentLength || '0', 10);
@@ -121,11 +210,12 @@ class DownloadManager {
                         totalBytes: combinedTotal,
                         speedMBps: peakSpeed,
                         status: `⚡ Turbo Downloading Video + Audio (${(totalNow / 1024 / 1024).toFixed(1)} MB)...`
-                    });
+                    }, scope);
                 };
 
-                const videoTask = turboDownloader.downloadFile(streamData.videoStream.url, rawVideoPath, {
+                const videoTask = turboDownloader.downloadFile(videoCheck.url, rawVideoPath, {
                     taskId: taskId + '_v',
+                    ownerId,
                     totalSize: videoSize,
                     concurrency: 16,
                     sliceSizeBytes: 2 * 1024 * 1024,
@@ -136,8 +226,9 @@ class DownloadManager {
                     }
                 });
 
-                const audioTask = turboDownloader.downloadFile(streamData.audioStream.url, rawAudioPath, {
+                const audioTask = turboDownloader.downloadFile(audioCheck.url, rawAudioPath, {
                     taskId: taskId + '_a',
+                    ownerId,
                     totalSize: audioSize,
                     concurrency: 4,
                     sliceSizeBytes: 512 * 1024,
@@ -155,7 +246,7 @@ class DownloadManager {
                     percentage: 94,
                     status: 'Muxing Video + Audio with FFmpeg...',
                     speedMBps: peakSpeed
-                });
+                }, scope);
 
                 await ffmpegService.muxVideoAndAudio(rawVideoPath, rawAudioPath, finalFilePath);
                 try {
@@ -172,6 +263,7 @@ class DownloadManager {
             try {
                 const historyRecord = new DownloadHistory({
                     taskId,
+                    downloadType: ownerId ? (user?.role === 'admin' ? 'admin' : 'user') : 'guest',
                     platform: 'YouTube',
                     quality: quality,
                     format: path.extname(finalFilePath).replace('.', ''),
@@ -180,7 +272,7 @@ class DownloadManager {
                     peakSpeedMBps: Number(peakSpeed.toFixed(2)),
                     status: 'Completed',
                     downloadSource: 'web',
-                    userId: user?._id || user?.userId || null,
+                    userId: ownerId || null,
                     ipAddress: hashIpAddress('local')
                 });
                 await historyRecord.save();
@@ -188,12 +280,16 @@ class DownloadManager {
                 console.warn(`[DownloadManager] MongoDB save warning: ${dbErr.message}`);
             }
 
+            const fileName = path.basename(finalFilePath);
+            const fileToken = signFileDownloadToken(taskId, fileName, ownerId, 120);
+            const downloadUrl = `/api/downloads/media/${encodeURIComponent(taskId)}/${encodeURIComponent(fileName)}?token=${encodeURIComponent(fileToken)}`;
+
             const finalPayload = {
                 taskId,
                 success: true,
                 title: streamData.title,
-                fileName: path.basename(finalFilePath),
-                filePath: finalFilePath,
+                fileName,
+                downloadUrl,
                 fileSize: actualSize,
                 timeSeconds: Number(elapsedSec.toFixed(2)),
                 averageSpeedMBps: Number(avgSpeed.toFixed(2)),
@@ -201,17 +297,13 @@ class DownloadManager {
                 status: 'Download Complete'
             };
 
-            if (this.io) {
-                this.io.emit('download:complete', finalPayload);
-            }
+            this._emitScoped('download:complete', finalPayload, scope);
 
             return finalPayload;
 
         } catch (error) {
-            console.error(`[DownloadManager] Download failed for ${url}:`, error);
-            if (this.io) {
-                this.io.emit('download:error', { taskId, error: error.message });
-            }
+            console.error('[DownloadManager] Download failed:', error.message);
+            this._emitScoped('download:error', { taskId, error: error.message }, scope);
             throw error;
         }
     }

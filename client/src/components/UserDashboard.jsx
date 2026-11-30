@@ -241,7 +241,6 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
       }
       localStorage.removeItem('savezonix_token');
       localStorage.removeItem('savezonix_user');
-      localStorage.removeItem('savezonix_cloud_token');
       window.location.href = '/';
     } catch (err) {
       setDeleteStatus({ loading: false, success: null, error: err.message });

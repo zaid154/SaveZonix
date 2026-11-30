@@ -24,8 +24,16 @@ const plansRoutes = require('./routes/plans');
 const downloadManager = require('./services/DownloadManager');
 const { securityHeaders } = require('./middleware/securityHeaders');
 const { publicApiLimiter, downloadApiLimiter } = require('./middleware/rateLimiter');
-const { optionalAuth, requireAuthInPrivateMode } = require('./middleware/auth');
+const {
+  AUTH_COOKIE_NAME,
+  parseCookie,
+  resolveVerifiedUserFromToken,
+  optionalAuth,
+  requireAuthInPrivateMode
+} = require('./middleware/auth');
+const { verifyTaskRoomToken } = require('./utils/signedUrls');
 const { sanitizeMongoInput, sanitizeHeaderFilename } = require('./utils/sanitize');
+const { validateBody, telemetryRecordSchema } = require('./middleware/validate');
 const { isProduction, isPrivateMode, assertPaymentModeSafe } = require('./config/env');
 
 // Crash prevention guards for unhandled background stream rejections
@@ -44,7 +52,7 @@ const allowedCorsOrigins = new Set([
   ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(',').map((s) => s.trim().replace(/\/+$/, '')) : [])
 ]);
 
-if (!isProduction()) {
+if (!isProduction() || process.env.DESKTOP_LOCAL === 'true') {
   allowedCorsOrigins.add('http://localhost:5173');
   allowedCorsOrigins.add('http://127.0.0.1:5173');
   allowedCorsOrigins.add('http://localhost:3000');
@@ -90,12 +98,55 @@ const io = new Server(server, {
 });
 
 const PORT = process.env.PORT || 5001;
+const HOST = process.env.HOST || '0.0.0.0';
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/SaveZonixDb';
 
 downloadManager.setSocketIO(io);
 
+// Authenticate Socket.IO handshakes and scope rooms by verified user / signed task tokens
+io.use(async (socket, next) => {
+  try {
+    const authHeaderToken = typeof socket.handshake.auth?.token === 'string'
+      ? socket.handshake.auth.token.trim()
+      : '';
+    const cookieToken = parseCookie({ headers: socket.handshake.headers }, AUTH_COOKIE_NAME) || '';
+    const token = authHeaderToken || cookieToken;
+
+    if (token) {
+      const verified = await resolveVerifiedUserFromToken(token).catch(() => null);
+      if (verified && verified.decoded) {
+        socket.data.user = verified.decoded;
+        return next();
+      }
+      if (isPrivateMode()) {
+        return next(new Error('Invalid authentication token'));
+      }
+    } else if (isPrivateMode()) {
+      return next(new Error('Authentication required in private mode'));
+    }
+
+    socket.data.user = null;
+    return next();
+  } catch {
+    return next(new Error('Socket authentication error'));
+  }
+});
+
 io.on('connection', (socket) => {
-  console.log(`[Socket.IO] Client connected: ${socket.id}`);
+  if (socket.data?.user?.userId) {
+    socket.join(`user:${socket.data.user.userId}`);
+  }
+
+  socket.on('subscribe:task', ({ taskId, taskToken } = {}) => {
+    if (typeof taskId !== 'string' || typeof taskToken !== 'string') return;
+    const check = verifyTaskRoomToken(taskId.trim(), taskToken.trim());
+    if (!check.valid) return;
+    if (check.ownerId && (!socket.data?.user || String(socket.data.user.userId) !== check.ownerId)) {
+      return;
+    }
+    socket.join(`task:${taskId.trim()}`);
+  });
+
   socket.on('disconnect', () => {});
 });
 
@@ -116,24 +167,29 @@ app.use(express.json({
 app.use(sanitizeMongoInput);
 app.use('/api', publicApiLimiter);
 
-// Hardened static downloads directory (no dotfiles, forced attachment + nosniff)
+// Strict installer-only public route (user media files live under downloads/media and require /api/downloads/media HMAC auth)
 const downloadsDir = path.resolve(__dirname, '../downloads');
-app.use('/api/downloads/file', express.static(downloadsDir, {
-  dotfiles: 'deny',
-  index: false,
-  setHeaders: (res, filePath) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    const safeName = sanitizeHeaderFilename(path.basename(filePath), 'SaveZonix_Download');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+app.get('/api/downloads/file/:filename', (req, res) => {
+  const safeName = path.basename(String(req.params.filename || ''));
+  if (!/^SaveZonix-Setup(?:[-.\w]*)\.exe$/i.test(safeName)) {
+    return res.status(404).json({ success: false, message: 'Installer artifact not found' });
   }
-}));
+  const candidate = path.resolve(downloadsDir, safeName);
+  const prefix = downloadsDir.endsWith(path.sep) ? downloadsDir : downloadsDir + path.sep;
+  if (!candidate.startsWith(prefix) || !fs.existsSync(candidate)) {
+    return res.status(404).json({ success: false, message: 'Installer artifact not found' });
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', `attachment; filename="${sanitizeHeaderFilename(safeName, 'SaveZonix-Setup.exe')}"`);
+  return res.sendFile(candidate);
+});
 
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/app-config', configRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/payment', paymentRoutes);
-app.post('/api/telemetry/record-download', downloadApiLimiter, requireAuthInPrivateMode, optionalAuth, adminRoutes.recordDownloadHandler);
+app.post('/api/telemetry/record-download', downloadApiLimiter, requireAuthInPrivateMode, optionalAuth, validateBody(telemetryRecordSchema), adminRoutes.recordDownloadHandler);
 app.use('/api/playlist', playlistRoutes);
 app.use('/api/downloads', downloadsRoutes);
 app.use('/api/plans', plansRoutes);
@@ -145,6 +201,7 @@ app.use('/api/extension-updates.xml', extensionUpdatesRoutes);
 const healthHandler = (req, res) => {
   const mediaResolver = require('./services/MediaResolver');
   res.json({
+    app: 'SaveZonix',
     status: 'ok',
     version: '2.6.4',
     uptime: Math.floor(process.uptime()),
@@ -222,8 +279,8 @@ if (require.main === module) {
     process.exit(1);
   }
 
-  server.listen(PORT, () => {
-    console.log(`[SaveZonix Server] MERN Server running on http://localhost:${PORT}`);
+  server.listen(PORT, HOST, () => {
+    console.log(`[SaveZonix Server] MERN Server running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     warmupFallbackTimer = setTimeout(() => {
       require('./services/MediaResolver').warmup().catch(() => {});
     }, 2500);

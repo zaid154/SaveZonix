@@ -169,7 +169,7 @@ const appConfigUpdateSchema = z.object({
   forceUpdate: z.boolean().optional(),
   gracePeriodDays: z.number().int().min(0).max(365).optional(),
   downloadUrl: z.string().trim().max(512).optional(),
-  chromeWebStoreUrl: z.string().trim().max(512).optional(),
+  appDownloadUrl: z.string().trim().max(512).optional(),
   updateChangelog: z.string().trim().max(2000).optional(),
   silentAutoUpdate: z.boolean().optional(),
   freeDailyLimit: z.number().int().min(0).max(1000).optional(),
@@ -195,6 +195,94 @@ const appConfigUpdateSchema = z.object({
   turnstileEnabled: z.boolean().optional(),
   turnstileSiteKey: z.string().trim().max(160).optional(),
   turnstileSecretKey: z.string().trim().max(160).optional()
+});
+
+const adminSettingsSchema = z.object({
+  latestAppVersion: z.string().trim().regex(/^\d+\.\d+\.\d+$/, 'latestAppVersion must match x.y.z').max(24).optional(),
+  minAllowedVersion: z.string().trim().regex(/^\d+\.\d+\.\d+$/, 'minAllowedVersion must match x.y.z').max(24).optional(),
+  forceUpdate: z.boolean().optional(),
+  gracePeriodDays: z.coerce.number().int().min(0).max(365).optional(),
+  appDownloadUrl: z.string().trim().max(512).refine((v) => !v || /^https?:\/\//i.test(v), 'appDownloadUrl must start with http:// or https://').optional(),
+  updateChangelog: z.string().trim().max(2000).optional(),
+  silentAutoUpdate: z.boolean().optional(),
+  freeDailyLimit: z.coerce.number().int().min(0).max(10000).optional(),
+  guestDailyLimit: z.coerce.number().int().min(0).max(10000).optional(),
+  guestDailyDownloadLimit: z.coerce.number().int().min(0).max(10000).optional(),
+  freeMaxQuality: z.enum(['360p', '480p', '720p', '1080p', '1440p', '4K']).optional(),
+  guestMaxQuality: z.enum(['360p', '480p', '720p', '1080p', '1440p', '4K']).optional(),
+  onQualityExceeded: z.enum(['popup', 'downgrade']).optional(),
+  lock4KForVip: z.boolean().optional(),
+  vipMonthlyPriceINR: z.coerce.number().min(0).max(1000000).optional(),
+  vipAnnualPriceINR: z.coerce.number().min(0).max(1000000).optional(),
+  vipLifetimePriceINR: z.coerce.number().min(0).max(5000000).optional(),
+  announcementMessage: z.string().trim().max(500).optional(),
+  defaultThreads: z.coerce.number().int().min(1).max(256).optional(),
+  DefaultThreads: z.coerce.number().int().min(1).max(256).optional(),
+  maxThreads: z.coerce.number().int().min(1).max(256).optional(),
+  MaxThreads: z.coerce.number().int().min(1).max(256).optional(),
+  strictCdnMaxThreads: z.coerce.number().int().min(1).max(256).optional(),
+  StrictCdnMaxThreads: z.coerce.number().int().min(1).max(256).optional(),
+  openCdnMaxThreads: z.coerce.number().int().min(1).max(256).optional(),
+  registrationEnabled: z.union([z.boolean(), z.string(), z.number()]).optional(),
+  RegistrationEnabled: z.union([z.boolean(), z.string(), z.number()]).optional(),
+  allowSignups: z.boolean().optional(),
+  allowPayments: z.boolean().optional(),
+  allowGuestDownloads: z.boolean().optional(),
+  maintenanceMode: z.union([z.boolean(), z.string(), z.number()]).optional(),
+  MaintenanceMode: z.union([z.boolean(), z.string(), z.number()]).optional(),
+  maintenanceDurationMinutes: z.coerce.number().int().min(1).max(10080).optional(),
+  maintenanceMessage: z.string().trim().max(500).optional(),
+  freeMaxSpeedMBps: z.coerce.number().min(0).max(10000).optional(),
+  vipMaxSpeedMBps: z.coerce.number().min(0).max(10000).optional(),
+  platformThreadCaps: z.record(z.string().max(32), z.coerce.number().int().min(1).max(256)).optional(),
+  platformToggles: z.record(z.string().max(32), z.boolean()).optional(),
+  blockedDomains: z.array(z.string().trim().max(120)).max(500).optional(),
+  maxFileSizeMB: z.coerce.number().int().min(1).max(1048576).optional(),
+  enableTelemetry: z.boolean().optional(),
+  clearPaymentKeys: z.boolean().optional(),
+  razorpayKeyId: z.string().trim().max(120).optional(),
+  razorpayKeySecret: z.string().trim().max(160).optional(),
+  stripePublishableKey: z.string().trim().max(160).optional(),
+  stripeSecretKey: z.string().trim().max(160).optional(),
+  turnstileSiteKey: z.string().trim().max(160).optional(),
+  turnstileSecretKey: z.string().trim().max(160).optional()
+});
+
+const adminVipToggleSchema = z.object({
+  action: z.enum(['grant', 'revoke', 'toggle']).optional(),
+  plan: z.enum(['monthly', 'annual', 'lifetime', 'free', 'revoke']).optional(),
+  email: z.string().trim().email().max(160).optional(),
+  userEmail: z.string().trim().email().max(160).optional()
+});
+
+const adminYoutubeCookieSchema = z.object({
+  clear: z.boolean().optional(),
+  cookie: z.string().max(16384).optional(),
+  youtubeCookie: z.string().max(16384).optional()
+});
+
+const adminLicenseKeySchema = z.object({
+  plan: z.enum(['monthly', 'annual', 'lifetime']).default('monthly')
+});
+
+const adminBulkDeleteSchema = z.object({
+  ids: z.array(z.string().trim().regex(/^[a-fA-F0-9]{24}$/)).min(1).max(500)
+});
+
+const telemetryRecordSchema = z.object({
+  taskId: z.string().trim().max(80).optional().nullable(),
+  platform: z.string().trim().max(40).optional(),
+  quality: z.string().trim().max(24).optional(),
+  fileSize: z.coerce.number().min(0).max(1099511627776).optional(),
+  downloadSpeedMBps: z.coerce.number().min(0).max(100000).optional(),
+  peakSpeedMBps: z.coerce.number().min(0).max(100000).optional(),
+  format: z.string().trim().max(16).optional(),
+  status: z.enum(['Completed', 'Failed', 'Downloading', 'Corrupted', 'Cancelled']).optional(),
+  downloadSource: z.enum(['web', 'extension', 'desktop']).optional(),
+  source: z.enum(['web', 'extension', 'desktop']).optional(),
+  downloadStrategy: z.string().trim().max(80).optional().nullable(),
+  playlistCode: z.string().trim().max(64).optional().nullable(),
+  userId: z.string().trim().max(64).optional()
 });
 
 const userPlanOverrideSchema = z.object({
@@ -238,14 +326,31 @@ const streamRequestSchema = z.object({
 const playlistImportSchema = z.object({
   url: z.string().trim().max(4096).optional(),
   title: z.string().trim().max(200).optional(),
+  author: z.string().trim().max(120).optional(),
   items: z.array(
     z.object({
+      index: z.coerce.number().int().min(0).max(5000).optional(),
+      id: z.string().trim().max(64).optional(),
+      videoId: z.string().trim().max(64).optional(),
       title: z.string().trim().max(300).optional(),
-      url: z.string().trim().min(1).max(4096),
+      author: z.string().trim().max(120).optional(),
+      url: z.string().trim().max(4096).optional(),
       thumbnail: z.string().trim().max(2048).optional(),
-      duration: z.union([z.string().max(40), z.number()]).optional()
+      thumbnailUrl: z.string().trim().max(2048).optional(),
+      duration: z.union([z.string().max(40), z.number()]).optional(),
+      durationSeconds: z.coerce.number().min(0).max(864000).optional()
+    }).refine((item) => Boolean(item.videoId || item.id || item.url), {
+      message: 'Playlist item must include videoId, id, or url.'
     })
-  ).max(500).optional()
+  ).min(1, 'At least one playlist item is required').max(500)
+});
+
+const playlistLoadSchema = z.object({
+  queueKey: z.string().trim().regex(/^[a-zA-Z0-9_-]{8,64}$/, 'Invalid queueKey format').optional(),
+  url: z.string().trim().max(4096).optional(),
+  userPermittedConfirmed: z.boolean().optional().default(false)
+}).refine((val) => Boolean(val.queueKey || val.url), {
+  message: 'Playlist URL or QueueKey is required.'
 });
 
 function validateBody(schema) {
@@ -311,5 +416,12 @@ module.exports = {
   refundSchema,
   resolveUrlSchema,
   streamRequestSchema,
-  playlistImportSchema
+  playlistImportSchema,
+  playlistLoadSchema,
+  adminSettingsSchema,
+  adminVipToggleSchema,
+  adminYoutubeCookieSchema,
+  adminLicenseKeySchema,
+  adminBulkDeleteSchema,
+  telemetryRecordSchema
 };

@@ -3,6 +3,9 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
+const { validateExternalUrl } = require('../utils/ssrfGuard');
+
+const MAX_REDIRECTS = 5;
 
 // Optimized connection pool agents for high-throughput micro-burst slicing
 const agentConfig = {
@@ -26,12 +29,19 @@ class TurboDownloader {
     async downloadFile(url, finalOutputPath, options = {}) {
         const {
             taskId = crypto.randomUUID(),
+            ownerId = '',
             totalSize = 0,
             concurrency = 16,
             sliceSizeBytes = null,
             onProgress = null,
             abortSignal = null
         } = options;
+
+        const initialCheck = await validateExternalUrl(url, { resolveDns: true });
+        if (!initialCheck.valid) {
+            throw new Error(initialCheck.error || 'Blocked unsafe external download URL');
+        }
+        const verifiedUrl = initialCheck.url;
 
         const downloadDir = path.dirname(finalOutputPath);
         if (!fs.existsSync(downloadDir)) {
@@ -43,11 +53,22 @@ class TurboDownloader {
             fs.mkdirSync(tempDir, { recursive: true });
         }
 
+        const controller = new AbortController();
+        if (abortSignal) {
+            if (abortSignal.aborted) {
+                controller.abort();
+            } else {
+                abortSignal.addEventListener('abort', () => controller.abort(), { once: true });
+            }
+        }
+        const effectiveSignal = controller.signal;
+
         const downloadState = {
             taskId,
-            url,
+            ownerId: ownerId ? String(ownerId) : '',
             outputPath: finalOutputPath,
             tempDir,
+            controller,
             cancelled: false,
             bytesDownloaded: 0,
             totalSize: totalSize,
@@ -58,12 +79,12 @@ class TurboDownloader {
 
         try {
             // Determine slice size
-            const effectiveTotalSize = totalSize > 0 ? totalSize : await this._probeContentLength(url);
+            const effectiveTotalSize = totalSize > 0 ? totalSize : await this._probeContentLength(verifiedUrl);
             downloadState.totalSize = effectiveTotalSize;
 
             if (effectiveTotalSize <= 0) {
                 // Cannot slice without known size; fallback to direct single stream
-                return await this._downloadSingleStream(url, finalOutputPath, downloadState, onProgress, abortSignal);
+                return await this._downloadSingleStream(verifiedUrl, finalOutputPath, downloadState, onProgress, effectiveSignal);
             }
 
             // Dynamic micro-burst slicing: 512KB for small/audio, 1-2MB for video
@@ -133,11 +154,11 @@ class TurboDownloader {
             let nextChunkIdx = 0;
             const worker = async () => {
                 while (nextChunkIdx < chunks.length) {
-                    if (downloadState.cancelled || (abortSignal && abortSignal.aborted)) {
+                    if (downloadState.cancelled || effectiveSignal.aborted) {
                         throw new Error('Download was cancelled');
                     }
                     const chunk = chunks[nextChunkIdx++];
-                    await this._downloadSliceWithRetry(url, chunk.start, chunk.end, chunk.partPath, updateProgress, abortSignal);
+                    await this._downloadSliceWithRetry(verifiedUrl, chunk.start, chunk.end, chunk.partPath, updateProgress, effectiveSignal);
                 }
             };
 
@@ -187,21 +208,36 @@ class TurboDownloader {
         }
     }
 
-    async _probeContentLength(url) {
+    async _probeContentLength(url, redirectCount = 0) {
+        if (redirectCount > MAX_REDIRECTS) {
+            return 0;
+        }
+        const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+        if (!urlCheck.valid) {
+            return 0;
+        }
+
         return new Promise((resolve) => {
-            const u = new URL(url);
+            const u = new URL(urlCheck.url);
             const client = u.protocol === 'https:' ? https : http;
             const agent = u.protocol === 'https:' ? httpsAgent : httpAgent;
 
             const req = client.request({
                 hostname: u.hostname,
+                port: u.port || undefined,
                 path: u.pathname + u.search,
                 method: 'HEAD',
                 agent: agent,
                 headers: { 'User-Agent': 'SaveZonix-TurboDownloader/2.0' }
             }, (res) => {
+                res.resume();
                 if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-                    return resolve(this._probeContentLength(res.headers.location));
+                    try {
+                        const nextUrl = new URL(res.headers.location, u.toString()).toString();
+                        return resolve(this._probeContentLength(nextUrl, redirectCount + 1));
+                    } catch {
+                        return resolve(0);
+                    }
                 }
                 const len = parseInt(res.headers['content-length'] || '0', 10);
                 resolve(len > 0 ? len : 0);
@@ -216,7 +252,7 @@ class TurboDownloader {
         let attempts = 0;
         while (attempts < maxRetries) {
             try {
-                await this._downloadSlice(url, start, end, partPath, onChunkBytes, abortSignal);
+                await this._downloadSlice(url, start, end, partPath, onChunkBytes, abortSignal, 0);
                 return;
             } catch (err) {
                 attempts++;
@@ -228,18 +264,31 @@ class TurboDownloader {
         }
     }
 
-    _downloadSlice(url, start, end, partPath, onChunkBytes, abortSignal) {
+    async _downloadSlice(url, start, end, partPath, onChunkBytes, abortSignal, redirectCount = 0) {
+        if (abortSignal && abortSignal.aborted) {
+            throw new Error('Download cancelled');
+        }
+        if (redirectCount > MAX_REDIRECTS) {
+            throw new Error('Too many redirects while downloading slice');
+        }
+
+        const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+        if (!urlCheck.valid) {
+            throw new Error(urlCheck.error || 'Blocked unsafe redirect target');
+        }
+
         return new Promise((resolve, reject) => {
             if (abortSignal && abortSignal.aborted) {
                 return reject(new Error('Download cancelled'));
             }
 
-            const u = new URL(url);
+            const u = new URL(urlCheck.url);
             const client = u.protocol === 'https:' ? https : http;
             const agent = u.protocol === 'https:' ? httpsAgent : httpAgent;
 
             const options = {
                 hostname: u.hostname,
+                port: u.port || undefined,
                 path: u.pathname + u.search,
                 method: 'GET',
                 agent: agent,
@@ -252,19 +301,35 @@ class TurboDownloader {
             };
 
             const writeStream = fs.createWriteStream(partPath);
+            let settled = false;
+            const finishOnce = (err) => {
+                if (settled) return;
+                settled = true;
+                if (err) reject(err);
+                else resolve();
+            };
+
             const req = client.request(options, (res) => {
-                // Follow HTTP 301, 302, 303, 307, 308 redirects from YouTube/CDN edges
+                // Follow HTTP 301, 302, 303, 307, 308 redirects with strict SSRF & depth limits
                 if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+                    res.resume();
                     writeStream.close();
                     if (fs.existsSync(partPath)) {
                         try { fs.unlinkSync(partPath); } catch {}
                     }
-                    return resolve(this._downloadSlice(res.headers.location, start, end, partPath, onChunkBytes, abortSignal));
+                    try {
+                        const nextUrl = new URL(res.headers.location, u.toString()).toString();
+                        settled = true;
+                        return resolve(this._downloadSlice(nextUrl, start, end, partPath, onChunkBytes, abortSignal, redirectCount + 1));
+                    } catch {
+                        return finishOnce(new Error('Invalid redirect location header'));
+                    }
                 }
 
                 if (res.statusCode !== 206 && res.statusCode !== 200) {
+                    res.resume();
                     writeStream.close();
-                    return reject(new Error(`Server returned HTTP ${res.statusCode} for range ${start}-${end}`));
+                    return finishOnce(new Error(`Server returned HTTP ${res.statusCode} for range ${start}-${end}`));
                 }
 
                 res.on('data', (chunk) => {
@@ -275,10 +340,10 @@ class TurboDownloader {
 
                 res.pipe(writeStream);
 
-                writeStream.on('finish', () => resolve());
+                writeStream.on('finish', () => finishOnce());
                 writeStream.on('error', (err) => {
                     writeStream.close();
-                    reject(err);
+                    finishOnce(err);
                 });
             });
 
@@ -286,13 +351,17 @@ class TurboDownloader {
                 abortSignal.addEventListener('abort', () => {
                     req.destroy();
                     writeStream.close();
-                    reject(new Error('Download cancelled'));
+                    finishOnce(new Error('Download cancelled'));
                 }, { once: true });
             }
 
+            req.setTimeout(30000, () => {
+                req.destroy(new Error('Slice download timed out'));
+            });
+
             req.on('error', (err) => {
                 writeStream.close();
-                reject(err);
+                finishOnce(err);
             });
 
             req.end();
@@ -316,20 +385,59 @@ class TurboDownloader {
         });
     }
 
-    async _downloadSingleStream(url, finalOutputPath, downloadState, onProgress, abortSignal) {
+    async _downloadSingleStream(url, finalOutputPath, downloadState, onProgress, abortSignal, redirectCount = 0) {
+        if (abortSignal && abortSignal.aborted) {
+            throw new Error('Download cancelled');
+        }
+        if (redirectCount > MAX_REDIRECTS) {
+            throw new Error('Too many redirects while downloading stream');
+        }
+
+        const urlCheck = await validateExternalUrl(url, { resolveDns: true });
+        if (!urlCheck.valid) {
+            throw new Error(urlCheck.error || 'Blocked unsafe redirect target');
+        }
+
         return new Promise((resolve, reject) => {
-            const u = new URL(url);
+            const u = new URL(urlCheck.url);
             const client = u.protocol === 'https:' ? https : http;
             const agent = u.protocol === 'https:' ? httpsAgent : httpAgent;
 
             const writeStream = fs.createWriteStream(finalOutputPath);
+            let settled = false;
+            const finishOnce = (err, val) => {
+                if (settled) return;
+                settled = true;
+                if (err) reject(err);
+                else resolve(val);
+            };
+
             const req = client.request({
                 hostname: u.hostname,
+                port: u.port || undefined,
                 path: u.pathname + u.search,
                 method: 'GET',
                 agent: agent,
                 headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
             }, (res) => {
+                if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+                    res.resume();
+                    writeStream.close();
+                    try {
+                        const nextUrl = new URL(res.headers.location, u.toString()).toString();
+                        settled = true;
+                        return resolve(this._downloadSingleStream(nextUrl, finalOutputPath, downloadState, onProgress, abortSignal, redirectCount + 1));
+                    } catch {
+                        return finishOnce(new Error('Invalid redirect location header'));
+                    }
+                }
+
+                if (res.statusCode !== 200 && res.statusCode !== 206) {
+                    res.resume();
+                    writeStream.close();
+                    return finishOnce(new Error(`Server returned HTTP ${res.statusCode}`));
+                }
+
                 const totalLen = parseInt(res.headers['content-length'] || '0', 10);
                 downloadState.totalSize = totalLen;
                 let downloaded = 0;
@@ -361,7 +469,7 @@ class TurboDownloader {
 
                 res.pipe(writeStream);
                 writeStream.on('finish', () => {
-                    resolve({
+                    finishOnce(null, {
                         success: true,
                         taskId: downloadState.taskId,
                         filePath: finalOutputPath,
@@ -369,22 +477,86 @@ class TurboDownloader {
                         speedMBps: downloadState.speedMBps
                     });
                 });
-                writeStream.on('error', reject);
+                writeStream.on('error', (err) => {
+                    writeStream.close();
+                    finishOnce(err);
+                });
             });
 
-            req.on('error', reject);
+            if (abortSignal) {
+                abortSignal.addEventListener('abort', () => {
+                    req.destroy();
+                    writeStream.close();
+                    finishOnce(new Error('Download cancelled'));
+                }, { once: true });
+            }
+
+            req.setTimeout(60000, () => {
+                req.destroy(new Error('Single-stream download timed out'));
+            });
+
+            req.on('error', (err) => {
+                writeStream.close();
+                finishOnce(err);
+            });
             req.end();
         });
     }
 
-    cancelDownload(taskId) {
-        const item = this.activeDownloads.get(taskId);
-        if (item) {
-            item.cancelled = true;
-            this.activeDownloads.delete(taskId);
-            return true;
+    getActiveDownloadsForUser(user) {
+        const isAdmin = user && user.role === 'admin';
+        const userId = user?.userId ? String(user.userId) : '';
+        const list = [];
+        for (const item of this.activeDownloads.values()) {
+            if (isAdmin || (userId && item.ownerId === userId)) {
+                list.push({
+                    taskId: item.taskId,
+                    bytesDownloaded: item.bytesDownloaded,
+                    totalSize: item.totalSize,
+                    speedMBps: item.speedMBps,
+                    status: item.status
+                });
+            }
         }
-        return false;
+        return list;
+    }
+
+    cancelDownload(taskId, user = null) {
+        const item = this.activeDownloads.get(taskId) || this.activeDownloads.get(`${taskId}_v`) || this.activeDownloads.get(`${taskId}_a`);
+        if (!item) return false;
+
+        if (user && user.role !== 'admin') {
+            if (item.ownerId && String(user.userId || '') !== item.ownerId) {
+                return false;
+            }
+        }
+
+        let cancelledAny = false;
+        for (const key of [taskId, `${taskId}_v`, `${taskId}_a`]) {
+            const sub = this.activeDownloads.get(key);
+            if (sub) {
+                sub.cancelled = true;
+                try { sub.controller?.abort(); } catch {}
+                this.activeDownloads.delete(key);
+                cancelledAny = true;
+            }
+        }
+        return cancelledAny;
+    }
+
+    cancelAllDownloads(user = null) {
+        const isAdmin = user && user.role === 'admin';
+        const userId = user?.userId ? String(user.userId) : '';
+        let count = 0;
+        for (const [key, item] of Array.from(this.activeDownloads.entries())) {
+            if (isAdmin || (!item.ownerId && !userId) || (userId && item.ownerId === userId)) {
+                item.cancelled = true;
+                try { item.controller?.abort(); } catch {}
+                this.activeDownloads.delete(key);
+                count++;
+            }
+        }
+        return count;
     }
 }
 

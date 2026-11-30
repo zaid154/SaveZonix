@@ -122,7 +122,12 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   function handleAdminLogout() {
-    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    const token = localStorage.getItem('savezonix_token');
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      credentials: 'include'
+    }).catch(() => {});
     localStorage.removeItem('savezonix_admin_token');
     localStorage.removeItem('savezonix_admin_user');
     localStorage.removeItem('savezonix_admin_key');
@@ -156,6 +161,20 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   useEffect(() => {
     const targetTab = getTabFromPath(currentPath);
     setActiveTab(targetTab);
+    if (!isAdmin) {
+      try {
+        [
+          'sz_cache_stats',
+          'sz_cache_users',
+          'sz_cache_downloads',
+          'sz_cache_diagnostics',
+          'sz_cache_dbStatus',
+          'sz_cache_settings',
+          'sz_cache_feedbacks'
+        ].forEach((k) => sessionStorage.removeItem(k));
+      } catch {}
+      return;
+    }
     loadTabData(targetTab, true, activeToken);
   }, [currentPath, activeToken, isAdmin]);
 

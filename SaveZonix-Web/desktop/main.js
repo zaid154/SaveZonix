@@ -49,10 +49,9 @@ function ensureUserEnvFile() {
   const examplePath = path.join(getServerDir(), '.env.example');
   let starter = fs.existsSync(examplePath)
     ? fs.readFileSync(examplePath, 'utf8')
-    : 'PORT=5001\nNODE_ENV=development\nPRIVATE_MODE=true\nALLOW_LIVE_PAYMENTS=false\n';
+    : 'PORT=5001\nHOST=127.0.0.1\nNODE_ENV=production\nDESKTOP_LOCAL=true\nPRIVATE_MODE=true\nALLOW_LIVE_PAYMENTS=false\n';
 
   starter = starter
-    .replace('NODE_ENV=production', 'NODE_ENV=development')
     .replace(
       'MONGO_URI=mongodb+srv://<username>:<password>@<cluster-host>/SaveZonixDb?retryWrites=true&w=majority',
       'MONGO_URI=mongodb://127.0.0.1:27017/SaveZonixDb'
@@ -60,6 +59,7 @@ function ensureUserEnvFile() {
     .replace('REPLACE_WITH_64_CHAR_RANDOM_JWT_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_OTP_AND_IP_HMAC_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_STREAM_SIGNING_SECRET', crypto.randomBytes(32).toString('hex'))
+    .replace('REPLACE_WITH_RAZORPAY_WEBHOOK_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_STRONG_UNIQUE_ADMIN_PASSWORD', crypto.randomBytes(16).toString('hex'));
 
   fs.mkdirSync(path.dirname(envPath), { recursive: true });
@@ -70,8 +70,19 @@ function ensureUserEnvFile() {
 function checkHealth(timeoutMs = 750) {
   return new Promise((resolve) => {
     const req = http.get(HEALTH_URL, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
+      let body = '';
+      res.on('data', (chunk) => {
+        if (body.length < 4096) body += chunk;
+      });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve(false);
+        try {
+          const parsed = JSON.parse(body);
+          return resolve(Boolean(parsed && parsed.status === 'ok' && parsed.app === 'SaveZonix'));
+        } catch {
+          return resolve(false);
+        }
+      });
     });
     req.setTimeout(timeoutMs, () => {
       req.destroy();
@@ -132,6 +143,8 @@ async function ensureBackendRunning() {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
       PORT: String(PORT),
+      HOST: '127.0.0.1',
+      DESKTOP_LOCAL: 'true',
       SAVEZONIX_ENV_PATH: envPath
     },
     windowsHide: true,
@@ -203,8 +216,27 @@ function createWindow() {
     if (url.startsWith(SERVER_URL)) {
       return { action: 'allow' };
     }
-    shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+        shell.openExternal(url);
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!navigationUrl.startsWith(SERVER_URL)) {
+      event.preventDefault();
+      try {
+        const parsed = new URL(navigationUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          shell.openExternal(navigationUrl);
+        }
+      } catch {}
+    }
   });
 
   mainWindow.loadURL(SERVER_URL);

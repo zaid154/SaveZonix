@@ -1,8 +1,20 @@
 const crypto = require('crypto');
 const PlaylistQueue = require('../models/PlaylistQueue');
 const mediaResolver = require('../services/MediaResolver');
+const { evaluateContentPermission, logContentPolicyDecision } = require('../services/ContentPolicy');
 const { validateExternalUrl } = require('../utils/ssrfGuard');
 const { sanitizeHttpUrl } = require('../utils/sanitize');
+const { getUserRole } = require('../middleware/auth');
+
+function isPlaylistEntitled(req) {
+  const user = req.authMeta?.user;
+  const isAdmin = Boolean(user && getUserRole(user) === 'admin');
+  if (isAdmin) return true;
+  if (req.authMeta && typeof req.authMeta.playlistAllowed === 'boolean') {
+    return req.authMeta.playlistAllowed;
+  }
+  return false;
+}
 
 function formatDuration(seconds) {
   if (!seconds || isNaN(seconds)) return '00:00';
@@ -20,6 +32,14 @@ function formatDuration(seconds) {
  */
 async function importTabQueue(req, res) {
   try {
+    if (!isPlaylistEntitled(req)) {
+      return res.status(403).json({
+        success: false,
+        code: 'PLAYLIST_UPGRADE_REQUIRED',
+        message: 'Playlist downloads require an eligible subscription plan.'
+      });
+    }
+
     const { title, url, author, items = [] } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Queue items array is required.' });
@@ -83,6 +103,7 @@ async function loadPlaylist(req, res) {
   try {
     const rawQueueKey = req.body?.queueKey || req.query?.queueKey;
     const url = String(req.body?.url || req.query?.url || '').trim();
+    const userPermittedConfirmed = req.body?.userPermittedConfirmed === true;
 
     if (rawQueueKey) {
       const queueKey = String(rawQueueKey).trim();
@@ -105,6 +126,24 @@ async function loadPlaylist(req, res) {
           videos: queueDoc.items
         });
       }
+      if (req.method === 'GET' && !url) {
+        return res.status(404).json({ success: false, message: 'Playlist queue not found or expired.' });
+      }
+    }
+
+    if (req.method === 'GET') {
+      return res.status(405).json({
+        success: false,
+        message: 'Use POST /api/playlist/load with userPermittedConfirmed or a valid queueKey.'
+      });
+    }
+
+    if (!isPlaylistEntitled(req)) {
+      return res.status(403).json({
+        success: false,
+        code: 'PLAYLIST_UPGRADE_REQUIRED',
+        message: 'Playlist loading requires an eligible subscription plan.'
+      });
     }
 
     if (!url) {
@@ -118,6 +157,21 @@ async function loadPlaylist(req, res) {
 
     const isMix = url.includes('list=RD') || url.includes('start_radio=1');
     const singleInfo = await mediaResolver.resolveVideo(urlCheck.url);
+
+    const decision = evaluateContentPermission({
+      userPermittedConfirmed,
+      isCreativeCommons: Boolean(singleInfo?.isCreativeCommons),
+      license: singleInfo?.license || ''
+    });
+    logContentPolicyDecision(decision);
+
+    if (!decision.allowed) {
+      return res.status(decision.status).json({
+        success: false,
+        code: 'CONTENT_PERMISSION_REQUIRED',
+        message: decision.message
+      });
+    }
 
     return res.json({
       success: true,

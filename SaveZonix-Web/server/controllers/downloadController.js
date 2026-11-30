@@ -1,16 +1,20 @@
 const https = require('https');
 const http = require('http');
+const fs = require('fs');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const downloadManager = require('../services/DownloadManager');
+const turboDownloader = require('../services/TurboDownloader');
 const mediaResolver = require('../services/MediaResolver');
 const ffmpegService = require('../services/FFmpegService');
 const { evaluateContentPermission, logContentPolicyDecision } = require('../services/ContentPolicy');
 const DownloadHistory = require('../models/DownloadHistory');
-const { signStreamUrl, verifyStreamToken } = require('../utils/signedUrls');
+const { signStreamUrl, verifyStreamToken, verifyFileDownloadToken, signTaskRoomToken } = require('../utils/signedUrls');
 const { recordUsageLog } = require('../middleware/enforceDownloadLimits');
 const { getClientIp } = require('../middleware/auth');
 const { validateExternalUrl } = require('../utils/ssrfGuard');
 const { escapeRegex, hashIpAddress, sanitizeHeaderFilename } = require('../utils/sanitize');
+const { isPrivateMode } = require('../config/env');
 const { adminCache } = require('../utils/cache');
 
 const ALLOWED_PROXY_HOSTS = [
@@ -63,8 +67,11 @@ async function startDownload(req, res) {
 
     const effectiveQuality = quality || resolution || format;
     const verifiedUser = req.authMeta?.user || req.user || null;
+    const ownerId = verifiedUser?._id ? String(verifiedUser._id) : (verifiedUser?.userId ? String(verifiedUser.userId) : '');
+    const taskId = crypto.randomUUID();
+    const taskToken = signTaskRoomToken(taskId, ownerId, 120);
 
-    const downloadPromise = downloadManager.startDownload(urlCheck.url, effectiveQuality, verifiedUser);
+    const downloadPromise = downloadManager.startDownload(urlCheck.url, effectiveQuality, verifiedUser, taskId);
 
     if (req.query?.sync === 'true') {
       const result = await downloadPromise;
@@ -74,6 +81,8 @@ async function startDownload(req, res) {
     return res.json({
       success: true,
       message: 'Turbo download initiated.',
+      taskId,
+      taskToken,
       url: urlCheck.url,
       quality: effectiveQuality
     });
@@ -525,15 +534,77 @@ async function proxyStream(req, res) {
   }
 }
 
+/**
+ * GET /api/downloads/media/:taskId/:filename
+ * Serves user-requested disk downloads using strict path containment + HMAC token + ownership checks.
+ */
+async function serveSignedMediaFile(req, res) {
+  try {
+    const taskId = String(req.params.taskId || '').trim();
+    const rawFile = String(req.params.filename || '').trim();
+    const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+
+    let fileName = rawFile;
+    try {
+      fileName = decodeURIComponent(rawFile);
+    } catch {}
+
+    const verification = verifyFileDownloadToken(taskId, fileName, token);
+    if (!verification.valid) {
+      return res.status(403).json({
+        success: false,
+        code: 'INVALID_MEDIA_TOKEN',
+        message: verification.error || 'Invalid or expired download link.'
+      });
+    }
+
+    if (verification.ownerId) {
+      const isOwner = req.user && (String(req.user.userId) === verification.ownerId || req.user.role === 'admin');
+      if (!isOwner) {
+        return res.status(403).json({ success: false, message: 'Forbidden: Download belongs to a different user.' });
+      }
+    } else if (isPrivateMode() && !req.user) {
+      return res.status(401).json({ success: false, message: 'Authentication required in private mode.' });
+    }
+
+    const resolvedPath = downloadManager.resolveSignedMediaPath(taskId, fileName);
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ success: false, message: 'Media file not found or expired.' });
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    const safeDisposition = sanitizeHeaderFilename(fileName, 'SaveZonix_Media.mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeDisposition}"`);
+    return res.sendFile(resolvedPath);
+  } catch (err) {
+    return res.status(400).json({ success: false, message: err.message || 'Invalid media download request' });
+  }
+}
+
 module.exports = {
   startDownload,
   resolveMedia,
   streamDownload,
   proxyStream,
+  serveSignedMediaFile,
   getHistory,
   deleteHistoryItem,
   recordDownloadTelemetry,
-  cancelDownload: (req, res) => res.json({ success: true }),
-  cancelAllDownloads: (req, res) => res.json({ success: true }),
-  getActiveDownloads: (req, res) => res.json({ success: true, active: [] })
+  cancelDownload: (req, res) => {
+    const targetId = String(req.params.id || req.body?.taskId || '').trim();
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: 'Task ID is required.' });
+    }
+    const cancelled = turboDownloader.cancelDownload(targetId, req.user);
+    return res.json({ success: true, cancelled });
+  },
+  cancelAllDownloads: (req, res) => {
+    const count = turboDownloader.cancelAllDownloads(req.user);
+    return res.json({ success: true, cancelledCount: count });
+  },
+  getActiveDownloads: (req, res) => {
+    const active = turboDownloader.getActiveDownloadsForUser(req.user);
+    return res.json({ success: true, active });
+  }
 };

@@ -42,7 +42,7 @@ export function isUserVip(user) {
   if (!user) {
     if (typeof window !== 'undefined') {
       try {
-        const stored = JSON.parse(localStorage.getItem('savezonix_user') || localStorage.getItem('savezonix_cloud_user') || '{}');
+        const stored = JSON.parse(localStorage.getItem('savezonix_user') || '{}');
         if (stored.isVip || stored.role === 'Admin' || stored.role === 'admin' || stored.Role === 'Admin') return true;
       } catch {}
     }

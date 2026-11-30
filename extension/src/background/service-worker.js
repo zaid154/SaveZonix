@@ -810,7 +810,14 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
 
         const target = req.url || '';
         chrome.storage.local.get(['savezonix_backend_url', 'savezonix_backend_port'], (res) => {
-            const baseUrl = res?.savezonix_backend_url || (res?.savezonix_backend_port ? `http://localhost:${res.savezonix_backend_port}` : 'https://savezonix-pro.vercel.app');
+            let baseUrl = 'https://savezonix-pro.vercel.app';
+            try {
+                const candidate = res?.savezonix_backend_url || (res?.savezonix_backend_port ? `http://localhost:${res.savezonix_backend_port}` : baseUrl);
+                const parsed = new URL(String(candidate));
+                const isLocal = parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+                const isProd = parsed.protocol === 'https:' && (parsed.hostname === 'savezonix-pro.vercel.app' || parsed.hostname === 'savezonix.onrender.com');
+                if (isLocal || isProd) baseUrl = parsed.origin;
+            } catch {}
             const localUrl = target ? `${baseUrl}/?url=${encodeURIComponent(target)}&autoDownload=1` : baseUrl;
             chrome.tabs.create({ url: localUrl });
             sendResponse({ success: true });
