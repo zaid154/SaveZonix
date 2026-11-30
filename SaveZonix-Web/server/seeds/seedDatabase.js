@@ -19,7 +19,7 @@ async function runSeed() {
 
   try {
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 8000 });
-    console.log(`[Seed] Connected to MongoDB: ${MONGO_URI}`);
+    console.log('[Seed] Connected to MongoDB.');
 
     // 1. App Configuration Seed
     console.log('[Seed] Seeding App Config...');

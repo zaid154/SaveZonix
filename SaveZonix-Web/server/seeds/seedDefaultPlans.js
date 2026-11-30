@@ -98,7 +98,7 @@ const defaultPlans = [
 
 async function seedPlansAndAdmin() {
   const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/SaveZonixDb';
-  console.log(`[Seed] Connecting to MongoDB: ${MONGO_URI}`);
+  console.log('[Seed] Connecting to MongoDB...');
   await mongoose.connect(MONGO_URI);
 
   // 1. Seed or Upsert Plans

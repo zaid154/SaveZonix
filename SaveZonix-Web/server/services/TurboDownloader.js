@@ -3,7 +3,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
-const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { validateExternalUrl, createPinnedLookup } = require('../utils/ssrfGuard');
 
 const MAX_REDIRECTS = 5;
 
@@ -228,6 +228,7 @@ class TurboDownloader {
                 path: u.pathname + u.search,
                 method: 'HEAD',
                 agent: agent,
+                lookup: createPinnedLookup(urlCheck.addresses, u.hostname),
                 headers: { 'User-Agent': 'SaveZonix-TurboDownloader/2.0' }
             }, (res) => {
                 res.resume();
@@ -292,6 +293,7 @@ class TurboDownloader {
                 path: u.pathname + u.search,
                 method: 'GET',
                 agent: agent,
+                lookup: createPinnedLookup(urlCheck.addresses, u.hostname),
                 headers: {
                     'Range': `bytes=${start}-${end}`,
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -418,6 +420,7 @@ class TurboDownloader {
                 path: u.pathname + u.search,
                 method: 'GET',
                 agent: agent,
+                lookup: createPinnedLookup(urlCheck.addresses, u.hostname),
                 headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
             }, (res) => {
                 if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {

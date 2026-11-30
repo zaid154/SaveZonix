@@ -12,22 +12,10 @@ const DownloadHistory = require('../models/DownloadHistory');
 const { signStreamUrl, verifyStreamToken, verifyFileDownloadToken, signTaskRoomToken } = require('../utils/signedUrls');
 const { recordUsageLog } = require('../middleware/enforceDownloadLimits');
 const { getClientIp } = require('../middleware/auth');
-const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { ALLOWED_PROXY_HOSTS, validateExternalUrl, createPinnedLookup } = require('../utils/ssrfGuard');
 const { escapeRegex, hashIpAddress, sanitizeHeaderFilename } = require('../utils/sanitize');
 const { isPrivateMode } = require('../config/env');
 const { adminCache } = require('../utils/cache');
-
-const ALLOWED_PROXY_HOSTS = [
-  'googlevideo.com',
-  'youtube.com',
-  'ytimg.com',
-  'google.com',
-  'gvt1.com',
-  'ggpht.com',
-  'piped.private.coffee',
-  'kavin.rocks',
-  'adminforge.de'
-];
 
 function sanitizeFileName(name) {
   return sanitizeHeaderFilename(name, 'media_' + Date.now());
@@ -410,6 +398,7 @@ async function pipeRemoteStream(targetUrl, req, res, fileName, redirectCount = 0
     port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
     path: parsedUrl.pathname + parsedUrl.search,
     method: 'GET',
+    lookup: createPinnedLookup(check.addresses, parsedUrl.hostname),
     headers: reqHeaders
   }, (proxyRes) => {
     if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {

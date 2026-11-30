@@ -1,4 +1,4 @@
-const { getClientIp } = require('./auth');
+const { getClientIp } = require('../utils/sanitize');
 
 let upstashRedis = null;
 
@@ -102,8 +102,70 @@ function createRateLimiter({
   };
 }
 
+const ADMIN_KEY_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_KEY_FAIL_MAX = 8;
+
+async function checkRateLimitKey(key, windowMs, max) {
+  if (upstashRedis) {
+    try {
+      const currentRaw = await upstashRedis.get(key);
+      const current = Number(currentRaw || 0);
+      return { blocked: current >= max, count: current };
+    } catch {}
+  }
+  const now = Date.now();
+  const record = memoryStore.get(key);
+  if (!record || now > record.resetTime) {
+    return { blocked: false, count: 0 };
+  }
+  return { blocked: record.count >= max, count: record.count };
+}
+
+async function incrementRateLimitKey(key, windowMs, max) {
+  if (upstashRedis) {
+    try {
+      const count = await upstashRedis.incr(key);
+      if (count === 1) {
+        await upstashRedis.expire(key, Math.ceil(windowMs / 1000));
+      }
+      return { blocked: count > max, count };
+    } catch {}
+  }
+  const now = Date.now();
+  let record = memoryStore.get(key);
+  if (!record || now > record.resetTime) {
+    record = { count: 1, resetTime: now + windowMs };
+  } else {
+    record.count += 1;
+  }
+  touchMemoryEntry(key, record);
+  return { blocked: record.count > max, count: record.count };
+}
+
+async function resetRateLimitKey(key) {
+  memoryStore.delete(key);
+  if (upstashRedis) {
+    try { await upstashRedis.del(key); } catch {}
+  }
+}
+
+async function isAdminKeyRateLimited(ip) {
+  return checkRateLimitKey(`ratelimit:admin-key-fail:${ip}`, ADMIN_KEY_FAIL_WINDOW_MS, ADMIN_KEY_FAIL_MAX);
+}
+
+async function recordInvalidAdminKeyAttempt(ip) {
+  return incrementRateLimitKey(`ratelimit:admin-key-fail:${ip}`, ADMIN_KEY_FAIL_WINDOW_MS, ADMIN_KEY_FAIL_MAX);
+}
+
+async function clearAdminKeyFailures(ip) {
+  return resetRateLimitKey(`ratelimit:admin-key-fail:${ip}`);
+}
+
 module.exports = {
   createRateLimiter,
+  isAdminKeyRateLimited,
+  recordInvalidAdminKeyAttempt,
+  clearAdminKeyFailures,
   authLimiter: createRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 10,

@@ -97,9 +97,21 @@ function isBlockedHostname(hostname) {
   return false;
 }
 
+const ALLOWED_PROXY_HOSTS = Object.freeze([
+  'googlevideo.com',
+  'youtube.com',
+  'ytimg.com',
+  'google.com',
+  'gvt1.com',
+  'ggpht.com',
+  'piped.private.coffee',
+  'kavin.rocks',
+  'adminforge.de'
+]);
+
 /**
  * Validate an external URL for scheme, lack of embedded credentials, host allowlist (optional),
- * and non-private DNS/IP targets.
+ * and non-private DNS/IP targets. Returns verified resolved IP addresses for DNS-pinned connects.
  */
 async function validateExternalUrl(rawUrl, { allowedHosts = null, resolveDns = false } = {}) {
   if (!rawUrl || typeof rawUrl !== 'string') {
@@ -133,7 +145,11 @@ async function validateExternalUrl(rawUrl, { allowedHosts = null, resolveDns = f
     return { valid: false, error: 'Domain is not permitted for proxying' };
   }
 
-  if (resolveDns && !net.isIP(hostname)) {
+  let resolvedAddresses = [];
+  const ipLiteralFamily = net.isIP(hostname);
+  if (ipLiteralFamily) {
+    resolvedAddresses = [{ address: hostname, family: ipLiteralFamily }];
+  } else if (resolveDns) {
     try {
       const addresses = await dns.lookup(hostname, { all: true });
       if (!addresses || addresses.length === 0) {
@@ -143,19 +159,115 @@ async function validateExternalUrl(rawUrl, { allowedHosts = null, resolveDns = f
         if (isPrivateOrReservedIp(entry.address)) {
           return { valid: false, error: 'Target hostname resolves to a private or reserved IP address' };
         }
+        const fam = entry.family === 6 ? 6 : 4;
+        resolvedAddresses.push({ address: entry.address, family: fam });
       }
     } catch {
       return { valid: false, error: 'Hostname DNS resolution failed' };
     }
   }
 
-  return { valid: true, url: parsed.toString(), parsed, hostname };
+  return { valid: true, url: parsed.toString(), parsed, hostname, addresses: resolvedAddresses };
+}
+
+/**
+ * Create a custom net/dns lookup function pinned to validated public IPs to eliminate DNS rebinding TOCTOU.
+ */
+function createPinnedLookup(addresses = [], expectedHost = '') {
+  const safeList = (Array.isArray(addresses) ? addresses : [])
+    .filter((entry) => entry && typeof entry.address === 'string' && !isPrivateOrReservedIp(entry.address))
+    .map((entry) => ({
+      address: entry.address,
+      family: entry.family === 6 ? 6 : (net.isIP(entry.address) || 4)
+    }));
+  const normalizedExpected = normalizeHostname(expectedHost);
+  let cursor = 0;
+
+  return function pinnedLookup(hostname, options, callback) {
+    let opts = options;
+    let cb = callback;
+    if (typeof opts === 'function') {
+      cb = opts;
+      opts = {};
+    }
+    const cleanHost = normalizeHostname(hostname);
+    if (normalizedExpected && cleanHost && cleanHost !== normalizedExpected) {
+      return cb(new Error('DNS lookup host mismatch against pinned SSRF target'));
+    }
+    if (safeList.length === 0) {
+      return cb(new Error('No verified non-private IP addresses available for connection'));
+    }
+
+    const reqFamily = typeof opts === 'number' ? opts : Number(opts?.family || 0);
+    const matchingFamily = (reqFamily === 4 || reqFamily === 6)
+      ? safeList.filter((item) => item.family === reqFamily)
+      : safeList;
+    const pool = matchingFamily.length > 0 ? matchingFamily : safeList;
+
+    if (opts && typeof opts === 'object' && opts.all) {
+      return cb(null, pool.map((item) => ({ address: item.address, family: item.family })));
+    }
+
+    const chosen = pool[cursor % pool.length];
+    cursor = (cursor + 1) % pool.length;
+    return cb(null, chosen.address, chosen.family);
+  };
+}
+
+/**
+ * SSRF-guarded fetch wrapper that validates each destination and manually re-validates redirects.
+ */
+async function safeExternalFetch(input, init = {}, { allowedHosts = null, maxRedirects = 5 } = {}) {
+  const isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
+  let currentUrl = isRequestObj ? input.url : String(input || '');
+  const baseInit = { ...(init || {}) };
+
+  if (isRequestObj) {
+    if (!baseInit.method && input.method) baseInit.method = input.method;
+    if (!baseInit.headers && input.headers) baseInit.headers = new Headers(input.headers);
+  }
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const check = await validateExternalUrl(currentUrl, { allowedHosts, resolveDns: true });
+    if (!check.valid) {
+      throw new Error(check.error || 'Blocked unsafe external fetch target');
+    }
+
+    const res = await fetch(check.url, {
+      ...baseInit,
+      redirect: 'manual'
+    });
+
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      const location = res.headers.get('location');
+      res.body?.cancel().catch(() => {});
+      if (!location) {
+        return res;
+      }
+      if (hop >= maxRedirects) {
+        throw new Error('Too many redirects during external request');
+      }
+      currentUrl = new URL(location, check.url).toString();
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && String(baseInit.method || 'GET').toUpperCase() === 'POST')) {
+        baseInit.method = 'GET';
+        delete baseInit.body;
+      }
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error('Exceeded maximum redirect limit');
 }
 
 module.exports = {
+  ALLOWED_PROXY_HOSTS,
   isPrivateOrReservedIp,
   isBlockedHostname,
   isHostMatch,
   normalizeHostname,
-  validateExternalUrl
+  validateExternalUrl,
+  createPinnedLookup,
+  safeExternalFetch
 };

@@ -61,18 +61,67 @@ if (!isProduction() || process.env.DESKTOP_LOCAL === 'true') {
   allowedCorsOrigins.add('http://127.0.0.1:5001');
 }
 
-function corsOriginValidator(origin, callback) {
-  // Allow same-origin, server-to-server, mobile download managers, and Chrome/Firefox extensions
+const allowedExtensionOrigins = new Set(
+  (process.env.ALLOWED_EXTENSION_IDS ? process.env.ALLOWED_EXTENSION_IDS.split(',') : [])
+    .map((id) => id.trim().toLowerCase().replace(/^chrome-extension:\/\//, '').replace(/\/+$/, ''))
+    .filter((id) => /^[a-p]{32}$/.test(id))
+    .map((id) => `chrome-extension://${id}`)
+);
+
+const EXTENSION_SAFE_PATH_PREFIXES = [
+  '/api/health',
+  '/api/system/health',
+  '/api/playlist',
+  '/api/downloads',
+  '/api/plans',
+  '/api/app-config'
+];
+
+function isValidChromeExtensionOrigin(cleanOrigin) {
+  return /^chrome-extension:\/\/[a-p]{32}$/.test(cleanOrigin);
+}
+
+function isAllowedExtensionOrigin(cleanOrigin, reqPath = '') {
+  if (!isValidChromeExtensionOrigin(cleanOrigin)) {
+    return false;
+  }
+  if (allowedExtensionOrigins.size > 0) {
+    return allowedExtensionOrigins.has(cleanOrigin);
+  }
+  // When no explicit extension ID is pinned (unpacked local/self-hosted builds), restrict extension CORS
+  // strictly away from credentialed auth/admin/payment endpoints.
+  const normalizedPath = String(reqPath || '').split('?')[0];
+  return EXTENSION_SAFE_PATH_PREFIXES.some(
+    (prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`)
+  );
+}
+
+function socketCorsOriginValidator(origin, callback) {
   if (!origin) return callback(null, true);
   const cleanOrigin = origin.trim().replace(/\/+$/, '');
-  if (
-    allowedCorsOrigins.has(cleanOrigin) ||
-    cleanOrigin.startsWith('chrome-extension://') ||
-    cleanOrigin.startsWith('moz-extension://')
-  ) {
+  if (allowedCorsOrigins.has(cleanOrigin) || allowedExtensionOrigins.has(cleanOrigin)) {
     return callback(null, true);
   }
   return callback(new Error('Origin not permitted by CORS policy'));
+}
+
+function createHttpCorsOptionsDelegate() {
+  return (req, callback) => {
+    const origin = req.headers.origin;
+    const baseOptions = {
+      methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key', 'x-guest-fingerprint'],
+      credentials: true
+    };
+    if (!origin) {
+      return callback(null, { ...baseOptions, origin: true });
+    }
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    if (allowedCorsOrigins.has(cleanOrigin) || isAllowedExtensionOrigin(cleanOrigin, req.originalUrl || req.path)) {
+      return callback(null, { ...baseOptions, origin: true });
+    }
+    return callback(new Error('Origin not permitted by CORS policy'));
+  };
 }
 
 const app = express();
@@ -91,7 +140,7 @@ app.disable('x-powered-by');
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: corsOriginValidator,
+    origin: socketCorsOriginValidator,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     credentials: true
   }
@@ -152,12 +201,7 @@ io.on('connection', (socket) => {
 
 // Core Security & Parsing Middleware
 app.use(securityHeaders);
-app.use(cors({
-  origin: corsOriginValidator,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-admin-key', 'x-guest-fingerprint'],
-  credentials: true
-}));
+app.use(cors(createHttpCorsOptionsDelegate()));
 app.use(express.json({
   limit: '1mb',
   verify: (req, res, buf) => {
@@ -197,20 +241,12 @@ app.use('/api/feedback', feedbackRoutes);
 app.use('/api/contact', contactRoutes);
 app.use('/api/extension-updates.xml', extensionUpdatesRoutes);
 
-// Minimal Public Health Check (no secret/cookie internals or error traces exposed)
+// Minimal Public Health Check (internal diagnostics remain restricted to adminAuth endpoints)
 const healthHandler = (req, res) => {
-  const mediaResolver = require('./services/MediaResolver');
   res.json({
     app: 'SaveZonix',
     status: 'ok',
     version: '2.6.4',
-    uptime: Math.floor(process.uptime()),
-    dbState: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
-    connectedClients: io.engine.clientsCount,
-    mediaWarmup: {
-      state: mediaResolver._warmupStatus?.state || 'idle',
-      clients: mediaResolver._warmupStatus?.clients || ''
-    },
     timestamp: new Date()
   });
 };
@@ -224,10 +260,10 @@ app.use('/api', (req, res) => {
 
 // Global API Error Handler (sanitized in production)
 app.use((err, req, res, next) => {
-  console.error('[API Server Error]', err);
   if (err.message === 'Origin not permitted by CORS policy') {
     return res.status(403).json({ success: false, message: 'CORS origin denied' });
   }
+  console.error('[API Server Error]', err);
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ success: false, message: 'Malformed JSON payload' });
   }
@@ -292,7 +328,7 @@ if (require.main === module) {
         clearTimeout(warmupFallbackTimer);
         warmupFallbackTimer = null;
       }
-      console.log(`[SaveZonix Server] Connected to MongoDB: ${MONGO_URI}`);
+      console.log('[SaveZonix Server] Connected to MongoDB.');
       try {
         const Plan = require('./models/Plan');
         const AppConfig = require('./models/AppConfig');

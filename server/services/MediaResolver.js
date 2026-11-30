@@ -2,7 +2,7 @@ const path = require('path');
 try { require('../patch-ytdl'); } catch {}
 const { Ytdl, chooseFormat, Client } = require('@distube/ytdl-core');
 const { ResilientCache } = require('../utils/cache');
-const { isBlockedHostname } = require('../utils/ssrfGuard');
+const { isBlockedHostname, safeExternalFetch } = require('../utils/ssrfGuard');
 
 const INFO_CACHE_TTL_MS = 2 * 60 * 1000;
 const INFO_CACHE_STALE_MS = 90 * 1000;
@@ -178,7 +178,7 @@ class MediaResolver {
             this._inFlightFetches.set(id, { tag, startedAt });
             let status = 'err';
             try {
-                const res = await fetch(input, init);
+                const res = await safeExternalFetch(input, init);
                 status = res.status;
                 if (!res.ok && urlStr.includes('/youtubei/v1/player')) {
                     const preview = await res.clone().text().then(t => t.replace(/\s+/g, ' ').slice(0, 140)).catch(() => '');
@@ -220,7 +220,7 @@ class MediaResolver {
     async _probeRangePlayable(streamUrl, ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36') {
         if (!streamUrl) return { ok: false, status: 0 };
         try {
-            const res = await fetch(streamUrl, {
+            const res = await safeExternalFetch(streamUrl, {
                 headers: { 'User-Agent': ua, Range: 'bytes=0-63' },
                 signal: AbortSignal.timeout(3000)
             });

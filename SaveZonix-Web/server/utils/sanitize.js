@@ -130,7 +130,17 @@ function sanitizeHeaderFilename(name, fallback = 'SaveZonix_Media.mp4') {
   return cleaned || fallback;
 }
 
+function getClientIp(req) {
+  const raw = req?.ip || req?.socket?.remoteAddress || req?.connection?.remoteAddress || '127.0.0.1';
+  const ip = String(raw).trim();
+  if (ip.startsWith('::ffff:')) {
+    return ip.slice(7);
+  }
+  return ip;
+}
+
 module.exports = {
+  getClientIp,
   hashIpAddress,
   minimizeUserAgent,
   escapeRegex,

@@ -2,6 +2,12 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { getJwtSecret, getAdminKey, isProduction, isPrivateMode, timingSafeEqualStr } = require('../config/env');
+const { getClientIp } = require('../utils/sanitize');
+const {
+  isAdminKeyRateLimited,
+  recordInvalidAdminKeyAttempt,
+  clearAdminKeyFailures
+} = require('./rateLimiter');
 
 const AUTH_COOKIE_NAME = 'savezonix_token';
 
@@ -32,17 +38,7 @@ function parseCookie(req, name) {
   return null;
 }
 
-/**
- * Derive client IP respecting Express `trust proxy` configuration (ignoring spoofed headers).
- */
-function getClientIp(req) {
-  const raw = req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || '127.0.0.1';
-  const ip = String(raw).trim();
-  if (ip.startsWith('::ffff:')) {
-    return ip.slice(7);
-  }
-  return ip;
-}
+// getClientIp imported from ../utils/sanitize to avoid circular dependency with rateLimiter
 
 function getUserRole(user) {
   if (!user) return 'guest';
@@ -242,9 +238,28 @@ async function adminAuth(req, res, next) {
   const configuredAdminKey = getAdminKey();
   const providedKey = typeof req.headers['x-admin-key'] === 'string' ? req.headers['x-admin-key'].trim() : '';
 
-  if (configuredAdminKey && providedKey && timingSafeEqualStr(providedKey, configuredAdminKey)) {
-    req.admin = { role: 'admin', authMethod: 'admin_key' };
-    return next();
+  if (providedKey) {
+    const clientIp = getClientIp(req);
+    const limitStatus = await isAdminKeyRateLimited(clientIp).catch(() => ({ blocked: false }));
+    if (limitStatus.blocked) {
+      return res.status(429).json({
+        success: false,
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Too many invalid admin key attempts. Please wait 15 minutes before retrying.'
+      });
+    }
+
+    if (configuredAdminKey && timingSafeEqualStr(providedKey, configuredAdminKey)) {
+      clearAdminKeyFailures(clientIp).catch(() => {});
+      req.admin = { role: 'admin', authMethod: 'admin_key' };
+      return next();
+    }
+
+    await recordInvalidAdminKeyAttempt(clientIp).catch(() => {});
+    return res.status(403).json({
+      success: false,
+      message: configuredAdminKey ? 'Forbidden: Invalid admin key.' : 'Forbidden: Admin API key authentication is disabled.'
+    });
   }
 
   const token = extractBearerOrCookieToken(req);

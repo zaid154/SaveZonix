@@ -1,7 +1,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
-const { validateExternalUrl } = require('../utils/ssrfGuard');
+const { ALLOWED_PROXY_HOSTS, validateExternalUrl } = require('../utils/ssrfGuard');
 const { sanitizeHeaderFilename } = require('../utils/sanitize');
 
 class FFmpegService {
@@ -102,7 +102,10 @@ class FFmpegService {
      * Uses lightweight stream-copying for video (-c:v copy) and AAC audio encoding without touching local disk.
      */
     async muxStreamToResponse(videoUrl, audioUrl, res, fileName) {
-        const videoCheck = await validateExternalUrl(videoUrl, { resolveDns: true });
+        const videoCheck = await validateExternalUrl(videoUrl, {
+            allowedHosts: ALLOWED_PROXY_HOSTS,
+            resolveDns: true
+        });
         if (!videoCheck.valid) {
             const err = new Error(`Blocked unsafe video stream URL: ${videoCheck.error}`);
             if (!res.headersSent) {
@@ -110,7 +113,10 @@ class FFmpegService {
             }
             throw err;
         }
-        const audioCheck = await validateExternalUrl(audioUrl, { resolveDns: true });
+        const audioCheck = await validateExternalUrl(audioUrl, {
+            allowedHosts: ALLOWED_PROXY_HOSTS,
+            resolveDns: true
+        });
         if (!audioCheck.valid) {
             const err = new Error(`Blocked unsafe audio stream URL: ${audioCheck.error}`);
             if (!res.headersSent) {
@@ -131,8 +137,10 @@ class FFmpegService {
 
             const args = [
                 '-y',
+                '-protocol_whitelist', 'http,https,tcp,tls,pipe',
                 '-user_agent', userAgent,
                 '-i', videoCheck.url,
+                '-protocol_whitelist', 'http,https,tcp,tls,pipe',
                 '-user_agent', userAgent,
                 '-i', audioCheck.url,
                 '-c:v', 'copy',
