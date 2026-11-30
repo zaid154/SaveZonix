@@ -2,8 +2,10 @@
 node_modules/
 client/node_modules/
 server/node_modules/
+desktop/node_modules/
 client/dist/
 SaveZonix-Web/client/dist/
+desktop/dist/
 
 # Environment files
 .env

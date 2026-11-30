@@ -1,6 +1,9 @@
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+if (process.env.SAVEZONIX_ENV_PATH && fs.existsSync(process.env.SAVEZONIX_ENV_PATH)) {
+  require('dotenv').config({ path: process.env.SAVEZONIX_ENV_PATH });
+}
 require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const express = require('express');

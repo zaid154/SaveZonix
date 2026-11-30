@@ -14,6 +14,7 @@
     "client": "npm run dev --workspace=client",
     "client:build": "npm run build --prefix client",
     "build:extension": "node scripts/build-protected-extension.js",
+    "build:exe": "node scripts/build-exe.js",
     "build": "npm run build --prefix client",
     "start": "concurrently -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server\" \"npm run client\"",
     "dev": "concurrently -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server:dev\" \"npm run client\""
