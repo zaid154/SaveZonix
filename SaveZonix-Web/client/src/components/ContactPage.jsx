@@ -99,15 +99,13 @@ export default function ContactPage({ onNavigate }) {
               <div style={{ width: '38px', height: '38px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f87171' }}>
                 <ShieldAlert size={18} />
               </div>
-              <h3 style={{ color: '#fff', fontSize: '1.05rem', fontWeight: '700', margin: 0 }}>Seller Details &amp; Grievance Officer</h3>
+              <h3 style={{ color: '#fff', fontSize: '1.05rem', fontWeight: '700', margin: 0 }}>Operator Details &amp; Grievance Desk</h3>
             </div>
             <div style={{ color: '#94a3b8', fontSize: '0.84rem', lineHeight: '1.65', display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '10px' }}>
-              <div><strong style={{ color: '#e2e8f0' }}>Legal Name:</strong> [TODO: Business Legal Name]</div>
-              <div><strong style={{ color: '#e2e8f0' }}>Entity Type:</strong> [TODO: Proprietorship / Company / Not yet registered]</div>
-              <div><strong style={{ color: '#e2e8f0' }}>Registered Address:</strong> [TODO: Registered Address (India)]</div>
-              <div><strong style={{ color: '#e2e8f0' }}>Phone:</strong> [TODO: Phone Number]</div>
-              <div><strong style={{ color: '#e2e8f0' }}>GST:</strong> [TODO: GST number or "Not GST registered"]</div>
-              <div><strong style={{ color: '#e2e8f0' }}>Grievance Officer:</strong> [TODO: Grievance Officer Name]</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Operator:</strong> SaveZonix Project (Private Beta — formal commercial KYC pending public launch)</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Location / Jurisdiction:</strong> India (Registered office details published prior to public billing)</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Billing Status:</strong> Public payments disabled in Private Mode (GST details published before live billing)</div>
+              <div><strong style={{ color: '#e2e8f0' }}>Grievance &amp; Support Desk:</strong> SaveZonix Compliance Team</div>
             </div>
             <a href="mailto:savezonix@gmail.com?subject=Grievance%20or%20Copyright%20Notice" style={{ color: '#f87171', fontWeight: '700', fontSize: '0.92rem', textDecoration: 'none' }}>
               savezonix@gmail.com

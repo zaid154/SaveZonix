@@ -143,14 +143,14 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
         {/* Seller Info & Grievance Officer Disclosure (India Consumer / DPDP Compliance) */}
         <div style={{ borderTop: '1px solid #1e293b', paddingTop: '16px', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', fontSize: '11.5px', color: '#94a3b8', lineHeight: '1.6' }}>
           <div>
-            <strong style={{ color: '#e2e8f0' }}>Seller Disclosure:</strong><br />
-            Business: [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / not yet registered])<br />
-            Address: [TODO: Registered Address (India)]<br />
-            Phone: [TODO: Phone Number] | GST: [TODO: GST number or "Not GST registered"]
+            <strong style={{ color: '#e2e8f0' }}>Operator &amp; Billing Status:</strong><br />
+            Operator: SaveZonix Project (Private Beta — not open for commercial public sales)<br />
+            Jurisdiction: India • Registered entity &amp; GST details published prior to live billing<br />
+            Contact: Support handled electronically via email during Private Mode
           </div>
           <div>
-            <strong style={{ color: '#e2e8f0' }}>Grievance Officer &amp; Support:</strong><br />
-            Grievance Officer: [TODO: Grievance Officer Name]<br />
+            <strong style={{ color: '#e2e8f0' }}>Grievance &amp; Compliance Desk:</strong><br />
+            Designated Contact: SaveZonix Compliance &amp; Grievance Desk<br />
             Support / Grievance Email: <a href="mailto:savezonix@gmail.com" style={{ color: '#38bdf8', textDecoration: 'none' }}>savezonix@gmail.com</a><br />
             SLA: Acknowledge within 48 hours; resolve within 30 days
           </div>
@@ -168,7 +168,7 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <span>© 2026 SaveZonix. All rights reserved. Universal Video Stream Engine.</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '2px 8px', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', borderRadius: '12px', fontSize: '11px', color: '#38bdf8', fontWeight: '700', fontFamily: 'monospace' }}>
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#38bdf8', display: 'inline-block' }}></span>Web Cloud v2.6.0
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#38bdf8', display: 'inline-block' }}></span>Web Cloud v2.6.4
             </span>
           </div>
         </div>

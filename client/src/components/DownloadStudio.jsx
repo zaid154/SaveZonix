@@ -373,6 +373,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         res = await fetch(`${base}/api/downloads/resolve`, {
           method: 'POST',
           headers: getApiHeaders(),
+          credentials: 'include',
           body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
           signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
         });
@@ -382,6 +383,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             res = await fetch('http://localhost:5001/api/downloads/resolve', {
               method: 'POST',
               headers: getApiHeaders(),
+              credentials: 'include',
               body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
               signal: AbortSignal.timeout(5000)
             });
@@ -539,6 +541,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
       const res = await fetch(`${base}/api/downloads/stream`, {
         method: 'POST',
         headers: getApiHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
           url: finalUrl,
           quality: actualQuality,

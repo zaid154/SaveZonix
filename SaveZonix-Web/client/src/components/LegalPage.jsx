@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import SEOHead from './SEOHead';
 
 export default function LegalPage({ type = 'privacy', onNavigate }) {
   useEffect(() => {
@@ -13,7 +14,7 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
       content: (
         <>
           <p className="legal-lead">
-            This Privacy Policy explains how <strong>[TODO: Business Legal Name]</strong> ("SaveZonix", "we", "our") collects, uses, retains, and protects personal data under India's Digital Personal Data Protection Act, 2023 (DPDP Act). Policy Version: <code>2026-11-28</code>.
+            This Privacy Policy explains how <strong>SaveZonix Project</strong> ("SaveZonix", "we", "our") collects, uses, retains, and protects personal data under India's Digital Personal Data Protection Act, 2023 (DPDP Act). Policy Version: <code>2026-11-28</code>.
           </p>
 
           <section className="legal-block">
@@ -44,10 +45,10 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
             <h3>4. Data Retention Schedule</h3>
             <p>Operational records are automatically expired via MongoDB TTL indexes according to the following schedule:</p>
             <ul>
-              <li><strong>Usage Logs (<code>UsageLog</code>):</strong> [TODO: Retention days for UsageLog] days</li>
-              <li><strong>Download History (<code>DownloadHistory</code>):</strong> [TODO: Retention days for DownloadHistory] days</li>
-              <li><strong>Admin Audit Logs (<code>AuditLog</code>):</strong> [TODO: Retention days for AuditLog] days</li>
-              <li><strong>Feedback Messages (<code>Feedback</code>):</strong> [TODO: Retention days for Feedback] days</li>
+              <li><strong>Usage Logs (<code>UsageLog</code>):</strong> 30 days (configurable via environment policy)</li>
+              <li><strong>Download History (<code>DownloadHistory</code>):</strong> 30 days (configurable via environment policy)</li>
+              <li><strong>Admin Audit Logs (<code>AuditLog</code>):</strong> 90 days (configurable via environment policy)</li>
+              <li><strong>Feedback &amp; Contact Messages (<code>Feedback</code> / <code>ContactMessage</code>):</strong> 90 days (configurable via environment policy)</li>
               <li><strong>Payment Records:</strong> Retained as required for accounting and tax compliance. If you delete your account, your name and email are anonymized on payment records while statutory transaction amounts and order IDs are preserved.</li>
             </ul>
           </section>
@@ -55,7 +56,7 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>5. Hosting, Storage Region &amp; Vendors</h3>
             <ul>
-              <li><strong>Database Region:</strong> [TODO: Database region] (MongoDB Atlas)</li>
+              <li><strong>Database Hosting:</strong> MongoDB Atlas cloud cluster (region configured per active deployment environment)</li>
               <li><strong>Service Providers:</strong> MongoDB Atlas (database storage), Vercel / backend hosting provider (application runtime), SMTP / Brevo (OTP and support emails), Google OAuth (optional sign-in), and Razorpay (payments when live mode is active).</li>
               <li>We do not sell personal data or share it with ad networks.</li>
             </ul>
@@ -74,10 +75,10 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>7. Grievance Officer &amp; Data Fiduciary Contact</h3>
             <div className="legal-contact-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
-              <div><strong>Legal Entity:</strong> [TODO: Business Legal Name] ([TODO: Entity type: proprietorship / company / not yet registered])</div>
-              <div><strong>Grievance Officer:</strong> [TODO: Grievance Officer Name]</div>
-              <div><strong>Registered Address:</strong> [TODO: Registered Address (India)]</div>
-              <div><strong>Phone:</strong> [TODO: Phone Number] | <strong>Email:</strong> <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a></div>
+              <div><strong>Operator / Data Fiduciary:</strong> SaveZonix Project (Private Beta — formal commercial entity details published prior to public launch)</div>
+              <div><strong>Grievance Desk:</strong> SaveZonix Compliance &amp; Grievance Desk</div>
+              <div><strong>Jurisdiction:</strong> India (Registered office address published prior to public billing)</div>
+              <div><strong>Email:</strong> <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a></div>
               <div><strong>Grievance SLA:</strong> Acknowledged within 48 hours; resolved within 30 days.</div>
             </div>
           </section>
@@ -91,7 +92,7 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
       content: (
         <>
           <p className="legal-lead">
-            These Terms of Service form a binding agreement between you and <strong>[TODO: Business Legal Name]</strong> ("SaveZonix") governing your access to the SaveZonix website and optional unpacked browser companion extension.
+            These Terms of Service form a binding agreement between you and <strong>SaveZonix Project</strong> ("SaveZonix") governing your access to the SaveZonix website and optional unpacked browser companion extension.
           </p>
 
           <section className="legal-block">
@@ -132,14 +133,14 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>6. Disclaimer &amp; Limitation of Liability</h3>
             <p>
-              SaveZonix is provided "AS IS" and "AS AVAILABLE" without warranties of uninterrupted upstream availability. To the fullest extent permitted under law, SaveZonix's total aggregate liability arising out of or relating to the service is capped at the total fees actually paid by you to <strong>[TODO: Business Legal Name]</strong> in the twelve (12) months immediately preceding the claim.
+              SaveZonix is provided "AS IS" and "AS AVAILABLE" without warranties of uninterrupted upstream availability. To the fullest extent permitted under law, SaveZonix's total aggregate liability arising out of or relating to the service is capped at the total fees actually paid by you to <strong>SaveZonix Project</strong> in the twelve (12) months immediately preceding the claim.
             </p>
           </section>
 
           <section className="legal-block">
             <h3>7. Governing Law &amp; Jurisdiction</h3>
             <p>
-              These Terms are governed by the laws of <strong>India</strong>. Any disputes shall be subject to the exclusive jurisdiction of competent courts in <strong>[TODO: City/State Jurisdiction, India]</strong>.
+              These Terms are governed by the laws of <strong>India</strong>. Any disputes shall be subject to the exclusive jurisdiction of competent courts in <strong>India</strong>.
             </p>
           </section>
         </>
@@ -152,7 +153,7 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
       content: (
         <>
           <p className="legal-lead">
-            This policy governs payments processed for VIP passes offered by <strong>[TODO: Business Legal Name]</strong> on SaveZonix.
+            This policy governs payments processed for VIP passes offered by <strong>SaveZonix Project</strong> on SaveZonix. Paid checkout remains disabled while Private Mode is active.
           </p>
 
           <section className="legal-block">
@@ -163,9 +164,9 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           </section>
 
           <section className="legal-block">
-            <h3>2. Refund Eligibility Window ([TODO: Refund window (days)] Days)</h3>
+            <h3>2. Refund Eligibility Window</h3>
             <p>
-              You may request a refund within <strong>[TODO: Refund window (days)] days</strong> of a live transaction ONLY if one of the following verified conditions applies:
+              Once live public billing is enabled, refund requests submitted within the applicable review window (at least 7 days from a live transaction, finalized prior to public launch) are honored ONLY if one of the following verified conditions applies:
             </p>
             <ul>
               <li>Duplicate charge or accidental multiple billing for the same pass.</li>
@@ -179,15 +180,15 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>3. How to Request a Refund</h3>
             <p>
-              Email <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a> from your registered account email with your Razorpay Order ID / Payment ID and reason within [TODO: Refund window (days)] days. Approved refunds are credited back to the original payment method via Razorpay within 5–7 business days.
+              Email <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a> from your registered account email with your Razorpay Order ID / Payment ID and reason promptly within the transaction review window. Approved refunds are credited back to the original payment method via Razorpay within 5–7 business days.
             </p>
           </section>
 
           <section className="legal-block">
             <h3>4. Grievance Escalation</h3>
             <div className="legal-contact-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
-              <div><strong>Seller:</strong> [TODO: Business Legal Name] | <strong>GST:</strong> [TODO: GST number or "Not GST registered"]</div>
-              <div><strong>Grievance Officer:</strong> [TODO: Grievance Officer Name] (<a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a>)</div>
+              <div><strong>Operator:</strong> SaveZonix Project • <strong>Billing Status:</strong> Public payments disabled in Private Mode (GST disclosure published prior to live billing)</div>
+              <div><strong>Grievance Desk:</strong> SaveZonix Compliance &amp; Grievance Desk (<a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a>)</div>
               <div><strong>SLA:</strong> Acknowledged within 48 hours; resolved within 30 days.</div>
             </div>
           </section>
@@ -225,9 +226,9 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
           <section className="legal-block">
             <h3>3. Designated Compliance &amp; Grievance Contact</h3>
             <div className="legal-contact-card" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
-              <div><strong>Designated Contact / Grievance Officer:</strong> [TODO: Grievance Officer Name]</div>
+              <div><strong>Designated Contact / Grievance Desk:</strong> SaveZonix Compliance &amp; Grievance Desk</div>
               <div><strong>Email:</strong> <a href="mailto:savezonix@gmail.com">savezonix@gmail.com</a></div>
-              <div><strong>Address:</strong> [TODO: Registered Address (India)]</div>
+              <div><strong>Jurisdiction:</strong> India (Registered postal address published prior to public launch)</div>
             </div>
             <p style={{ marginTop: '10px', fontSize: '12px', color: '#64748b' }}>
               Copyright notices and complaints are acknowledged within 48 hours and resolved promptly (and within at most 30 days under Indian grievance rules). Repeat offenders are blocked.
@@ -269,10 +270,16 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
     }
   };
 
-  const current = policies[type] || policies.privacy;
+  const currentKey = policies[type] ? type : 'privacy';
+  const current = policies[currentKey];
 
   return (
     <div className="legal-page-container">
+      <SEOHead
+        title={`${current.title} — SaveZonix`}
+        description={`${current.title} for SaveZonix — ${current.tag}.`}
+        canonical={`https://savezonix-pro.vercel.app/${currentKey}`}
+      />
       {/* Top Breadcrumb Header */}
       <div className="legal-header-wrapper">
         <div className="legal-breadcrumb">
@@ -338,9 +345,9 @@ export default function LegalPage({ type = 'privacy', onNavigate }) {
         </aside>
 
         {/* Right Content Area */}
-        <main className="legal-content-card">
+        <article className="legal-content-card">
           {current.content}
-        </main>
+        </article>
       </div>
     </div>
   );

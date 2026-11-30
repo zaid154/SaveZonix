@@ -169,6 +169,17 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   const combinedOtp = otpDigits.join('');
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && onClose) {
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const headerMap = {
@@ -206,6 +217,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email, password })
       });
       const data = await res.json();
@@ -270,6 +282,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/verify-register-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email, otp: combinedOtp })
       });
       const data = await res.json();
@@ -323,6 +336,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/verify-reset-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           email,
           otp: magicResetToken ? undefined : combinedOtp,
@@ -346,9 +360,15 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content auth-modal-sheet" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-content auth-modal-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className={`auth-modal-header${view === 'otp' ? ' centered' : ''}`}>
-          <h2 className="modal-title">{activeHeader.title}</h2>
+          <h2 id="auth-modal-title" className="modal-title">{activeHeader.title}</h2>
           <p className="modal-desc">{activeHeader.desc}</p>
         </div>
         <button type="button" className="btn-close-modal auth-close-btn" onClick={onClose} aria-label="Close modal">✕</button>
@@ -385,16 +405,16 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
               {emailSuggestion && (
                 <div style={{ fontSize: '12px', color: '#fbbf24', marginTop: '-6px', marginBottom: '10px' }}>
-                  Did you mean <strong style={{ textDecoration: 'underline', cursor: 'pointer' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</strong>?
+                  Did you mean <button type="button" className="auth-link-btn" style={{ color: '#fbbf24', fontWeight: 700, textDecoration: 'underline', fontSize: '12px' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</button>?
                 </div>
               )}
 
               <div className="form-group">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                   <label style={{ margin: 0 }}>Password</label>
-                  <span onClick={() => { setView('forgot'); setError(''); setMessage(''); }} style={{ color: '#38bdf8', fontSize: '12px', cursor: 'pointer' }}>
+                  <button type="button" className="auth-link-btn" onClick={() => { setView('forgot'); setError(''); setMessage(''); }} style={{ fontSize: '12px', fontWeight: 500 }}>
                     Forgot password?
-                  </span>
+                  </button>
                 </div>
                 <div style={{ position: 'relative' }}>
                   <input
@@ -427,7 +447,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </form>
 
             <p className="modal-toggle-text">Don't have an account yet?{' '}
-              <span onClick={() => { setView('register'); setError(''); setMessage(''); }}>Create Free Account</span>
+              <button type="button" className="auth-link-btn" onClick={() => { setView('register'); setError(''); setMessage(''); }}>Create Free Account</button>
             </p>
           </div>
         )}
@@ -462,7 +482,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
               {emailSuggestion && (
                 <div style={{ fontSize: '12px', color: '#fbbf24', marginTop: '-6px', marginBottom: '10px' }}>
-                  Did you mean <strong style={{ textDecoration: 'underline', cursor: 'pointer' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</strong>?
+                  Did you mean <button type="button" className="auth-link-btn" style={{ color: '#fbbf24', fontWeight: 700, textDecoration: 'underline', fontSize: '12px' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</button>?
                 </div>
               )}
 
@@ -522,7 +542,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </form>
 
             <p className="modal-toggle-text">Already have an account?{' '}
-              <span onClick={() => { setView('login'); setError(''); setMessage(''); }}>Sign In</span>
+              <button type="button" className="auth-link-btn" onClick={() => { setView('login'); setError(''); setMessage(''); }}>Sign In</button>
             </p>
           </div>
         )}
@@ -573,7 +593,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </div>
 
             <p className="modal-toggle-text" style={{ marginTop: '14px' }}>Wrong email?{' '}
-              <span onClick={() => { setView('register'); setError(''); setMessage(''); }}>Change Email</span>
+              <button type="button" className="auth-link-btn" onClick={() => { setView('register'); setError(''); setMessage(''); }}>Change Email</button>
             </p>
           </div>
         )}
@@ -666,7 +686,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </form>
 
             <p className="modal-toggle-text">Remember your password?{' '}
-              <span onClick={() => { setView('login'); setError(''); setMessage(''); setMagicResetToken(null); }}>Back to Sign In</span>
+              <button type="button" className="auth-link-btn" onClick={() => { setView('login'); setError(''); setMessage(''); setMagicResetToken(null); }}>Back to Sign In</button>
             </p>
           </div>
         )}
