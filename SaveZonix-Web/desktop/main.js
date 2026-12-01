@@ -165,6 +165,8 @@ async function ensureBackendRunning() {
     );
     return false;
   }
+  // Wake cloud auth server in background without blocking desktop startup
+  fetch('https://savezonix.onrender.com/api/health', { signal: AbortSignal.timeout(4000) }).catch(() => {});
   return true;
 }
 

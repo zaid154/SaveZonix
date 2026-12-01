@@ -13,6 +13,18 @@ const TYPO_MAP = {
   'outloo.com': 'outlook.com'
 };
 
+async function readJsonSafe(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
+function extractApiError(data, fallback) {
+  return (data && (data.error || data.message)) || fallback;
+}
+
 export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [view, setView] = useState('login'); // 'login' | 'register' | 'otp' | 'forgot'
   const [name, setName] = useState('');
@@ -72,11 +84,12 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       fetch('/api/auth/magic-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: verifyEmail, token: verifyToken })
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.token) {
+        .then(async (res) => ({ ok: res.ok, data: await readJsonSafe(res) }))
+        .then(({ ok, data }) => {
+          if (ok && data.success && data.token) {
             localStorage.setItem('savezonix_token', data.token);
             localStorage.setItem('savezonix_user', JSON.stringify(data.user));
             onAuthSuccess(data.user);
@@ -85,7 +98,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
               if (onClose) onClose();
             }, 2000);
           } else {
-            setError(data.error || 'Magic link verification failed or expired.');
+            setError(extractApiError(data, 'Magic link verification failed or expired.'));
           }
         })
         .catch(() => setError('Connection failed during verification.'))
@@ -106,16 +119,16 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: resetEmail, token: resetToken })
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && data.type === 'reset') {
+        .then(async (res) => ({ ok: res.ok, data: await readJsonSafe(res) }))
+        .then(({ ok, data }) => {
+          if (ok && data.success && data.type === 'reset') {
             if (data.resetGrantToken) {
               setMagicResetToken(data.resetGrantToken);
             }
             setMessage('1-Click reset link verified! Please enter your new password below.');
             setError('');
           } else {
-            setError(data.error || 'Password reset link is invalid or expired. Please request a new code.');
+            setError(extractApiError(data, 'Password reset link is invalid or expired. Please request a new code.'));
             setMagicResetToken(null);
           }
         })
@@ -220,15 +233,15 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         credentials: 'include',
         body: JSON.stringify({ email, password })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Login failed');
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(extractApiError(data, `Login failed (status ${res.status}).`));
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));
       onAuthSuccess(data.user);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(err?.message === 'Failed to fetch' ? 'Unable to reach authentication server. Please check your connection.' : (err.message || 'Login failed.'));
     } finally {
       setLoading(false);
     }
@@ -255,15 +268,15 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
           marketingOptIn: Boolean(marketingOptIn)
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to send OTP');
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(extractApiError(data, `Failed to send OTP (status ${res.status}).`));
 
       setMessage(data.message || `Verification code sent to ${email}`);
       setCooldown(60);
       setOtpDigits(['', '', '', '', '', '']);
       setView('otp');
     } catch (err) {
-      setError(err.message);
+      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
     } finally {
       setLoading(false);
     }
@@ -285,15 +298,15 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         credentials: 'include',
         body: JSON.stringify({ email, otp: combinedOtp })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Invalid OTP code');
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(extractApiError(data, `Invalid OTP code (status ${res.status}).`));
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));
       onAuthSuccess(data.user);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
     } finally {
       setLoading(false);
     }
@@ -310,14 +323,14 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to send reset code');
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(extractApiError(data, `Failed to send reset code (status ${res.status}).`));
 
       setMessage(data.message || `Reset code sent to ${email}`);
       setCooldown(60);
       setOtpDigits(['', '', '', '', '', '']);
     } catch (err) {
-      setError(err.message);
+      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
     } finally {
       setLoading(false);
     }
@@ -344,8 +357,8 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
           newPassword
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Password reset failed');
+      const data = await readJsonSafe(res);
+      if (!res.ok) throw new Error(extractApiError(data, `Password reset failed (status ${res.status}).`));
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));

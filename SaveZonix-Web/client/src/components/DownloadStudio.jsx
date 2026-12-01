@@ -23,6 +23,15 @@ import { getRemainingTrials, hasFreeTrialsRemaining, recordTrialDownloadConsumed
 
 const RENDER_API_BASE = 'https://savezonix.onrender.com';
 
+function getLocalEngineOrigin() {
+  if (typeof window === 'undefined') return 'http://localhost:5001';
+  const { hostname, port, origin } = window.location;
+  if (port === '5001' && (hostname === 'localhost' || hostname === '127.0.0.1')) {
+    return origin;
+  }
+  return 'http://localhost:5001';
+}
+
 export default function DownloadStudio({ user, appConfig, privateMode = false, onOpenGatekeeper, onOpenExtensionModal, onOpenVip }) {
   const [activeTab, setActiveTab] = useState('single'); // 'single' | 'playlist' | 'history'
   
@@ -36,7 +45,10 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   const [completedTask, setCompletedTask] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [userPermittedConfirmed, setUserPermittedConfirmed] = useState(false);
+  const [permissionBlocked, setPermissionBlocked] = useState(false);
+  const [pendingAutoDownload, setPendingAutoDownload] = useState(false);
   const [localEngineActive, setLocalEngineActive] = useState(false);
+  const isDesktopLocal = Boolean(appConfig?.isDesktopLocal);
   const maxTrials = appConfig?.guestDailyLimit || appConfig?.freeDailyLimit || getMaxFreeTrials();
   const [remainingTrials, setRemainingTrials] = useState(() => getRemainingTrials(user, maxTrials));
 
@@ -65,18 +77,19 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   const socketRef = useRef(null);
 
   useEffect(() => {
-    // Check if SaveZonix Local Companion Engine is running on localhost:5001
+    // Check if SaveZonix Local Companion Engine is running on local port 5001
     const checkLocal = async () => {
       if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
         return '';
       }
+      const localOrigin = getLocalEngineOrigin();
       try {
-        const res = await fetch('http://localhost:5001/api/health', { signal: AbortSignal.timeout(600) });
+        const res = await fetch(`${localOrigin}/api/health`, { signal: AbortSignal.timeout(600) });
         if (res.ok) {
           const d = await res.json();
           if (d.status === 'ok') {
             setLocalEngineActive(true);
-            return 'http://localhost:5001';
+            return localOrigin;
           }
         }
       } catch {}
@@ -115,7 +128,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   // Connect to Socket.IO with reactive host & verified auth/credentials
   useEffect(() => {
     const socketBase = localEngineActive
-      ? 'http://localhost:5001'
+      ? getLocalEngineOrigin()
       : (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')
           ? 'https://savezonix.onrender.com'
           : '/');
@@ -199,20 +212,20 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const isLocalHost = typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     if (isLocalHost) {
-      return localEngineActive ? 'http://localhost:5001' : '';
+      return localEngineActive ? getLocalEngineOrigin() : '';
     }
     return '';
   };
 
-  // Pick smart default quality respecting user tier (VIP gets 1080p, free/guest defaults to 720p)
+  // Pick smart default quality respecting user tier (VIP/Desktop gets 1080p, free/guest defaults to 720p)
   const pickDefaultQuality = (qualities = []) => {
-    const preferredOrder = isUserVip(user)
+    const preferredOrder = (isUserVip(user) || isDesktopLocal)
       ? ['1080p', '720p', '480p', '360p', 'MP3']
       : [appConfig?.guestMaxQuality || '720p', '720p', '480p', '360p', 'MP3'];
     for (const q of preferredOrder) {
       if (qualities.includes(q)) return q;
     }
-    return qualities[0] || (isUserVip(user) ? '1080p' : '720p');
+    return qualities[0] || ((isUserVip(user) || isDesktopLocal) ? '1080p' : '720p');
   };
 
   // Polling fallback: Detect completed local disk downloads even if WebSocket disconnects
@@ -221,9 +234,10 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const isLocalHost = typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     if (isDownloading && isLocalHost && localEngineActive) {
+      const localOrigin = getLocalEngineOrigin();
       interval = setInterval(async () => {
         try {
-          const res = await fetch(`http://localhost:5001/api/downloads/history?limit=1`, {
+          const res = await fetch(`${localOrigin}/api/downloads/history?limit=1`, {
             headers: getApiHeaders(),
             credentials: 'include'
           });
@@ -247,7 +261,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   // Get file download link routing to local engine or cloud
   const getFileDownloadUrl = (fileName) => {
     if (!fileName) return '#';
-    const base = localEngineActive ? 'http://localhost:5001' : '';
+    const base = localEngineActive ? getLocalEngineOrigin() : '';
     return `${base}/api/downloads/file/${encodeURIComponent(fileName)}`;
   };
 
@@ -282,7 +296,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     setLoadingHistory(true);
     const isLocalHost = typeof window !== 'undefined' && 
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    const base = (isLocalHost && localEngineActive) ? 'http://localhost:5001' : '';
+    const base = (isLocalHost && localEngineActive) ? getLocalEngineOrigin() : '';
     try {
       const res = await fetch(`${base}/api/downloads/history?search=${encodeURIComponent(historySearch)}`, {
         headers: getApiHeaders(),
@@ -342,7 +356,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   };
 
   // Resolve single media info
-  const resolveSingleUrl = async (targetUrl = url, autoStart = false, engineBase = null, retryCount = 0) => {
+  const resolveSingleUrl = async (targetUrl = url, autoStart = false, engineBase = null, retryCount = 0, confirmedOverride = null) => {
     const rawTarget = (typeof targetUrl === 'string' && targetUrl) ? targetUrl : url;
     if (!rawTarget || !rawTarget.trim()) {
       setErrorMsg('Please paste a YouTube, video, or audio link to analyze.');
@@ -358,13 +372,16 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const cleanTarget = sanitized.url;
     if (!cleanTarget) return;
 
+    const effectivePermissionConfirmed = confirmedOverride !== null ? Boolean(confirmedOverride) : Boolean(userPermittedConfirmed);
     setIsResolving(true);
     setErrorMsg('');
+    setPermissionBlocked(false);
     setResolvedMedia(null);
     setCompletedTask(null);
 
     const isLocalHost = typeof window !== 'undefined' && 
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    const localOrigin = getLocalEngineOrigin();
     let base = getApiBase(engineBase);
 
     try {
@@ -374,21 +391,21 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           method: 'POST',
           headers: getApiHeaders(),
           credentials: 'include',
-          body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
+          body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
           signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
         });
       } catch (cloudErr) {
         if (isLocalHost) {
           try {
-            res = await fetch('http://localhost:5001/api/downloads/resolve', {
+            res = await fetch(`${localOrigin}/api/downloads/resolve`, {
               method: 'POST',
               headers: getApiHeaders(),
               credentials: 'include',
-              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
+              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
               signal: AbortSignal.timeout(5000)
             });
             if (res.ok) {
-              base = 'http://localhost:5001';
+              base = localOrigin;
               setLocalEngineActive(true);
             }
           } catch {}
@@ -398,6 +415,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
 
       const data = await safeJsonParse(res);
       if (data.success) {
+        setPendingAutoDownload(false);
         setResolvedMedia(data);
         const topQuality = pickDefaultQuality(data.availableQualities);
         if (data.availableQualities?.length > 0) {
@@ -405,23 +423,27 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         }
         if (autoStart) {
           setTimeout(() => {
-            handleStartDownload(cleanTarget, topQuality, base);
+            handleStartDownload(cleanTarget, topQuality, base, 0, effectivePermissionConfirmed);
           }, 350);
         }
       } else if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+        setPermissionBlocked(true);
+        setPendingAutoDownload(Boolean(autoStart));
         setErrorMsg(data.message);
       } else {
         // Fallback to local companion engine if cloud resolution failed (only on localhost)
         if (isLocalHost) {
           try {
-            const localRes = await fetch('http://localhost:5001/api/downloads/resolve', {
+            const localRes = await fetch(`${localOrigin}/api/downloads/resolve`, {
               method: 'POST',
               headers: getApiHeaders(),
-              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: Boolean(userPermittedConfirmed) }),
+              credentials: 'include',
+              body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
               signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
             });
             const localData = await safeJsonParse(localRes);
             if (localData.success) {
+              setPendingAutoDownload(false);
               setResolvedMedia(localData);
               setLocalEngineActive(true);
               const topQuality = pickDefaultQuality(localData.availableQualities);
@@ -430,7 +452,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
               }
               if (autoStart) {
                 setTimeout(() => {
-                  handleStartDownload(cleanTarget, topQuality, 'http://localhost:5001');
+                  handleStartDownload(cleanTarget, topQuality, localOrigin, 0, effectivePermissionConfirmed);
                 }, 350);
               }
               return;
@@ -479,9 +501,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   };
 
   // Start single turbo download
-  const handleStartDownload = async (targetUrl = url, targetQuality = selectedQuality, engineBase = null, retryCount = 0) => {
-    // Gatekeeper enforcement for free web trials
-    if (!hasFreeTrialsRemaining(user)) {
+  const handleStartDownload = async (targetUrl = url, targetQuality = selectedQuality, engineBase = null, retryCount = 0, confirmedOverride = null) => {
+    // Gatekeeper enforcement for free web trials (desktop local mode runs standalone)
+    if (!isDesktopLocal && !hasFreeTrialsRemaining(user)) {
       if (onOpenGatekeeper) onOpenGatekeeper();
       return;
     }
@@ -496,37 +518,46 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const finalUrl = typeof sanitized === 'string' ? sanitized : (sanitized?.url || actualUrl || url);
     if (!finalUrl || typeof finalUrl !== 'string') return;
 
+    const effectivePermissionConfirmed = confirmedOverride !== null ? Boolean(confirmedOverride) : Boolean(userPermittedConfirmed);
     setIsDownloading(true);
     setErrorMsg('');
+    setPermissionBlocked(false);
     setCompletedTask(null);
 
     const isLocalHost = typeof window !== 'undefined' && 
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    const localOrigin = getLocalEngineOrigin();
     let base = getApiBase(engineBase);
-    const isLocal = isLocalHost && (localEngineActive || base === 'http://localhost:5001');
+    const isLocal = isLocalHost && (localEngineActive || base === localOrigin || base === 'http://localhost:5001');
 
     // ═══ LOCAL ENGINE: Use old disk-based flow with Socket.IO progress ═══
     if (isLocal) {
       try {
-        const res = await fetch(`${base}/api/downloads/start`, {
+        const res = await fetch(`${base || localOrigin}/api/downloads/start`, {
           method: 'POST',
           headers: getApiHeaders(),
           credentials: 'include',
           body: JSON.stringify({
             url: finalUrl,
             quality: actualQuality || selectedQuality,
-            userPermittedConfirmed: Boolean(userPermittedConfirmed)
+            userPermittedConfirmed: effectivePermissionConfirmed
           })
         });
         const data = await safeJsonParse(res);
         if (!data.success) {
-          setErrorMsg(data.message || 'Failed to start download.');
+          if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+            setPermissionBlocked(true);
+            setPendingAutoDownload(true);
+          }
+          setErrorMsg(data.message || data.error || 'Failed to start download.');
           setIsDownloading(false);
         } else {
           if (data.taskId && data.taskToken && socketRef.current) {
             socketRef.current.emit('subscribe:task', { taskId: data.taskId, taskToken: data.taskToken });
           }
-          recordTrialDownloadConsumed(user);
+          if (!isDesktopLocal) {
+            recordTrialDownloadConsumed(user);
+          }
         }
       } catch (err) {
         setErrorMsg(err.message || 'Failed to start download.');
@@ -545,7 +576,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         body: JSON.stringify({
           url: finalUrl,
           quality: actualQuality,
-          userPermittedConfirmed: Boolean(userPermittedConfirmed)
+          userPermittedConfirmed: effectivePermissionConfirmed
         }),
         signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
       });
@@ -553,6 +584,8 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
 
       if (!data.success) {
         if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+          setPermissionBlocked(true);
+          setPendingAutoDownload(true);
           setErrorMsg(data.message);
           setIsDownloading(false);
           return;
@@ -560,13 +593,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         // Fallback: Try local companion engine only on localhost
         if (isLocalHost) {
           try {
-            const localRes = await fetch('http://localhost:5001/api/downloads/stream', {
+            const localRes = await fetch(`${localOrigin}/api/downloads/stream`, {
               method: 'POST',
               headers: getApiHeaders(),
+              credentials: 'include',
               body: JSON.stringify({
                 url: finalUrl,
                 quality: actualQuality,
-                userPermittedConfirmed: Boolean(userPermittedConfirmed)
+                userPermittedConfirmed: effectivePermissionConfirmed
               }),
               signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
             });
@@ -574,12 +608,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             if (localData.success) {
               setLocalEngineActive(true);
               const sUrl = localData.type === 'audio' ? localData.streamUrl : localData.videoStreamUrl;
-              let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
+              let dlUrl = `${localOrigin}/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
               if (localData.audioStreamUrl && localData.needsMuxing) {
                 dlUrl += `&audioUrl=${encodeURIComponent(localData.audioStreamUrl)}`;
               }
               triggerBrowserDownload(dlUrl, localData.fileName);
-              recordTrialDownloadConsumed(user);
+              if (!isDesktopLocal) {
+                recordTrialDownloadConsumed(user);
+              }
               setCompletedTask({ fileName: localData.fileName, title: localData.title, quality: actualQuality, directDownload: true, downloadUrl: dlUrl });
               setIsDownloading(false);
               return;
@@ -606,7 +642,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
       }
 
       triggerBrowserDownload(dlUrl, data.fileName);
-      recordTrialDownloadConsumed(user);
+      if (!isDesktopLocal) {
+        recordTrialDownloadConsumed(user);
+      }
 
       // Record minimal non-PII telemetry in background (identity verified server-side via JWT)
       try {
@@ -640,14 +678,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
       // Fallback: Try local companion engine only on localhost
       if (isLocalHost) {
         try {
-          const localRes = await fetch('http://localhost:5001/api/downloads/stream', {
+          const localRes = await fetch(`${localOrigin}/api/downloads/stream`, {
             method: 'POST',
             headers: getApiHeaders(),
             credentials: 'include',
             body: JSON.stringify({
               url: finalUrl,
               quality: actualQuality,
-              userPermittedConfirmed: Boolean(userPermittedConfirmed)
+              userPermittedConfirmed: effectivePermissionConfirmed
             }),
             signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
           });
@@ -655,12 +693,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           if (localData.success) {
             setLocalEngineActive(true);
             const sUrl = localData.type === 'audio' ? localData.streamUrl : localData.videoStreamUrl;
-            let dlUrl = `http://localhost:5001/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
+            let dlUrl = `${localOrigin}/api/downloads/proxy-stream?url=${encodeURIComponent(sUrl)}&filename=${encodeURIComponent(localData.fileName)}&quality=${encodeURIComponent(actualQuality)}&token=${encodeURIComponent(localData.signedToken || '')}`;
             if (localData.audioStreamUrl && localData.needsMuxing) {
               dlUrl += `&audioUrl=${encodeURIComponent(localData.audioStreamUrl)}`;
             }
             triggerBrowserDownload(dlUrl, localData.fileName);
-            recordTrialDownloadConsumed(user);
+            if (!isDesktopLocal) {
+              recordTrialDownloadConsumed(user);
+            }
             setCompletedTask({ fileName: localData.fileName, title: localData.title, quality: actualQuality, directDownload: true, downloadUrl: dlUrl });
             setIsDownloading(false);
             return;
@@ -691,18 +731,20 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   };
 
   // Load Playlist or Tab Queue
-  const loadPlaylistQueue = async (queueKey = '', customUrl = playlistUrl) => {
-    // Gatekeeper enforcement for free web trials
-    if (!hasFreeTrialsRemaining(user)) {
+  const loadPlaylistQueue = async (queueKey = '', customUrl = playlistUrl, engineBase = null) => {
+    // Gatekeeper enforcement for free web trials (desktop local mode runs standalone)
+    if (!isDesktopLocal && !hasFreeTrialsRemaining(user)) {
       if (onOpenGatekeeper) onOpenGatekeeper();
       return;
     }
 
     setIsLoadingPlaylist(true);
     setErrorMsg('');
+    setPermissionBlocked(false);
 
     try {
-      const res = await fetch('/api/playlist/load', {
+      const base = getApiBase(engineBase);
+      const res = await fetch(`${base}/api/playlist/load`, {
         method: 'POST',
         headers: getApiHeaders(),
         credentials: 'include',
@@ -712,14 +754,17 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           userPermittedConfirmed: Boolean(userPermittedConfirmed)
         })
       });
-      const data = await res.json();
+      const data = await safeJsonParse(res);
       if (data.success) {
         setPlaylistData(data);
         const set = new Set();
         (data.videos || []).forEach(v => set.add(v.videoId));
         setSelectedVideoIds(set);
+      } else if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
+        setPermissionBlocked(true);
+        setErrorMsg(data.message);
       } else {
-        setErrorMsg(data.message || 'Failed to load playlist.');
+        setErrorMsg(data.message || data.error || 'Failed to load playlist.');
       }
     } catch (err) {
       setErrorMsg(err.message || 'Network communication error.');
@@ -779,6 +824,30 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '240px' }}>
             <AlertCircle size={18} style={{ flexShrink: 0 }} /> <span>{errorMsg}</span>
           </div>
+          {permissionBlocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setUserPermittedConfirmed(true);
+                setPermissionBlocked(false);
+                setErrorMsg('');
+                resolveSingleUrl(url, pendingAutoDownload, null, 0, true);
+              }}
+              style={{
+                background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
+                color: '#fff',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                borderRadius: '6px',
+                padding: '7px 14px',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                flexShrink: 0
+              }}
+            >
+              ✓ Confirm Permitted Content &amp; {pendingAutoDownload ? 'Download' : 'Analyze'}
+            </button>
+          )}
           {(errorMsg.includes('Extension') || errorMsg.includes('Cloud IP') || errorMsg.includes('localhost')) && (
             <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
               <button
@@ -798,7 +867,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                 🚀 Install Free Extension
               </button>
               <a
-                href="http://localhost:5001"
+                href={getLocalEngineOrigin()}
                 target="_blank"
                 rel="noreferrer"
                 style={{
@@ -838,6 +907,32 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
               </div>
             </div>
           </div>
+        </div>
+      ) : isDesktopLocal ? (
+        <div className="sz-trial-banner sz-vip-active-banner">
+          <div className="sz-trial-left">
+            <div className="sz-trial-icon-box sz-vip-icon-box">
+              <Zap size={16} />
+            </div>
+            <div>
+              <div className="sz-trial-title-row">
+                <span className="sz-vip-title">DESKTOP LOCAL ENGINE</span>
+                <span className="sz-vip-tag">UP TO 4K</span>
+              </div>
+              <div className="sz-trial-subtitle">
+                Local engine active • Sign in anytime to sync your cloud VIP/Admin account.
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenExtensionModal}
+            className="sz-btn-extension-cta"
+          >
+            <Zap size={14} />
+            <span>Companion Extension Guide →</span>
+          </button>
         </div>
       ) : remainingTrials > 0 ? (
         <div className={`sz-trial-banner ${remainingTrials === 1 ? 'sz-trial-low' : 'sz-trial-normal'}`}>
@@ -997,13 +1092,20 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             </div>
 
             {/* Content Permission Confirmation Checkbox (Phase 7 ContentPolicy) */}
-            <div style={{ marginTop: '12px', marginBottom: '4px' }}>
+            <div style={{
+              marginTop: '12px',
+              marginBottom: '4px',
+              padding: permissionBlocked ? '8px 10px' : '0px',
+              borderRadius: '8px',
+              border: permissionBlocked ? '1px solid rgba(56, 189, 248, 0.5)' : '1px solid transparent',
+              background: permissionBlocked ? 'rgba(56, 189, 248, 0.08)' : 'transparent'
+            }}>
               <label style={{
                 display: 'inline-flex',
                 alignItems: 'flex-start',
                 gap: '9px',
                 fontSize: '12.5px',
-                color: userPermittedConfirmed ? '#e2e8f0' : '#94a3b8',
+                color: userPermittedConfirmed || permissionBlocked ? '#e2e8f0' : '#94a3b8',
                 cursor: 'pointer',
                 userSelect: 'none'
               }}>
@@ -1012,8 +1114,11 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                   checked={userPermittedConfirmed}
                   onChange={(e) => {
                     setUserPermittedConfirmed(e.target.checked);
-                    if (e.target.checked && errorMsg && errorMsg.includes('permission')) {
-                      setErrorMsg('');
+                    if (e.target.checked) {
+                      setPermissionBlocked(false);
+                      if (errorMsg && (errorMsg.includes('permission') || errorMsg.includes('Creative Commons'))) {
+                        setErrorMsg('');
+                      }
                     }
                   }}
                   style={{ marginTop: '2px', accentColor: '#38bdf8' }}
@@ -1228,7 +1333,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                     <div className="sz-completed-actions">
                       {completedTask.downloadUrl ? (
                         <a
-                          href={completedTask.downloadUrl.startsWith('/') && localEngineActive ? `http://localhost:5001${completedTask.downloadUrl}` : completedTask.downloadUrl}
+                          href={completedTask.downloadUrl.startsWith('/') && localEngineActive ? `${getLocalEngineOrigin()}${completedTask.downloadUrl}` : completedTask.downloadUrl}
                           download={completedTask.fileName}
                           target="_blank"
                           rel="noreferrer"

@@ -51,8 +51,47 @@ const {
 const { timingSafeEqualStr, isPrivateMode, isEmailAllowedInPrivateMode, CURRENT_POLICY_VERSION } = require('../config/env');
 const { hashIpAddress, minimizeUserAgent } = require('../utils/sanitize');
 const { publicCache, adminCache, ResilientCache } = require('../utils/cache');
+const {
+  isDesktopCloudAuthEnabled,
+  signDesktopCloudToken,
+  forwardToCloud
+} = require('../utils/cloudAuthBridge');
 
 const router = express.Router();
+
+async function proxyCloudAuthEndpoint(apiPath, req, res, {
+  method = 'POST',
+  issueSession = false,
+  useCloudBearer = false,
+  expiresIn = '7d',
+  offlineFallback = null
+} = {}) {
+  const cloudToken = useCloudBearer ? (req.user?.cloudToken || null) : null;
+  const result = await forwardToCloud({
+    apiPath,
+    method,
+    body: (method === 'GET' || method === 'HEAD') ? undefined : req.body,
+    cloudToken
+  });
+
+  if (result.networkError && typeof offlineFallback === 'function') {
+    return offlineFallback(result);
+  }
+
+  const data = { ...(result.data || {}) };
+  const sessionUser = data.user || req.userDoc;
+  if (result.status >= 200 && result.status < 300 && issueSession && data.token && sessionUser) {
+    const localToken = signDesktopCloudToken(sessionUser, data.token, expiresIn);
+    setAuthCookie(res, localToken);
+    data.token = localToken;
+  }
+
+  if ((result.status === 401 || result.status === 403 || result.status === 404) && useCloudBearer) {
+    clearAuthCookie(res);
+  }
+
+  return res.status(result.status).json(data);
+}
 
 const googleCertsCache = new ResilientCache({
   name: 'google-jwks',
@@ -203,6 +242,9 @@ router.post(
   async (req, res) => {
     try {
       if (mongoose.connection.readyState !== 1) {
+        if (isDesktopCloudAuthEnabled()) {
+          return proxyCloudAuthEndpoint('/api/auth/send-register-otp', req, res);
+        }
         return res.status(503).json({
           error: 'Authentication database is disconnected. On local Desktop mode you can download directly without signing in, or configure MONGO_URI.'
         });
@@ -294,6 +336,9 @@ router.post(
 router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/verify-register-otp', req, res, { issueSession: true });
+      }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
     const normalizedEmail = req.body.email.toLowerCase().trim();
@@ -390,6 +435,9 @@ router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSche
 router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/magic-verify', req, res, { issueSession: true });
+      }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
     const normalizedEmail = req.body.email.toLowerCase().trim();
@@ -496,6 +544,9 @@ router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), 
 router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/send-reset-otp', req, res);
+      }
       return res.status(503).json({
         error: 'Authentication database is disconnected. On local Desktop mode you can download directly without signing in, or configure MONGO_URI.'
       });
@@ -565,6 +616,9 @@ router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema),
 router.post('/verify-reset-otp', otpVerifyLimiter, validateBody(verifyResetOtpSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/verify-reset-otp', req, res, { issueSession: true });
+      }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
     const normalizedEmail = req.body.email.toLowerCase().trim();
@@ -684,6 +738,9 @@ function verifyLegacyPasswordHash(hashedPassword, providedPassword) {
 router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/login', req, res, { issueSession: true });
+      }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
 
@@ -776,8 +833,14 @@ router.post('/login', authLimiter, validateBody(loginSchema), async (req, res) =
 
 // Logout endpoint clearing cookie and revoking active Bearer/cookie JWTs via tokenVersion bump
 router.post('/logout', optionalAuth, async (req, res) => {
-  if (req.user?.userId) {
+  if (req.user?.userId && mongoose.connection.readyState === 1) {
     await User.updateOne({ _id: req.user.userId }, { $inc: { tokenVersion: 1 } }).catch(() => {});
+  } else if (req.user?.authSource === 'cloud' && req.user?.cloudToken && isDesktopCloudAuthEnabled()) {
+    forwardToCloud({
+      apiPath: '/api/auth/logout',
+      method: 'POST',
+      cloudToken: req.user.cloudToken
+    }).catch(() => {});
   }
   clearAuthCookie(res);
   return res.json({ success: true, message: 'Logged out successfully.' });
@@ -816,6 +879,27 @@ router.get('/telemetry/email-stats', adminAuth, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.get('/me', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/me', req, res, {
+          method: 'GET',
+          useCloudBearer: true,
+          offlineFallback: () => res.json({
+            id: req.user.userId,
+            name: req.userDoc?.name || 'SaveZonix User',
+            email: req.user.email,
+            isVip: Boolean(req.user.isVip),
+            vipPlan: req.userDoc?.vipPlan || (req.user.isVip ? 'active' : 'free'),
+            vipExpiresAt: req.userDoc?.vipExpiresAt || null,
+            role: req.user.role === 'admin' ? 'Admin' : (req.userDoc?.role || 'User'),
+            dailyDownloads: req.userDoc?.dailyDownloads || 0,
+            isActive: true,
+            offlineSynced: false
+          })
+        });
+      }
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId).select('-password -PasswordHash');
     if (!user) return res.status(404).json({ error: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ error: 'Account is suspended or banned.' });
@@ -851,6 +935,43 @@ router.get('/me', authenticateToken, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.get('/profile', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/profile', req, res, {
+          method: 'GET',
+          useCloudBearer: true,
+          offlineFallback: () => res.json({
+            success: true,
+            offlineSynced: false,
+            user: {
+              id: req.user.userId,
+              name: req.userDoc?.name || 'SaveZonix User',
+              email: req.user.email,
+              role: req.user.role,
+              isVip: Boolean(req.user.isVip),
+              vipExpiresAt: req.userDoc?.vipExpiresAt || null,
+              plan: {
+                name: req.user.isVip ? 'VIP Active' : 'Desktop Offline',
+                slug: req.userDoc?.vipPlan || 'desktop',
+                dailyDownloadLimit: -1,
+                maxVideoQuality: '4K',
+                maxAudioQuality: '320kbps',
+                playlistDownload: true,
+                speedPriority: Boolean(req.user.isVip),
+                ads: false
+              },
+              quota: {
+                dailyLimit: -1,
+                usedToday: req.userDoc?.dailyDownloads || 0,
+                remainingToday: 999999,
+                resetsAt: getNextMidnightIST()
+              }
+            }
+          })
+        });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId).select('-password -PasswordHash');
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
@@ -942,6 +1063,12 @@ router.get('/profile', authenticateToken, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.post('/change-password', authenticateToken, validateBody(changePasswordSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/change-password', req, res, { issueSession: true, useCloudBearer: true });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const { currentPassword, newPassword } = req.body;
 
     const user = await User.findById(req.user.userId);
@@ -989,6 +1116,9 @@ router.post('/change-password', authenticateToken, validateBody(changePasswordSc
 router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        return proxyCloudAuthEndpoint('/api/auth/google', req, res, { issueSession: true });
+      }
       return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
     }
     const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
@@ -1075,6 +1205,12 @@ router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, 
 // ─────────────────────────────────────────────────────────────
 async function handleUpdateProfile(req, res) {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/profile', req, res, { method: 'PUT', useCloudBearer: true });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
@@ -1108,6 +1244,12 @@ router.patch('/profile', authenticateToken, validateBody(updateProfileSchema), h
 // ─────────────────────────────────────────────────────────────
 router.get('/my-data', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/my-data', req, res, { method: 'GET', useCloudBearer: true });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId).select('-password -PasswordHash').lean();
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
@@ -1160,6 +1302,12 @@ router.get('/my-data', authenticateToken, async (req, res) => {
 // ─────────────────────────────────────────────────────────────
 router.post('/send-delete-otp', authenticateToken, otpRateLimiter, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/send-delete-otp', req, res, { useCloudBearer: true });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
@@ -1209,6 +1357,12 @@ router.post('/send-delete-otp', authenticateToken, otpRateLimiter, async (req, r
 // ─────────────────────────────────────────────────────────────
 async function handleDeleteAccount(req, res) {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled() && req.user?.authSource === 'cloud') {
+        return proxyCloudAuthEndpoint('/api/auth/delete-account', req, res, { useCloudBearer: true });
+      }
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const user = await User.findById(req.user.userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });

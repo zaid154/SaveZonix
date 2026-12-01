@@ -43,6 +43,7 @@ const {
 } = require('../middleware/validate');
 const { getMidnightIST } = require('../middleware/enforceDownloadLimits');
 const { escapeRegex, hashIpAddress, sanitizeHttpUrl, sanitizeHeaderFilename } = require('../utils/sanitize');
+const { isDesktopCloudAuthEnabled, signDesktopCloudToken, forwardToCloud } = require('../utils/cloudAuthBridge');
 const { validateExternalUrl, isPrivateOrReservedIp } = require('../utils/ssrfGuard');
 const { publicCache, adminCache } = require('../utils/cache');
 
@@ -133,6 +134,20 @@ const findUserSafe = async (id, fallbackEmail) => {
 router.post('/login', adminLoginLimiter, validateBody(adminLoginSchema), async (req, res) => {
   try {
     if (mongoose.connection.readyState !== 1) {
+      if (isDesktopCloudAuthEnabled()) {
+        const result = await forwardToCloud({
+          apiPath: '/api/admin/login',
+          method: 'POST',
+          body: req.body
+        });
+        const data = { ...(result.data || {}) };
+        if (result.status >= 200 && result.status < 300 && data.token && data.user) {
+          const localToken = signDesktopCloudToken(data.user, data.token, '12h');
+          setAuthCookie(res, localToken);
+          data.token = localToken;
+        }
+        return res.status(result.status).json(data);
+      }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
 

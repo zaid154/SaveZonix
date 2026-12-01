@@ -44,6 +44,7 @@ router.get('/', async (req, res) => {
       return res.json({
         success: true,
         privateMode: isPrivateMode(),
+        isDesktopLocal: process.env.DESKTOP_LOCAL === 'true',
         paymentMode: getPaymentMode(),
         ...DEFAULT_CONFIG,
         offlineFallback: true
@@ -73,6 +74,7 @@ router.get('/', async (req, res) => {
     return res.json({
       success: true,
       privateMode: isPrivateMode(),
+      isDesktopLocal: process.env.DESKTOP_LOCAL === 'true',
       paymentMode: getPaymentMode(config.razorpayKeyId || process.env.RAZORPAY_KEY_ID || ''),
       latestAppVersion: config.latestAppVersion,
       minAllowedVersion: config.minAllowedVersion,
@@ -112,6 +114,7 @@ router.get('/', async (req, res) => {
     return res.json({
       success: true,
       privateMode: isPrivateMode(),
+      isDesktopLocal: process.env.DESKTOP_LOCAL === 'true',
       paymentMode: getPaymentMode(),
       ...DEFAULT_CONFIG,
       offlineFallback: true

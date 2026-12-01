@@ -313,6 +313,123 @@ async function run() {
     assert.equal(historyOffline.json.dbOffline, true, 'History must return dbOffline=true without buffering timeout');
     assert.deepEqual(historyOffline.json.history, []);
     console.log('  PASS 10: Desktop local Private Mode bypass & instant offline DB fallback');
+
+    // 11. Desktop Cloud Auth Bridge when local MongoDB is disconnected
+    const syntheticUserId = '507f1f77bcf86cd799439011';
+    const syntheticCloudJwt = 'mock.cloud_jwt_token.value_1234567890';
+    const mockCloudServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/api/auth/login' && req.method === 'POST') {
+          const parsed = JSON.parse(body || '{}');
+          if (parsed.email === 'cloud@example.com' && parsed.password === 'correct-pass-123') {
+            res.statusCode = 200;
+            res.end(JSON.stringify({
+              success: true,
+              token: syntheticCloudJwt,
+              user: {
+                id: syntheticUserId,
+                name: 'Cloud User',
+                email: 'cloud@example.com',
+                role: 'Admin',
+                isVip: true
+              }
+            }));
+            return;
+          }
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Invalid email or password.' }));
+          return;
+        }
+        if (req.url === '/api/auth/me' && req.method === 'GET') {
+          if (req.headers.authorization === `Bearer ${syntheticCloudJwt}`) {
+            res.statusCode = 200;
+            res.end(JSON.stringify({
+              id: syntheticUserId,
+              name: 'Cloud User',
+              email: 'cloud@example.com',
+              role: 'Admin',
+              isVip: true
+            }));
+            return;
+          }
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'Not found' }));
+      });
+    });
+
+    await new Promise((resolve) => mockCloudServer.listen(0, '127.0.0.1', resolve));
+    const mockCloudPort = mockCloudServer.address().port;
+    const prevCloudUrl = process.env.CLOUD_API_URL;
+    const prevDesktopFlag = process.env.DESKTOP_LOCAL;
+    const prevCloudAuthFlag = process.env.DESKTOP_CLOUD_AUTH;
+    try {
+      process.env.CLOUD_API_URL = `http://127.0.0.1:${mockCloudPort}`;
+
+      // Web server (DESKTOP_LOCAL unset) must stay fail-closed 503 when DB is down
+      delete process.env.DESKTOP_LOCAL;
+      delete process.env.DESKTOP_CLOUD_AUTH;
+      const webLoginOffline = await httpRequest(
+        apiPort,
+        'POST',
+        '/api/auth/login',
+        { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5001' },
+        JSON.stringify({ email: 'cloud@example.com', password: 'correct-pass-123' })
+      );
+      assert.equal(webLoginOffline.status, 503, 'Non-desktop DB outage must stay fail-closed 503');
+
+      // Explicit DESKTOP_CLOUD_AUTH=false disables cloud bridge
+      process.env.DESKTOP_LOCAL = 'true';
+      process.env.DESKTOP_CLOUD_AUTH = 'false';
+      const disabledBridge = await httpRequest(
+        apiPort,
+        'POST',
+        '/api/auth/login',
+        { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5001' },
+        JSON.stringify({ email: 'cloud@example.com', password: 'correct-pass-123' })
+      );
+      assert.equal(disabledBridge.status, 503, 'Disabled cloud bridge must return 503');
+
+      // Enabled desktop cloud bridge signs local JWT and authenticates /me
+      delete process.env.DESKTOP_CLOUD_AUTH;
+      const desktopLogin = await httpRequest(
+        apiPort,
+        'POST',
+        '/api/auth/login',
+        { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:5001' },
+        JSON.stringify({ email: 'cloud@example.com', password: 'correct-pass-123' })
+      );
+      assert.equal(desktopLogin.status, 200, `Desktop cloud bridge login failed: ${desktopLogin.body}`);
+      assert(desktopLogin.json.token && desktopLogin.json.token !== syntheticCloudJwt, 'Must issue locally signed wrapper JWT');
+      assert(Array.isArray(desktopLogin.headers['set-cookie']) && desktopLogin.headers['set-cookie'].some((c) => c.startsWith('savezonix_token=')), 'Must set savezonix_token cookie');
+
+      const desktopMe = await httpRequest(apiPort, 'GET', '/api/auth/me', {
+        Authorization: `Bearer ${desktopLogin.json.token}`
+      });
+      assert.equal(desktopMe.status, 200);
+      assert.equal(desktopMe.json.role, 'Admin');
+      assert.equal(desktopMe.json.isVip, true);
+
+      const desktopMeForged = await httpRequest(apiPort, 'GET', '/api/auth/me', {
+        Authorization: `Bearer ${syntheticCloudJwt}`
+      });
+      assert.equal(desktopMeForged.status, 403, 'Raw/untrusted cloud token must not bypass local JWT verification');
+      console.log('  PASS 11: Desktop offline cloud auth bridge & fail-closed web isolation');
+    } finally {
+      if (prevCloudUrl === undefined) delete process.env.CLOUD_API_URL;
+      else process.env.CLOUD_API_URL = prevCloudUrl;
+      if (prevDesktopFlag === undefined) delete process.env.DESKTOP_LOCAL;
+      else process.env.DESKTOP_LOCAL = prevDesktopFlag;
+      if (prevCloudAuthFlag === undefined) delete process.env.DESKTOP_CLOUD_AUTH;
+      else process.env.DESKTOP_CLOUD_AUTH = prevCloudAuthFlag;
+      await new Promise((resolve) => mockCloudServer.close(resolve));
+    }
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => redirectTrapServer.close(resolve));

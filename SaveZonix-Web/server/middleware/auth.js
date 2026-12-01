@@ -2,6 +2,7 @@ const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const { getJwtSecret, getAdminKey, isProduction, isPrivateMode, timingSafeEqualStr } = require('../config/env');
+const { isDesktopCloudAuthEnabled } = require('../utils/cloudAuthBridge');
 const { getClientIp } = require('../utils/sanitize');
 const {
   isAdminKeyRateLimited,
@@ -80,10 +81,11 @@ function signUserToken(user, expiresIn = '7d') {
 
 function setAuthCookie(res, token) {
   if (!res || !token) return;
+  const useCrossSiteCookie = isProduction() && process.env.DESKTOP_LOCAL !== 'true';
   res.cookie(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: isProduction() ? 'none' : 'lax',
-    secure: isProduction(),
+    sameSite: useCrossSiteCookie ? 'none' : 'lax',
+    secure: useCrossSiteCookie,
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000
   });
@@ -91,10 +93,11 @@ function setAuthCookie(res, token) {
 
 function clearAuthCookie(res) {
   if (!res) return;
+  const useCrossSiteCookie = isProduction() && process.env.DESKTOP_LOCAL !== 'true';
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
-    sameSite: isProduction() ? 'none' : 'lax',
-    secure: isProduction(),
+    sameSite: useCrossSiteCookie ? 'none' : 'lax',
+    secure: useCrossSiteCookie,
     path: '/'
   });
 }
@@ -106,6 +109,38 @@ async function resolveVerifiedUserFromToken(token) {
   }
 
   if (mongoose.connection.readyState !== 1) {
+    if (
+      isDesktopCloudAuthEnabled() &&
+      decoded.authSource === 'cloud' &&
+      typeof decoded.cloudToken === 'string' &&
+      decoded.cloudToken.length > 20
+    ) {
+      const normalizedRole = getUserRole(decoded);
+      return {
+        user: {
+          _id: decoded.userId,
+          id: decoded.userId,
+          name: decoded.name || 'SaveZonix User',
+          email: String(decoded.email || '').toLowerCase(),
+          role: normalizedRole,
+          isVip: Boolean(decoded.isVip),
+          vipPlan: decoded.vipPlan || 'free',
+          vipExpiresAt: decoded.vipExpiresAt || null,
+          dailyDownloads: Number(decoded.dailyDownloads || 0),
+          isActive: true,
+          isBanned: false
+        },
+        decoded: {
+          userId: String(decoded.userId),
+          email: String(decoded.email || '').toLowerCase(),
+          role: normalizedRole,
+          isVip: Boolean(decoded.isVip),
+          tokenVersion: decoded.tokenVersion ?? 0,
+          authSource: 'cloud',
+          cloudToken: decoded.cloudToken
+        }
+      };
+    }
     return { error: 'Authentication service temporarily unavailable.', status: 503 };
   }
 
