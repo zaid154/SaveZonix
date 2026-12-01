@@ -9,15 +9,43 @@ const DEFAULT_SMTP_USER = '';
 const DEFAULT_SMTP_PASS = '';
 const DEFAULT_BREVO_KEY = '';
 
+let cachedBrevoSender = null;
+let cachedBrevoSenderExpiry = 0;
+
 function getEmailConfig() {
   const smtpUser = (process.env.SMTP_USER || DEFAULT_SMTP_USER).trim();
   const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || DEFAULT_SMTP_PASS).trim();
   const smtpHost = (process.env.SMTP_HOST || process.env.SMTP_SERVER || 'smtp.gmail.com').trim();
   const smtpPort = Number(process.env.SMTP_PORT) || 587;
-  const smtpFrom = (process.env.SMTP_FROM || `SaveZonix <${smtpUser}>`).trim();
+  const smtpFrom = (process.env.SMTP_FROM || (smtpUser ? `SaveZonix <${smtpUser}>` : '')).trim();
   const brevoKey = (process.env.BREVO_API_KEY || DEFAULT_BREVO_KEY).trim();
+  const brevoSender = (process.env.BREVO_SENDER_EMAIL || '').trim();
 
-  return { smtpUser, smtpPass, smtpHost, smtpPort, smtpFrom, brevoKey };
+  return { smtpUser, smtpPass, smtpHost, smtpPort, smtpFrom, brevoKey, brevoSender };
+}
+
+async function resolveBrevoSender(config) {
+  if (config.brevoSender) return config.brevoSender;
+  if (cachedBrevoSender && Date.now() < cachedBrevoSenderExpiry) return cachedBrevoSender;
+  if (config.brevoKey) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/senders', {
+        headers: { accept: 'application/json', 'api-key': config.brevoKey },
+        signal: AbortSignal.timeout(4000)
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const active = (data.senders || []).filter((s) => s.active && s.email);
+        const preferred = active.find((s) => !s.email.toLowerCase().endsWith('@gmail.com')) || active[0];
+        if (preferred?.email) {
+          cachedBrevoSender = preferred.email.trim();
+          cachedBrevoSenderExpiry = Date.now() + 30 * 60 * 1000;
+          return cachedBrevoSender;
+        }
+      }
+    } catch {}
+  }
+  return (process.env.ADMIN_EMAIL || config.smtpUser || '').trim();
 }
 
 function getTransporter(config) {
@@ -119,7 +147,7 @@ async function sendEmail({ to, subject, text, html, templateType = 'register_otp
   // 2. Automated Failover: Brevo REST API v3 over HTTPS Port 443
   if (config.brevoKey) {
     try {
-      const senderEmail = config.smtpUser || 'trendykart.app@gmail.com';
+      const senderEmail = await resolveBrevoSender(config);
       console.log(`[Email Service] Failover dispatching via Brevo REST API to ${to}`);
 
       const res = await fetch('https://api.brevo.com/v3/smtp/email', {

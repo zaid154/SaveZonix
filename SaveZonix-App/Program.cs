@@ -88,6 +88,7 @@ CrashGuard.Initialize();
 string rootDir = MediaHelper.FindRootWithWwwroot();
 string wwwrootDir = Path.Combine(rootDir, "wwwroot");
 Directory.SetCurrentDirectory(rootDir);
+DotEnvLoader.Load(rootDir);
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {

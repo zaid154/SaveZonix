@@ -121,4 +121,48 @@ public class CoreTests
             try { Directory.Delete(baseFolder, true); } catch { }
         }
     }
+
+    [Fact]
+    public void DotEnvLoader_ParsesSaveZonixEnvAndMapsConfigurationKeys()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"sz_env_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        string[] trackedVars =
+        {
+            "SZ_TEST_QUOTED_KEY",
+            "BREVO_API_KEY",
+            "Brevo__ApiKey",
+            "MONGO_URI",
+            "MongoDb__ConnectionString"
+        };
+        var backup = new System.Collections.Generic.Dictionary<string, string?>();
+        foreach (var k in trackedVars)
+        {
+            backup[k] = Environment.GetEnvironmentVariable(k);
+            Environment.SetEnvironmentVariable(k, null);
+        }
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "SaveZonix.env"),
+                "# comment line\n" +
+                "SZ_TEST_QUOTED_KEY=\"synthetic_value_123\"\n" +
+                "BREVO_API_KEY=synthetic_brevo_key_value\n" +
+                "MONGO_URI=\"mongodb://synthetic.local:27017/TestDb\"\n");
+
+            SaveZonix.Extensions.DotEnvLoader.Load(tempDir, includeProcessDirs: false);
+
+            Assert.Equal("synthetic_value_123", Environment.GetEnvironmentVariable("SZ_TEST_QUOTED_KEY"));
+            Assert.Equal("synthetic_brevo_key_value", Environment.GetEnvironmentVariable("Brevo__ApiKey"));
+            Assert.Equal("mongodb://synthetic.local:27017/TestDb", Environment.GetEnvironmentVariable("MongoDb__ConnectionString"));
+        }
+        finally
+        {
+            foreach (var kv in backup)
+            {
+                Environment.SetEnvironmentVariable(kv.Key, kv.Value);
+            }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
 }

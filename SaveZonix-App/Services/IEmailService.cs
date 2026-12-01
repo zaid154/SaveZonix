@@ -19,11 +19,91 @@ public class EmailService : IEmailService
     private readonly IConfiguration _config;
     private readonly ILogger<EmailService> _logger;
     private static readonly HttpClient _httpClient = new();
+    private static string? _cachedBrevoSender;
+    private static DateTime _cachedBrevoSenderExpiry = DateTime.MinValue;
 
     public EmailService(IConfiguration config, ILogger<EmailService> logger)
     {
         _config = config;
         _logger = logger;
+    }
+
+    private string? GetCfg(params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            var val = _config[k] ?? Environment.GetEnvironmentVariable(k);
+            if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+        }
+        return null;
+    }
+
+    private static string? ExtractEmailAddress(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        int lt = raw.IndexOf('<');
+        int gt = raw.IndexOf('>');
+        if (lt >= 0 && gt > lt)
+        {
+            return raw.Substring(lt + 1, gt - lt - 1).Trim();
+        }
+        return raw.Contains('@') ? raw.Trim() : null;
+    }
+
+    private async Task<string> ResolveBrevoSenderAsync(string brevoApiKey)
+    {
+        var explicitSender = GetCfg("Brevo:SenderEmail", "BREVO_SENDER_EMAIL");
+        if (!string.IsNullOrWhiteSpace(explicitSender)) return explicitSender;
+
+        if (!string.IsNullOrWhiteSpace(_cachedBrevoSender) && DateTime.UtcNow < _cachedBrevoSenderExpiry)
+        {
+            return _cachedBrevoSender;
+        }
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.brevo.com/v3/senders");
+            req.Headers.Add("api-key", brevoApiKey);
+            using var res = await _httpClient.SendAsync(req);
+            if (res.IsSuccessStatusCode)
+            {
+                var body = await res.Content.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("senders", out var sendersArr) && sendersArr.ValueKind == JsonValueKind.Array)
+                {
+                    string? firstActive = null;
+                    foreach (var s in sendersArr.EnumerateArray())
+                    {
+                        bool active = s.TryGetProperty("active", out var actProp) && actProp.GetBoolean();
+                        string? email = s.TryGetProperty("email", out var emProp) ? emProp.GetString() : null;
+                        if (active && !string.IsNullOrWhiteSpace(email))
+                        {
+                            firstActive ??= email.Trim();
+                            if (!email.EndsWith("@gmail.com", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _cachedBrevoSender = email.Trim();
+                                _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
+                                return _cachedBrevoSender;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(firstActive))
+                    {
+                        _cachedBrevoSender = firstActive;
+                        _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
+                        return _cachedBrevoSender;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to configured admin/SMTP sender below
+        }
+
+        return GetCfg("ADMIN_EMAIL", "SUPPORT_EMAIL", "Smtp:User", "SMTP_USER", "SMTP_EMAIL")
+            ?? ExtractEmailAddress(GetCfg("Smtp:From", "SMTP_FROM"))
+            ?? "noreply@savezonix.local";
     }
 
     public async Task SendOtpVerificationEmailAsync(string toEmail, string otp, string userName)
@@ -207,7 +287,7 @@ public class EmailService : IEmailService
 
     public async Task SendEmailAsync(string email, string subject, string htmlMessage)
     {
-        var brevoApiKey = _config["Brevo:ApiKey"] ?? Environment.GetEnvironmentVariable("BREVO_API_KEY");
+        var brevoApiKey = GetCfg("Brevo:ApiKey", "BREVO_API_KEY");
         if (!string.IsNullOrWhiteSpace(brevoApiKey) && brevoApiKey.Contains("YOUR_BREVO"))
         {
             brevoApiKey = null;
@@ -220,7 +300,7 @@ public class EmailService : IEmailService
         {
             try
             {
-                var senderEmail = _config["Brevo:SenderEmail"] ?? Environment.GetEnvironmentVariable("BREVO_SENDER_EMAIL") ?? _config["Smtp:User"] ?? Environment.GetEnvironmentVariable("SMTP_USER") ?? "noreply@savezonix.local";
+                var senderEmail = await ResolveBrevoSenderAsync(brevoApiKey);
                 var payload = new
                 {
                     sender = new { name = "SaveZonix", email = senderEmail },
@@ -256,15 +336,17 @@ public class EmailService : IEmailService
         {
             try
             {
-                var host = _config["Smtp:Host"] ?? Environment.GetEnvironmentVariable("SMTP_HOST") ?? "smtp.gmail.com";
-                var port = int.TryParse(_config["Smtp:Port"] ?? Environment.GetEnvironmentVariable("SMTP_PORT"), out var p) ? p : 587;
-                var user = _config["Smtp:User"] ?? Environment.GetEnvironmentVariable("SMTP_USER");
-                var pass = _config["Smtp:Password"] ?? Environment.GetEnvironmentVariable("SMTP_PASS");
+                var host = GetCfg("Smtp:Host", "SMTP_HOST", "SMTP_SERVER") ?? "smtp.gmail.com";
+                var port = int.TryParse(GetCfg("Smtp:Port", "SMTP_PORT"), out var p) ? p : 587;
+                var user = GetCfg("Smtp:User", "SMTP_USER", "SMTP_EMAIL");
+                var pass = GetCfg("Smtp:Password", "SMTP_PASS", "SMTP_PASSWORD");
                 if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass))
                 {
                     _logger.LogWarning("Email skipped: configure Brevo:ApiKey / BREVO_API_KEY or Smtp:User + Smtp:Password.");
                     return;
                 }
+
+                var fromAddress = ExtractEmailAddress(GetCfg("Smtp:From", "SMTP_FROM")) ?? user;
 
                 using var client = new SmtpClient(host, port)
                 {
@@ -275,7 +357,7 @@ public class EmailService : IEmailService
 
                 using var mail = new MailMessage
                 {
-                    From = new MailAddress(user, "SaveZonix"),
+                    From = new MailAddress(fromAddress, "SaveZonix"),
                     Subject = subject,
                     Body = htmlMessage,
                     IsBodyHtml = true

@@ -27,12 +27,12 @@ SaveZonix-Web/downloads/*.exe
 SaveZonix-Web/server/ffmpeg.exe
 
 # ─── Root Secrets & Sibling Branch Workspace Artifacts ───
-.env
-.env.render
-client/
-server/
-desktop/
-downloads/
+/.env
+/.env.render
+/client/
+/server/
+/desktop/
+/downloads/
 
 # ─── OS & IDE ───
 .vs/

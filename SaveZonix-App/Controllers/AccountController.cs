@@ -173,7 +173,7 @@ public class AccountController : Controller
         return View(new LoginViewModel { ReturnUrl = returnUrl });
     }
 
-    private static readonly HttpClient _authClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+    private static readonly HttpClient _authClient = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
 
     private async Task<(bool Success, string? ErrorMessage, BsonDocument? UserDoc)> TryCloudLoginAsync(string email, string password)
     {
@@ -194,7 +194,7 @@ public class AccountController : Controller
             try
             {
                 using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 var resp = await _authClient.PostAsync(url, content, cts.Token);
                 var json = await resp.Content.ReadAsStringAsync(cts.Token);
 
