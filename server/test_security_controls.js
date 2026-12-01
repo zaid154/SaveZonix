@@ -262,6 +262,57 @@ async function run() {
     require('./middleware/securityMiddleware');
     void os;
     console.log('  PASS 9: Media directory TTL sweep, DB compound indexes & schema hardening');
+
+    // 10. Desktop offline mode & fast-fail DB readiness checks
+    const { isPrivateMode } = require('./config/env');
+    const prevPrivateMode = process.env.PRIVATE_MODE;
+    const prevDesktopLocal = process.env.DESKTOP_LOCAL;
+    const prevDesktopPrivate = process.env.DESKTOP_PRIVATE_MODE;
+    try {
+      delete process.env.PRIVATE_MODE;
+      delete process.env.DESKTOP_LOCAL;
+      delete process.env.DESKTOP_PRIVATE_MODE;
+      assert.equal(isPrivateMode(), true, 'Web mode must fail-closed to PRIVATE_MODE=true when unset');
+
+      process.env.DESKTOP_LOCAL = 'true';
+      process.env.PRIVATE_MODE = 'true';
+      assert.equal(isPrivateMode(), false, 'Desktop local mode must bypass Private Mode lock by default');
+
+      process.env.DESKTOP_PRIVATE_MODE = 'true';
+      assert.equal(isPrivateMode(), true, 'DESKTOP_PRIVATE_MODE=true should re-enable Private Mode on desktop');
+    } finally {
+      if (prevPrivateMode === undefined) delete process.env.PRIVATE_MODE;
+      else process.env.PRIVATE_MODE = prevPrivateMode;
+      if (prevDesktopLocal === undefined) delete process.env.DESKTOP_LOCAL;
+      else process.env.DESKTOP_LOCAL = prevDesktopLocal;
+      if (prevDesktopPrivate === undefined) delete process.env.DESKTOP_PRIVATE_MODE;
+      else process.env.DESKTOP_PRIVATE_MODE = prevDesktopPrivate;
+    }
+
+    const resetStart = Date.now();
+    const resetOtpOffline = await httpRequest(
+      apiPort,
+      'POST',
+      '/api/auth/send-reset-otp',
+      {
+        'Content-Type': 'application/json',
+        Origin: 'http://127.0.0.1:5001'
+      },
+      JSON.stringify({ email: 'offline-test@example.com' })
+    );
+    const resetElapsedMs = Date.now() - resetStart;
+    assert.equal(resetOtpOffline.status, 503, `Expected 503 when DB offline, got ${resetOtpOffline.status}`);
+    assert(resetElapsedMs < 2000, `Expected fast-fail <2000ms when DB offline, took ${resetElapsedMs}ms`);
+
+    const cfgOffline = await httpRequest(apiPort, 'GET', '/api/app-config');
+    assert.equal(cfgOffline.status, 200);
+    assert.equal(cfgOffline.json.offlineFallback, true, 'App config must return offlineFallback when DB is disconnected');
+
+    const historyOffline = await httpRequest(apiPort, 'GET', '/api/downloads/history');
+    assert.equal(historyOffline.status, 200);
+    assert.equal(historyOffline.json.dbOffline, true, 'History must return dbOffline=true without buffering timeout');
+    assert.deepEqual(historyOffline.json.history, []);
+    console.log('  PASS 10: Desktop local Private Mode bypass & instant offline DB fallback');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => redirectTrapServer.close(resolve));

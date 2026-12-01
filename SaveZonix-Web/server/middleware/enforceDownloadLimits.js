@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const Plan = require('../models/Plan');
 const AppConfig = require('../models/AppConfig');
@@ -98,6 +99,9 @@ function getNextMidnightIST() {
 }
 
 async function getCachedAppConfig() {
+  if (mongoose.connection.readyState !== 1) {
+    return DEFAULT_PUBLIC_CONFIG;
+  }
   return publicCache.getOrLoad(
     'config:public',
     async () => {
@@ -109,6 +113,9 @@ async function getCachedAppConfig() {
 }
 
 async function getCachedPlan({ planId, planSlug }) {
+  if (mongoose.connection.readyState !== 1) {
+    return null;
+  }
   if (planId) {
     const byId = await publicCache.getOrLoad(
       `plan:id:${String(planId)}`,
@@ -265,11 +272,29 @@ async function enforceDownloadLimits(req, res, next) {
       usageQuery.ipAddress = ipHash;
     }
 
-    const usedTodayPromise = UsageLog.countDocuments(usageQuery);
+    const isDesktopOffline = process.env.DESKTOP_LOCAL === 'true' && mongoose.connection.readyState !== 1;
+    if (mongoose.connection.readyState !== 1 && !isDesktopOffline) {
+      return res.status(503).json({
+        success: false,
+        code: 'DATABASE_UNAVAILABLE',
+        message: 'Download quota service temporarily unavailable.'
+      });
+    }
+
+    const usedTodayPromise = isDesktopOffline ? Promise.resolve(0) : UsageLog.countDocuments(usageQuery);
     const monthStart = new Date(Date.UTC(midnightIST.getUTCFullYear(), midnightIST.getUTCMonth(), 1));
-    const usedMonthPromise = (user && !isAdmin && monthlyLimit > 0)
+    const usedMonthPromise = (!isDesktopOffline && user && !isAdmin && monthlyLimit > 0)
       ? UsageLog.countDocuments({ userId: user._id, status: 'completed', timestamp: { $gte: monthStart } })
       : Promise.resolve(0);
+
+    if (isDesktopOffline) {
+      dailyLimit = -1;
+      maxVideoQuality = '4K';
+      maxAudioQuality = 320;
+      playlistAllowed = true;
+      planName = 'Desktop Local';
+      planSlug = 'desktop';
+    }
 
     const [usedToday, usedThisMonth] = await Promise.all([usedTodayPromise, usedMonthPromise]);
     const effectiveDailyUsed = usedToday + inFlightCount;
@@ -360,6 +385,9 @@ async function enforceDownloadLimits(req, res, next) {
 
 async function recordUsageLog(authMeta, downloadDetails) {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return null;
+    }
     const doc = new UsageLog({
       userId: authMeta?.user?._id || null,
       guestFingerprint: authMeta?.fingerprint || null,

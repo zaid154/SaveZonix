@@ -36,6 +36,13 @@ function isProduction() {
 }
 
 function isPrivateMode() {
+  // Local loopback Electron desktop app opens straight into the downloader utility unless opted into lock
+  if (
+    process.env.DESKTOP_LOCAL === 'true' &&
+    String(process.env.DESKTOP_PRIVATE_MODE || '').trim().toLowerCase() !== 'true'
+  ) {
+    return false;
+  }
   const raw = process.env.PRIVATE_MODE;
   if (raw === undefined || raw === null || String(raw).trim() === '') {
     // Fail-closed private access unless explicitly disabled with PRIVATE_MODE=false

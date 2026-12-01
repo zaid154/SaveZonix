@@ -49,13 +49,14 @@ function ensureUserEnvFile() {
   const examplePath = path.join(getServerDir(), '.env.example');
   let starter = fs.existsSync(examplePath)
     ? fs.readFileSync(examplePath, 'utf8')
-    : 'PORT=5001\nHOST=127.0.0.1\nNODE_ENV=production\nDESKTOP_LOCAL=true\nPRIVATE_MODE=true\nALLOW_LIVE_PAYMENTS=false\n';
+    : 'PORT=5001\nHOST=127.0.0.1\nNODE_ENV=production\nDESKTOP_LOCAL=true\nPRIVATE_MODE=false\nALLOW_LIVE_PAYMENTS=false\n';
 
   starter = starter
     .replace(
       'MONGO_URI=mongodb+srv://<username>:<password>@<cluster-host>/SaveZonixDb?retryWrites=true&w=majority',
       'MONGO_URI=mongodb://127.0.0.1:27017/SaveZonixDb'
     )
+    .replace(/^PRIVATE_MODE=true$/m, 'PRIVATE_MODE=false')
     .replace('REPLACE_WITH_64_CHAR_RANDOM_JWT_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_OTP_AND_IP_HMAC_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_STREAM_SIGNING_SECRET', crypto.randomBytes(32).toString('hex'))
@@ -145,6 +146,7 @@ async function ensureBackendRunning() {
       PORT: String(PORT),
       HOST: '127.0.0.1',
       DESKTOP_LOCAL: 'true',
+      PRIVATE_MODE: 'false',
       SAVEZONIX_ENV_PATH: envPath
     },
     windowsHide: true,

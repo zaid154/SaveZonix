@@ -202,6 +202,11 @@ router.post(
   checkDisposableEmail,
   async (req, res) => {
     try {
+      if (mongoose.connection.readyState !== 1) {
+        return res.status(503).json({
+          error: 'Authentication database is disconnected. On local Desktop mode you can download directly without signing in, or configure MONGO_URI.'
+        });
+      }
       const { name, email, password, ageAndTermsAccepted, marketingOptIn } = req.body;
       const normalizedEmail = email.toLowerCase().trim();
 
@@ -288,6 +293,9 @@ router.post(
 // ─────────────────────────────────────────────────────────────
 router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const otp = req.body.otp.trim();
 
@@ -381,6 +389,9 @@ router.post('/verify-register-otp', otpVerifyLimiter, validateBody(verifyOtpSche
 // ─────────────────────────────────────────────────────────────
 router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const tokenInput = req.body.token.trim();
 
@@ -484,6 +495,11 @@ router.post('/magic-verify', otpVerifyLimiter, validateBody(magicVerifySchema), 
 // ─────────────────────────────────────────────────────────────
 router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({
+        error: 'Authentication database is disconnected. On local Desktop mode you can download directly without signing in, or configure MONGO_URI.'
+      });
+    }
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const genericMsg = `If ${normalizedEmail} is registered, a password reset code has been sent.`;
 
@@ -548,6 +564,9 @@ router.post('/send-reset-otp', otpRateLimiter, validateBody(sendResetOtpSchema),
 // ─────────────────────────────────────────────────────────────
 router.post('/verify-reset-otp', otpVerifyLimiter, validateBody(verifyResetOtpSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+    }
     const normalizedEmail = req.body.email.toLowerCase().trim();
     const { otp, magicToken, resetGrantToken, newPassword } = req.body;
 
@@ -969,6 +988,9 @@ router.post('/change-password', authenticateToken, validateBody(changePasswordSc
 // ─────────────────────────────────────────────────────────────
 router.post('/google', authLimiter, validateBody(googleAuthSchema), async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
+    }
     const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
     if (!googleClientId) {
       return res.status(503).json({

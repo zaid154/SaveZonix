@@ -139,6 +139,17 @@ async function getHistory(req, res) {
       });
     }
 
+    if (mongoose.connection.readyState !== 1) {
+      return res.json({
+        success: true,
+        total: 0,
+        page: 1,
+        limit: 25,
+        history: [],
+        dbOffline: true
+      });
+    }
+
     const page = Math.max(1, parseInt(req.query.page || '1', 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '25', 10) || 25));
     const safeSearch = escapeRegex(String(req.query.search || ''), 80);
@@ -246,6 +257,9 @@ async function deleteHistoryItem(req, res) {
  */
 async function recordDownloadTelemetry(req, res) {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.json({ success: true, skippedDbOffline: true });
+    }
     const body = req.body || {};
     const clientIpHash = hashIpAddress(getClientIp(req));
     const isAuthed = Boolean(req.user);

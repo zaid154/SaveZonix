@@ -1,14 +1,14 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Plan = require('../models/Plan');
 const { publicCache } = require('../utils/cache');
 
-/**
- * GET /api/plans
- * Returns all active plans from Singleflight + SWR cache
- */
 router.get('/', async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.json({ success: true, count: 0, plans: [], offlineFallback: true });
+    }
     const plans = await publicCache.getOrLoad(
       'plans:active',
       async () => Plan.find({ isActive: true }).sort({ sortOrder: 1, priceINR: 1 }).lean(),
@@ -30,6 +30,9 @@ router.get('/', async (req, res) => {
  */
 router.get('/:identifier', async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(503).json({ success: false, message: 'Database unavailable' });
+    }
     const rawIdentifier = String(req.params.identifier || '').trim();
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(rawIdentifier)) {
       return res.status(400).json({ success: false, message: 'Invalid plan identifier' });

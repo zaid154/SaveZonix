@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const turboDownloader = require('./TurboDownloader');
 const mediaResolver = require('./MediaResolver');
 const ffmpegService = require('./FFmpegService');
@@ -304,25 +305,27 @@ class DownloadManager {
             const actualSize = fs.existsSync(finalFilePath) ? fs.statSync(finalFilePath).size : finalFileSize;
             const avgSpeed = (actualSize / 1024 / 1024) / Math.max(0.01, elapsedSec);
 
-            // Persist non-PII counters only (never store raw URL, title, thumbnail, or filename)
-            try {
-                const historyRecord = new DownloadHistory({
-                    taskId,
-                    downloadType: ownerId ? (user?.role === 'admin' ? 'admin' : 'user') : 'guest',
-                    platform: 'YouTube',
-                    quality: quality,
-                    format: path.extname(finalFilePath).replace('.', ''),
-                    fileSize: actualSize,
-                    downloadSpeedMBps: Number(avgSpeed.toFixed(2)),
-                    peakSpeedMBps: Number(peakSpeed.toFixed(2)),
-                    status: 'Completed',
-                    downloadSource: 'web',
-                    userId: ownerId || null,
-                    ipAddress: hashIpAddress('local')
-                });
-                await historyRecord.save();
-            } catch (dbErr) {
-                console.warn(`[DownloadManager] MongoDB save warning: ${dbErr.message}`);
+            // Persist non-PII counters only when database is connected (never store raw URL, title, thumbnail, or filename)
+            if (mongoose.connection.readyState === 1) {
+                try {
+                    const historyRecord = new DownloadHistory({
+                        taskId,
+                        downloadType: ownerId ? (user?.role === 'admin' ? 'admin' : 'user') : 'guest',
+                        platform: 'YouTube',
+                        quality: quality,
+                        format: path.extname(finalFilePath).replace('.', ''),
+                        fileSize: actualSize,
+                        downloadSpeedMBps: Number(avgSpeed.toFixed(2)),
+                        peakSpeedMBps: Number(peakSpeed.toFixed(2)),
+                        status: 'Completed',
+                        downloadSource: 'web',
+                        userId: ownerId || null,
+                        ipAddress: hashIpAddress('local')
+                    });
+                    await historyRecord.save();
+                } catch (dbErr) {
+                    console.warn(`[DownloadManager] MongoDB save warning: ${dbErr.message}`);
+                }
             }
 
             const fileName = path.basename(finalFilePath);

@@ -9,6 +9,7 @@ desktop/dist/
 
 # Environment files
 .env
+.env.render
 server/.env
 SaveZonix-Web/.env
 SaveZonix-Web/server/.env

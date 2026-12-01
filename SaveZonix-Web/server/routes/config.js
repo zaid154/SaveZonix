@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const AppConfig = require('../models/AppConfig');
 const { publicCache, adminCache } = require('../utils/cache');
 const { adminAuth } = require('../middleware/auth');
@@ -39,6 +40,15 @@ const DEFAULT_CONFIG = {
 // GET /api/app-config - Cached public endpoint (Singleflight + SWR + jittered TTL)
 router.get('/', async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.json({
+        success: true,
+        privateMode: isPrivateMode(),
+        paymentMode: getPaymentMode(),
+        ...DEFAULT_CONFIG,
+        offlineFallback: true
+      });
+    }
     const config = await publicCache.getOrLoad(
       'config:public',
       async () => {
