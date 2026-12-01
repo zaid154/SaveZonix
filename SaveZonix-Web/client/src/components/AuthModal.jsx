@@ -13,18 +13,6 @@ const TYPO_MAP = {
   'outloo.com': 'outlook.com'
 };
 
-async function readJsonSafe(res) {
-  try {
-    return await res.json();
-  } catch {
-    return {};
-  }
-}
-
-function extractApiError(data, fallback) {
-  return (data && (data.error || data.message)) || fallback;
-}
-
 export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [view, setView] = useState('login'); // 'login' | 'register' | 'otp' | 'forgot'
   const [name, setName] = useState('');
@@ -40,8 +28,6 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
-  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   const otpInputRefs = useRef([]);
 
@@ -84,12 +70,11 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       fetch('/api/auth/magic-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email: verifyEmail, token: verifyToken })
       })
-        .then(async (res) => ({ ok: res.ok, data: await readJsonSafe(res) }))
-        .then(({ ok, data }) => {
-          if (ok && data.success && data.token) {
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.success && data.token) {
             localStorage.setItem('savezonix_token', data.token);
             localStorage.setItem('savezonix_user', JSON.stringify(data.user));
             onAuthSuccess(data.user);
@@ -98,7 +83,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
               if (onClose) onClose();
             }, 2000);
           } else {
-            setError(extractApiError(data, 'Magic link verification failed or expired.'));
+            setError(data.error || 'Magic link verification failed or expired.');
           }
         })
         .catch(() => setError('Connection failed during verification.'))
@@ -119,16 +104,13 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: resetEmail, token: resetToken })
       })
-        .then(async (res) => ({ ok: res.ok, data: await readJsonSafe(res) }))
-        .then(({ ok, data }) => {
-          if (ok && data.success && data.type === 'reset') {
-            if (data.resetGrantToken) {
-              setMagicResetToken(data.resetGrantToken);
-            }
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.success && data.type === 'reset') {
             setMessage('1-Click reset link verified! Please enter your new password below.');
             setError('');
           } else {
-            setError(extractApiError(data, 'Password reset link is invalid or expired. Please request a new code.'));
+            setError(data.error || 'Password reset link is invalid or expired. Please request a new code.');
             setMagicResetToken(null);
           }
         })
@@ -182,44 +164,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   const combinedOtp = otpDigits.join('');
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && onClose) {
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
-
-  const headerMap = {
-    login: {
-      title: 'Welcome Back',
-      desc: 'Login to access your VIP status and sync download stats.'
-    },
-    register: {
-      title: 'Create an Account',
-      desc: 'We will send a 6-digit verification code & 1-Click magic link to your email.'
-    },
-    otp: {
-      title: 'Enter Verification Code',
-      desc: (
-        <>
-          Enter the 6-digit code sent to <strong style={{ color: '#38bdf8' }}>{email}</strong> or click the 1-Click link in your email.
-        </>
-      )
-    },
-    forgot: {
-      title: 'Reset Password',
-      desc: magicResetToken
-        ? 'Your reset link is verified. Set your new password below.'
-        : 'Enter your registered email to receive a 6-digit reset code.'
-    }
-  };
-  const activeHeader = headerMap[view] || headerMap.login;
 
   async function handleLogin(e) {
     e.preventDefault();
@@ -230,18 +175,17 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email, password })
       });
-      const data = await readJsonSafe(res);
-      if (!res.ok) throw new Error(extractApiError(data, `Login failed (status ${res.status}).`));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Login failed');
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));
       onAuthSuccess(data.user);
       onClose();
     } catch (err) {
-      setError(err?.message === 'Failed to fetch' ? 'Unable to reach authentication server. Please check your connection.' : (err.message || 'Login failed.'));
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -249,10 +193,6 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   async function handleSendRegisterOtp(e) {
     e?.preventDefault();
-    if (!ageAndTermsAccepted) {
-      setError('Please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
-      return;
-    }
     setError('');
     setLoading(true);
 
@@ -260,23 +200,17 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/send-register-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          email,
-          password,
-          ageAndTermsAccepted: Boolean(ageAndTermsAccepted),
-          marketingOptIn: Boolean(marketingOptIn)
-        })
+        body: JSON.stringify({ name, email, password })
       });
-      const data = await readJsonSafe(res);
-      if (!res.ok) throw new Error(extractApiError(data, `Failed to send OTP (status ${res.status}).`));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send OTP');
 
-      setMessage(data.message || `Verification code sent to ${email}`);
+      setMessage(`Verification code sent to ${email}`);
       setCooldown(60);
       setOtpDigits(['', '', '', '', '', '']);
       setView('otp');
     } catch (err) {
-      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -295,18 +229,17 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/verify-register-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ email, otp: combinedOtp })
       });
-      const data = await readJsonSafe(res);
-      if (!res.ok) throw new Error(extractApiError(data, `Invalid OTP code (status ${res.status}).`));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Invalid OTP code');
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));
       onAuthSuccess(data.user);
       onClose();
     } catch (err) {
-      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -323,14 +256,13 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email })
       });
-      const data = await readJsonSafe(res);
-      if (!res.ok) throw new Error(extractApiError(data, `Failed to send reset code (status ${res.status}).`));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send reset code');
 
       setMessage(data.message || `Reset code sent to ${email}`);
       setCooldown(60);
-      setOtpDigits(['', '', '', '', '', '']);
     } catch (err) {
-      setError(err?.message === 'Failed to fetch' ? 'Unable to reach server. Please check your connection.' : err.message);
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -349,7 +281,6 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
       const res = await fetch('/api/auth/verify-reset-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({
           email,
           otp: magicResetToken ? undefined : combinedOtp,
@@ -357,8 +288,8 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
           newPassword
         })
       });
-      const data = await readJsonSafe(res);
-      if (!res.ok) throw new Error(extractApiError(data, `Password reset failed (status ${res.status}).`));
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Password reset failed');
 
       localStorage.setItem('savezonix_token', data.token);
       localStorage.setItem('savezonix_user', JSON.stringify(data.user));
@@ -373,18 +304,8 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal-content auth-modal-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="auth-modal-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className={`auth-modal-header${view === 'otp' ? ' centered' : ''}`}>
-          <h2 id="auth-modal-title" className="modal-title">{activeHeader.title}</h2>
-          <p className="modal-desc">{activeHeader.desc}</p>
-        </div>
-        <button type="button" className="btn-close-modal auth-close-btn" onClick={onClose} aria-label="Close modal">✕</button>
+      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '450px' }}>
+        <button className="btn-close-modal" onClick={onClose}>✕</button>
 
         {error && (
           <div className="auth-alert error">
@@ -403,6 +324,9 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         {/* 1. LOGIN VIEW */}
         {view === 'login' && (
           <div>
+            <h2 className="modal-title">Welcome Back</h2>
+            <p className="modal-desc">Login to access your VIP status and sync download stats.</p>
+
             <form onSubmit={handleLogin}>
               <div className="form-group">
                 <label>Email Address</label>
@@ -418,16 +342,16 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
               {emailSuggestion && (
                 <div style={{ fontSize: '12px', color: '#fbbf24', marginTop: '-6px', marginBottom: '10px' }}>
-                  Did you mean <button type="button" className="auth-link-btn" style={{ color: '#fbbf24', fontWeight: 700, textDecoration: 'underline', fontSize: '12px' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</button>?
+                  Did you mean <strong style={{ textDecoration: 'underline', cursor: 'pointer' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</strong>?
                 </div>
               )}
 
               <div className="form-group">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                   <label style={{ margin: 0 }}>Password</label>
-                  <button type="button" className="auth-link-btn" onClick={() => { setView('forgot'); setError(''); setMessage(''); }} style={{ fontSize: '12px', fontWeight: 500 }}>
+                  <span onClick={() => { setView('forgot'); setError(''); setMessage(''); }} style={{ color: '#38bdf8', fontSize: '12px', cursor: 'pointer' }}>
                     Forgot password?
-                  </button>
+                  </span>
                 </div>
                 <div style={{ position: 'relative' }}>
                   <input
@@ -460,7 +384,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </form>
 
             <p className="modal-toggle-text">Don't have an account yet?{' '}
-              <button type="button" className="auth-link-btn" onClick={() => { setView('register'); setError(''); setMessage(''); }}>Create Free Account</button>
+              <span onClick={() => { setView('register'); setError(''); setMessage(''); }}>Create Free Account</span>
             </p>
           </div>
         )}
@@ -468,6 +392,9 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         {/* 2. REGISTER VIEW */}
         {view === 'register' && (
           <div>
+            <h2 className="modal-title">Create an Account</h2>
+            <p className="modal-desc">We will send a 6-digit verification code & 1-Click magic link to your email.</p>
+
             <form onSubmit={handleSendRegisterOtp}>
               <div className="form-group">
                 <label>Full Name</label>
@@ -495,7 +422,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
 
               {emailSuggestion && (
                 <div style={{ fontSize: '12px', color: '#fbbf24', marginTop: '-6px', marginBottom: '10px' }}>
-                  Did you mean <button type="button" className="auth-link-btn" style={{ color: '#fbbf24', fontWeight: 700, textDecoration: 'underline', fontSize: '12px' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</button>?
+                  Did you mean <strong style={{ textDecoration: 'underline', cursor: 'pointer' }} onClick={() => setEmail(emailSuggestion)}>{emailSuggestion}</strong>?
                 </div>
               )}
 
@@ -527,35 +454,13 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px', textAlign: 'left' }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#cbd5e1', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={ageAndTermsAccepted}
-                    onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
-                    required
-                    style={{ marginTop: '2px', accentColor: '#2563eb' }}
-                  />
-                  <span>I confirm I am 18+ and agree to the Terms / Privacy Policy (required).</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={marketingOptIn}
-                    onChange={(e) => setMarketingOptIn(e.target.checked)}
-                    style={{ marginTop: '2px', accentColor: '#2563eb' }}
-                  />
-                  <span>Opt in to receive product updates and feature alerts via email (optional).</span>
-                </label>
-              </div>
-
               <button type="submit" className="btn-modal-submit" disabled={loading}>
                 {loading ? 'Sending verification code...' : 'Send Verification OTP'}
               </button>
             </form>
 
             <p className="modal-toggle-text">Already have an account?{' '}
-              <button type="button" className="auth-link-btn" onClick={() => { setView('login'); setError(''); setMessage(''); }}>Sign In</button>
+              <span onClick={() => { setView('login'); setError(''); setMessage(''); }}>Sign In</span>
             </p>
           </div>
         )}
@@ -563,10 +468,13 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         {/* 3. OTP VERIFICATION VIEW (6-Box Auto-Focus UI + 60s Cooldown) */}
         {view === 'otp' && (
           <div style={{ textAlign: 'center' }}>
-            <form onSubmit={handleVerifyOtp} style={{ display: 'flex', flexDirection: 'column', gap: '18px', marginTop: '6px' }}>
+            <h2 className="modal-title">Enter Verification Code</h2>
+            <p className="modal-desc">Enter the 6-digit code sent to <strong style={{ color: '#38bdf8' }}>{email}</strong> or click the 1-Click link in your email.</p>
+
+            <form onSubmit={handleVerifyOtp} style={{ display: 'flex', flexDirection: 'column', gap: '20px', marginTop: '10px' }}>
               
               {/* 6 Individual Auto-Focus OTP Boxes */}
-              <div className="auth-otp-row" onPaste={handleOtpPaste}>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: '8px' }} onPaste={handleOtpPaste}>
                 {otpDigits.map((digit, idx) => (
                   <input
                     key={idx}
@@ -606,7 +514,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </div>
 
             <p className="modal-toggle-text" style={{ marginTop: '14px' }}>Wrong email?{' '}
-              <button type="button" className="auth-link-btn" onClick={() => { setView('register'); setError(''); setMessage(''); }}>Change Email</button>
+              <span onClick={() => { setView('register'); setError(''); setMessage(''); }}>Change Email</span>
             </p>
           </div>
         )}
@@ -614,8 +522,15 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
         {/* 4. FORGOT PASSWORD VIEW */}
         {view === 'forgot' && (
           <div>
+            <h2 className="modal-title">Reset Password</h2>
+            <p className="modal-desc">
+              {magicResetToken
+                ? 'Your reset link is verified. Set your new password below.'
+                : 'Enter your registered email to receive a 6-digit reset code.'}
+            </p>
+
             {!magicResetToken && (
-              <form onSubmit={handleForgotStep1} className="auth-step1-form">
+              <form onSubmit={handleForgotStep1} style={{ marginBottom: '18px' }}>
                 <div className="form-group">
                   <label>Registered Email</label>
                   <div style={{ display: 'flex', gap: '8px' }}>
@@ -647,7 +562,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
                     <label style={{ margin: 0 }}>6-Digit Reset Code</label>
                     <span style={{ fontSize: '11px', color: '#64748b' }}>Expires in 10 mins</span>
                   </div>
-                  <div className="auth-otp-row" onPaste={handleOtpPaste}>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', margin: '6px 0 16px' }} onPaste={handleOtpPaste}>
                     {otpDigits.map((digit, idx) => (
                       <input
                         key={idx}
@@ -699,7 +614,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess }) {
             </form>
 
             <p className="modal-toggle-text">Remember your password?{' '}
-              <button type="button" className="auth-link-btn" onClick={() => { setView('login'); setError(''); setMessage(''); setMagicResetToken(null); }}>Back to Sign In</button>
+              <span onClick={() => { setView('login'); setError(''); setMessage(''); setMagicResetToken(null); }}>Back to Sign In</span>
             </p>
           </div>
         )}

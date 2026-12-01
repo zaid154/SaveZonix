@@ -39,21 +39,8 @@ const PaymentSchema = new mongoose.Schema({
   },
   plan: {
     type: String,
+    enum: ['monthly', 'annual', 'lifetime'],
     default: 'monthly'
-  },
-  planId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'Plan',
-    default: null,
-    index: true
-  },
-  billingPeriod: {
-    type: String,
-    default: 'monthly'
-  },
-  couponCode: {
-    type: String,
-    default: null
   },
   status: {
     type: String,
@@ -64,12 +51,6 @@ const PaymentSchema = new mongoose.Schema({
   paymentMethod: {
     type: String,
     default: 'unknown'
-  },
-  mode: {
-    type: String,
-    enum: ['test', 'live'],
-    default: 'test',
-    index: true
   },
   razorpaySignature: {
     type: String
@@ -97,8 +78,5 @@ const PaymentSchema = new mongoose.Schema({
     default: Date.now
   }
 });
-
-PaymentSchema.index({ userId: 1, status: 1, createdAt: -1 });
-PaymentSchema.index({ status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('Payment', PaymentSchema);

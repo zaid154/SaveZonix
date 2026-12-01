@@ -1,14 +1,22 @@
 const mongoose = require('mongoose');
-const { getRetentionDays } = require('../config/env');
-
-// [TODO: Set RETENTION_DAYS_DOWNLOAD_HISTORY in .env after confirming exact DPDP retention window]
-const DOWNLOAD_HISTORY_TTL_SECONDS = getRetentionDays('RETENTION_DAYS_DOWNLOAD_HISTORY', 30) * 86400;
 
 const DownloadHistorySchema = new mongoose.Schema({
   taskId: {
     type: String,
     default: null,
     index: true
+  },
+  title: {
+    type: String,
+    default: 'Media Item'
+  },
+  thumbnailUrl: {
+    type: String,
+    default: ''
+  },
+  fileName: {
+    type: String,
+    default: 'download.mp4'
   },
   downloadType: {
     type: String,
@@ -27,13 +35,17 @@ const DownloadHistorySchema = new mongoose.Schema({
     default: 'web',
     index: true
   },
+  originalUrl: {
+    type: String,
+    default: ''
+  },
   platform: {
     type: String,
-    default: 'YouTube'
+    default: 'Web Stream'
   },
   quality: {
     type: String,
-    default: '720p'
+    default: '1080p'
   },
   fileSize: {
     type: Number,
@@ -64,24 +76,28 @@ const DownloadHistorySchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  playlistTitle: {
+    type: String,
+    default: null
+  },
   userId: {
     type: mongoose.Schema.Types.Mixed,
-    default: null,
+    default: null
+  },
+  userEmail: {
+    type: String,
+    default: 'Guest',
     index: true
   },
   ipAddress: {
     type: String,
-    default: '' // Stores HMAC-SHA256 hash only (never raw IP)
+    default: '127.0.0.1'
   },
   createdAt: {
     type: Date,
     default: Date.now,
-    expires: DOWNLOAD_HISTORY_TTL_SECONDS
+    index: true
   }
 });
-
-DownloadHistorySchema.index({ userId: 1, createdAt: -1 });
-DownloadHistorySchema.index({ ipAddress: 1, downloadType: 1, createdAt: -1 });
-DownloadHistorySchema.index({ status: 1, createdAt: -1 });
 
 module.exports = mongoose.model('DownloadHistory', DownloadHistorySchema);

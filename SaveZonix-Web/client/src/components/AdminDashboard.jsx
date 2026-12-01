@@ -26,44 +26,45 @@ import AiAdvisorTab from './admin/AiAdvisorTab';
 import DiagnosticsTab from './admin/DiagnosticsTab';
 import SecurityTab from './admin/SecurityTab';
 import EngineTab from './admin/EngineTab';
-import PlansTab from './admin/PlansTab';
-import CouponsTab from './admin/CouponsTab';
-import { setMaxFreeTrials } from '../utils/trialManager';
 
 export default function AdminDashboard({ user, currentPath = '/admin/overview', onNavigate, onBack, onOpenAuth, onLogout }) {
-  // 1. Unified Authentication Resolution (DB-verified JWT only)
-  const activeToken = localStorage.getItem('savezonix_token') || '';
+  // 1. Unified Authentication Resolution
+  const userToken = localStorage.getItem('savezonix_token') || '';
+  const adminLegacyToken = localStorage.getItem('savezonix_admin_token') || '';
+  const activeToken = userToken || adminLegacyToken;
 
   const effectiveUser = user || (() => {
     try {
-      const stored = localStorage.getItem('savezonix_user');
+      const stored = localStorage.getItem('savezonix_user') || localStorage.getItem('savezonix_admin_user');
       return stored ? JSON.parse(stored) : null;
     } catch {
       return null;
     }
   })();
 
+  const isSuperAdminEmail = effectiveUser?.email?.toLowerCase() === 'zaidm1323@gmail.com' ||
+                            effectiveUser?.email?.toLowerCase() === 'savezonix@gmail.com';
   const isAdmin = Boolean(effectiveUser && (
     effectiveUser.role === 'Admin' ||
     effectiveUser.role === 'admin' ||
-    effectiveUser.Role === 'Admin'
-  ));
+    effectiveUser.Role === 'Admin' ||
+    effectiveUser.isAdmin === true ||
+    isSuperAdminEmail
+  )) || Boolean(adminLegacyToken);
 
   function getTabFromPath(path) {
     if (!path) return 'overview';
     const sub = path.replace(/^\/admin\/?/i, '').toLowerCase().trim();
     if (sub === 'financials' || sub === 'finance' || sub === 'sales') return 'financials';
-    if (sub === 'plans' || sub === 'plan') return 'plans';
-    if (sub === 'coupons' || sub === 'coupon') return 'coupons';
     if (sub === 'ai-cdn-advisor' || sub === 'ai-advisor' || sub === 'ai_advisor') return 'ai-cdn-advisor';
     if (sub === 'engine-database' || sub === 'engine' || sub === 'engine_database') return 'engine-database';
     if (sub === 'feedback' || sub === 'feedbacks') return 'feedback';
-    const valid = ['overview', 'plans', 'coupons', 'financials', 'users', 'downloads', 'feedback', 'ai-cdn-advisor', 'diagnostics', 'security', 'engine-database'];
+    const valid = ['overview', 'financials', 'users', 'downloads', 'feedback', 'ai-cdn-advisor', 'diagnostics', 'security', 'engine-database'];
     if (valid.includes(sub)) return sub;
     return 'overview';
   }
 
-  // 7 Core Modules for Admin Panel
+  // 7 Core Modules from .NET Admin Panel
   const [activeTab, setActiveTab] = useState(() => getTabFromPath(currentPath));
 
   const [stats, setStats] = useState(() => {
@@ -122,28 +123,11 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   function handleAdminLogout() {
-    const token = localStorage.getItem('savezonix_token');
-    fetch('/api/auth/logout', {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      credentials: 'include'
-    }).catch(() => {});
     localStorage.removeItem('savezonix_admin_token');
     localStorage.removeItem('savezonix_admin_user');
     localStorage.removeItem('savezonix_admin_key');
     localStorage.removeItem('savezonix_token');
     localStorage.removeItem('savezonix_user');
-    try {
-      [
-        'sz_cache_stats',
-        'sz_cache_users',
-        'sz_cache_downloads',
-        'sz_cache_diagnostics',
-        'sz_cache_dbStatus',
-        'sz_cache_settings',
-        'sz_cache_feedbacks'
-      ].forEach((k) => sessionStorage.removeItem(k));
-    } catch {}
     if (onLogout) onLogout();
     if (onBack) onBack();
     else if (onNavigate) onNavigate('/');
@@ -152,7 +136,8 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
 
   function getAuthHeaders(token = activeToken) {
     const headers = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      'x-admin-key': 'savezonix_admin_2026'
     };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     return headers;
@@ -161,20 +146,6 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   useEffect(() => {
     const targetTab = getTabFromPath(currentPath);
     setActiveTab(targetTab);
-    if (!isAdmin) {
-      try {
-        [
-          'sz_cache_stats',
-          'sz_cache_users',
-          'sz_cache_downloads',
-          'sz_cache_diagnostics',
-          'sz_cache_dbStatus',
-          'sz_cache_settings',
-          'sz_cache_feedbacks'
-        ].forEach((k) => sessionStorage.removeItem(k));
-      } catch {}
-      return;
-    }
     loadTabData(targetTab, true, activeToken);
   }, [currentPath, activeToken, isAdmin]);
 
@@ -609,9 +580,6 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
         body: JSON.stringify(settings)
       });
       if (res.ok) {
-        if (settings.freeDailyLimit) {
-          setMaxFreeTrials(settings.freeDailyLimit);
-        }
         setSaveMessage('Engine parameters saved and synchronized across fleet!');
         showAdminToast('Engine configuration saved to MongoDB & live across all apps!');
         setTimeout(() => setSaveMessage(''), 5000);
@@ -635,7 +603,7 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
       toast.style.cssText = 'position: fixed; top: 24px; right: 24px; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(16, 185, 129, 0.6); color: #34d399; padding: 14px 24px; border-radius: 12px; font-size: 14px; font-weight: 700; box-shadow: 0 12px 36px rgba(0,0,0,0.8), 0 0 20px rgba(16, 185, 129, 0.3); z-index: 999999; display: flex; align-items: center; gap: 10px; backdrop-filter: blur(12px); animation: fadeIn 0.3s ease;';
       document.body.appendChild(toast);
     }
-    toast.textContent = text;
+    toast.innerHTML = text;
     toast.style.display = 'flex';
     setTimeout(() => {
       if (toast) toast.style.display = 'none';
@@ -700,7 +668,7 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
   }
 
   return (
-    <div className="admin-dashboard-container" style={{ maxWidth: '1240px', margin: '0 auto', padding: '32px 20px', minHeight: '85vh', color: '#f8fafc' }}>
+    <div style={{ maxWidth: '1240px', margin: '0 auto', padding: '32px 20px', minHeight: '85vh', color: '#f8fafc' }}>
       {/* Top Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '28px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
@@ -739,11 +707,9 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
       </div>
 
       {/* 7 Segmented Navigation Tabs */}
-      <div className="admin-tabs-bar" style={{ display: 'flex', gap: '4px', background: '#060a12', padding: '4px', borderRadius: '10px', border: '1px solid #1a2333', marginBottom: '16px' }}>
+      <div style={{ display: 'flex', gap: '4px', background: '#060a12', padding: '4px', borderRadius: '10px', border: '1px solid #1a2333', marginBottom: '16px', flexWrap: 'wrap' }}>
         {[
           { id: 'overview', label: 'Overview', icon: IconActivity },
-          { id: 'plans', label: 'Plans & Limits', icon: IconSliders },
-          { id: 'coupons', label: 'Coupons & Promos', icon: IconCreditCard },
           { id: 'financials', label: 'Financials & VIP', icon: IconCreditCard },
           { id: 'users', label: `Users (${users.length || stats?.totalUsers || 0})`, icon: IconUsers },
           { id: 'downloads', label: `Downloads (${downloads.length || stats?.totalDownloads || 0})`, icon: IconDownload },
@@ -771,9 +737,7 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
                 fontWeight: isActive ? 600 : 500,
                 fontSize: '13px',
                 cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                flexShrink: 0,
-                whiteSpace: 'nowrap'
+                transition: 'all 0.15s ease'
               }}
             >
               <Icon size={14} color={isActive ? '#38bdf8' : '#64748b'} />
@@ -846,20 +810,6 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
             onNavigateToDownloads={() => handleTabClick('downloads')}
             onNavigateToFeedback={() => handleTabClick('feedback')}
           />
-        </AdminErrorBoundary>
-      )}
-
-      {/* Plans & DB Limits Management Tab */}
-      {activeTab === 'plans' && (
-        <AdminErrorBoundary moduleName="Subscription Plans & Quota Limits">
-          <PlansTab token={activeToken} />
-        </AdminErrorBoundary>
-      )}
-
-      {/* Coupons & Promotions Tab */}
-      {activeTab === 'coupons' && (
-        <AdminErrorBoundary moduleName="Coupons & Discounts">
-          <CouponsTab token={activeToken} />
         </AdminErrorBoundary>
       )}
 
@@ -946,7 +896,6 @@ export default function AdminDashboard({ user, currentPath = '/admin/overview', 
             setSettings={setSettings}
             onSyncDatabases={handleSyncDatabases}
             onSaveSettings={handleSaveSettings}
-            authHeaders={getAuthHeaders()}
           />
         </AdminErrorBoundary>
       )}

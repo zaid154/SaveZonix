@@ -63,7 +63,7 @@ export default function DiagnosticsTab({ diagnostics }) {
                 diagnostics.errorLogs.map((log) => (
                   <tr key={log._id} style={{ borderBottom: '1px solid #131b2c', color: '#cbd5e1' }}>
                     <td style={{ padding: '10px 14px', maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {log.title || log.fileName || `${log.platform || 'YouTube'} • ${log.quality || '720p'}`}
+                      {log.fileName || log.originalUrl || 'Media Stream'}
                     </td>
                     <td style={{ padding: '10px 14px', color: '#94a3b8' }}>{log.platform || 'General'}</td>
                     <td style={{ padding: '10px 14px', color: '#f87171' }}>

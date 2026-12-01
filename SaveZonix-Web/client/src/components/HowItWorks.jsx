@@ -4,20 +4,20 @@ export default function HowItWorks() {
   const steps = [
     {
       num: '01',
-      title: 'Copy Permitted YouTube URL',
-      desc: 'Copy a YouTube video, Shorts, or playlist link that you own, have permission to save, or is Creative Commons licensed.',
+      title: 'Copy Media URL',
+      desc: 'Grab the link from YouTube, Instagram Reels, TikTok, Vimeo, or any live HLS stream from your browser.',
       icon: ''
     },
     {
       num: '02',
-      title: 'Select Format & Quality',
-      desc: 'Confirm usage permission and choose a resolution or MP3 audio option allowed by your account plan.',
+      title: 'Smart Deep Analysis',
+      desc: 'SaveZonix auto-detects all available resolutions (360p to 4K Ultra-HD), bitrates, audio tracks, and segment playlists.',
       icon: ''
     },
     {
       num: '03',
-      title: 'Save to Your Device',
-      desc: 'Initiate the download directly in your browser within your daily quota limits.',
+      title: '64x Turbo Download',
+      desc: 'Download using up to 64 parallel network chunk connections. Enjoy zero buffering, instant merging, and cinema playback.',
       icon: ''
     }
   ];
@@ -25,16 +25,15 @@ export default function HowItWorks() {
   return (
     <section className="section-container" id="how-it-works">
       <div className="section-header">
-        <span className="section-tag">How It Works</span>
-        <h2 className="section-title">How to Download Permitted YouTube Media</h2>
-        <p className="section-desc">Runs directly in your browser using plan-regulated quotas and quality limits.</p>
+        <span className="section-tag">EFFORTLESS PROCESS</span>
+        <h2 className="section-title">How SaveZonix Works in 3 Steps</h2>
+        <p className="section-desc">Engineered for maximum speed and simplicity. No complex setup or command line required.</p>
       </div>
 
-      <div className="how-it-works-grid">
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}>
         {steps.map((s, idx) => (
           <div
             key={idx}
-            className="how-it-works-card"
             style={{
               background: '#0a0f1d',
               border: '1px solid #1e293b',
@@ -48,7 +47,7 @@ export default function HowItWorks() {
             <div style={{ position: 'absolute', top: '16px', right: '20px', fontSize: '36px', fontWeight: '900', color: 'rgba(56,189,248,0.08)', fontFamily: 'monospace' }}>
               {s.num}
             </div>
-            {s.icon ? <div style={{ fontSize: '36px', marginBottom: '16px' }}>{s.icon}</div> : null}
+            <div style={{ fontSize: '36px', marginBottom: '16px' }}>{s.icon}</div>
             <h3 style={{ fontSize: '18px', fontWeight: '800', color: '#f8fafc', marginBottom: '10px' }}>{s.title}</h3>
             <p style={{ fontSize: '13.5px', color: '#94a3b8', lineHeight: '1.6', margin: 0 }}>{s.desc}</p>
           </div>

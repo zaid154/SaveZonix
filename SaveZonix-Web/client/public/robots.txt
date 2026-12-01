@@ -1,3 +1,0 @@
-# SaveZonix Robots Configuration (Private Mode Default)
-User-agent: *
-Disallow: /

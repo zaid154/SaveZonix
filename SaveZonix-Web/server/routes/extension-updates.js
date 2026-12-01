@@ -1,40 +1,33 @@
 const express = require('express');
 const AppConfig = require('../models/AppConfig');
-const { publicCache } = require('../utils/cache');
-const { escapeXml, sanitizeHttpUrl } = require('../utils/sanitize');
 
 const router = express.Router();
-const DEFAULT_EXT_URL = 'https://savezonix-pro.vercel.app/SaveZonix-Extension.zip';
 
-// GET /api/extension-updates.xml  Chromium Omaha Auto-Update Protocol (cached + XML-escaped)
+// GET /api/extension-updates.xml  Chromium Omaha Auto-Update Protocol
 router.get('/', async (req, res) => {
   try {
-    const xml = await publicCache.getOrLoad(
-      'extension:updates',
-      async () => {
-        const config = await AppConfig.findOne().lean();
-        const version = escapeXml(String(config?.extensionVersion || '2.5.0').replace(/[^\w.-]/g, '').slice(0, 24) || '2.5.0');
-        const safeUrl = sanitizeHttpUrl(config?.extensionDownloadUrl) || DEFAULT_EXT_URL;
-        return `<?xml version="1.0" encoding="UTF-8"?>
+    let config = await AppConfig.findOne();
+    const version = config?.extensionVersion || '2.5.0';
+    const downloadUrl = config?.extensionDownloadUrl || 'https://savezonix-pro.vercel.app/SaveZonix-Extension.zip';
+
+    // Standard Chromium Omaha Protocol XML format
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
   <app appid="savezonix-video-downloader">
-    <updatecheck codebase="${escapeXml(safeUrl)}" version="${version}" status="ok" />
+    <updatecheck codebase="${downloadUrl}" version="${version}" status="ok" />
   </app>
 </gupdate>`;
-      },
-      { ttlMs: 120 * 1000, staleTtlMs: 90 * 1000 }
-    );
 
-    res.set('Content-Type', 'text/xml; charset=utf-8');
+    res.set('Content-Type', 'text/xml');
     return res.send(xml);
-  } catch {
+  } catch (err) {
     const fallbackXml = `<?xml version="1.0" encoding="UTF-8"?>
 <gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
   <app appid="savezonix-video-downloader">
-    <updatecheck codebase="${DEFAULT_EXT_URL}" version="2.5.0" status="ok" />
+    <updatecheck codebase="https://savezonix-pro.vercel.app/SaveZonix-Extension.zip" version="2.5.0" status="ok" />
   </app>
 </gupdate>`;
-    res.set('Content-Type', 'text/xml; charset=utf-8');
+    res.set('Content-Type', 'text/xml');
     return res.send(fallbackXml);
   }
 });

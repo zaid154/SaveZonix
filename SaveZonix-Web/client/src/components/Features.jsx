@@ -7,8 +7,8 @@ const FEATURES = [
         <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
       </svg>
     ),
-    title: 'Multi-Stream Video Retrieval',
-    desc: 'Handles YouTube stream resolution and proxied or direct browser delivery within plan limits.'
+    title: '64-Thread Acceleration',
+    desc: 'Splits direct MP4 and adaptive HLS streams into 64 concurrent micro-ranges for maximum ISP speed saturation.'
   },
   {
     icon: (
@@ -18,8 +18,8 @@ const FEATURES = [
         <line x1="2" y1="21" x2="22" y2="21" />
       </svg>
     ),
-    title: 'Clean Web Utility Interface',
-    desc: 'Preview YouTube metadata and choose supported MP4 or MP3 formats directly in your browser.'
+    title: 'CleanStream Cinema',
+    desc: 'Stream web videos in an ad-free cinema player with CORS bypass proxy, subtitles, and picture-in-picture.'
   },
   {
     icon: (
@@ -27,8 +27,8 @@ const FEATURES = [
         <path d="M19.439 7.85c0-1.571-.9-2.85-2.01-2.85h-1.85a3 3 0 0 0-2.83 2h-1.49a3 3 0 0 0-2.83-2H6.57c-1.11 0-2.01 1.279-2.01 2.85v1.85a3 3 0 0 0 2 2.83v1.49a3 3 0 0 0-2 2.83v1.85c0 1.571.9 2.85 2.01 2.85h1.85a3 3 0 0 0 2.83-2h1.49a3 3 0 0 0 2.83 2h1.85c1.11 0 2.01-1.279 2.01-2.85v-1.85a3 3 0 0 0-2-2.83v-1.49a3 3 0 0 0 2-2.83z" />
       </svg>
     ),
-    title: 'Local Companion Extension',
-    desc: 'Unpacked Chromium extension for non-DRM permitted playback streams on a best-effort basis.'
+    title: 'Chrome Companion Extension',
+    desc: 'Sniff media streams directly from browser network traffic with 1-click handover to your local desktop engine.'
   },
   {
     icon: (
@@ -38,8 +38,8 @@ const FEATURES = [
         <circle cx="18" cy="16" r="3" />
       </svg>
     ),
-    title: 'YouTube Audio Extraction',
-    desc: 'Extract MP3/AAC audio tracks from permitted YouTube videos according to your plan bitrate limits.'
+    title: '320kbps MP3 Extractor',
+    desc: 'Extract studio-grade 320kbps MP3 and AAC audio from music videos and podcasts with lossless FFmpeg.'
   },
   {
     icon: (
@@ -50,8 +50,8 @@ const FEATURES = [
         <path d="M4 4v16" />
       </svg>
     ),
-    title: 'YouTube Playlist Queueing',
-    desc: 'Browse and queue items from permitted YouTube playlists on eligible plans.'
+    title: 'Batch Playlist Studio',
+    desc: 'Download entire YouTube playlists with 1 click. Smart queue manager runs smoothly in the background.'
   },
   {
     icon: (
@@ -60,8 +60,8 @@ const FEATURES = [
         <path d="m9 12 2 2 4-4" />
       </svg>
     ),
-    title: 'Server-Side Stream Muxing',
-    desc: 'Combines video and audio streams on eligible resolutions up to your tier maximum.'
+    title: 'Anti-Corruption Validator',
+    desc: 'Deep binary inspection validates moov, moof, and mdat container atoms so your files never fail to play.'
   }
 ];
 
@@ -69,9 +69,9 @@ export default function Features() {
   return (
     <section className="section-container" id="features">
       <div className="section-header">
-        <span className="section-tag">Features</span>
-        <h2 className="section-title">Everything You Need in a Downloader</h2>
-        <p className="section-desc">Download videos in original resolution, save audio, and enjoy a clean experience.</p>
+        <span className="section-tag">UNMATCHED POWER</span>
+        <h2 className="section-title">Built for Speed, Designed for Creators</h2>
+        <p className="section-desc">Everything you need to capture, remux, and stream media effortlessly.</p>
       </div>
 
       <div className="features-grid">

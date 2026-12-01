@@ -16,17 +16,9 @@ const OtpTokenSchema = new mongoose.Schema({
     type: String,
     default: null
   },
-  resetGrantHash: {
-    type: String,
-    default: null
-  },
-  used: {
-    type: Boolean,
-    default: false
-  },
   type: {
     type: String,
-    enum: ['register', 'reset', 'delete'],
+    enum: ['register', 'reset'],
     required: true
   },
   tempData: {

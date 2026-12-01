@@ -1,37 +1,48 @@
-# Node.js dependencies
-node_modules/
-client/node_modules/
-server/node_modules/
-desktop/node_modules/
-client/dist/
-SaveZonix-Web/client/dist/
-desktop/dist/
+# ─── .NET / C# (SaveZonix-App) ───
+SaveZonix-App/bin/
+SaveZonix-App/obj/
+SaveZonixHost/bin/
+SaveZonixHost/obj/
+SaveZonix-App/.vs/
+SaveZonix-App/publish/
+SaveZonix-App/*.db*
+SaveZonix-App/*.db
+SaveZonix-App/Downloads/
+SaveZonix-App/app_data/
+SaveZonix-App/ffmpeg.exe
+SaveZonix-App/*.exe
+SaveZonix-App/installer/*.exe
+SaveZonix-App/*.zip
 
-# Environment files
-.env
-.env.render
-server/.env
+# ─── Node.js / MERN (SaveZonix-Web) ───
+node_modules/
+SaveZonix-Web/node_modules/
+SaveZonix-Web/client/node_modules/
+SaveZonix-Web/client/dist/
+SaveZonix-Web/server/node_modules/
 SaveZonix-Web/.env
 SaveZonix-Web/server/.env
-*.env.local
-*.env*.local
+SaveZonix-Web/*.exe
+SaveZonix-Web/downloads/*.exe
+SaveZonix-Web/server/ffmpeg.exe
 
-# Downloads & Temp
+# ─── Root Secrets & Sibling Branch Workspace Artifacts ───
+.env
+.env.render
+client/
+server/
+desktop/
 downloads/
-temp/
-*.tmp
 
-# Executables & Binaries
-*.exe
-server/ffmpeg.exe
-*.zip
-!client/public/SaveZonix-Extension.zip
-!SaveZonix-Web/client/public/SaveZonix-Extension.zip
-
-# OS & Editors
+# ─── OS & IDE ───
 .vs/
 .vscode/
-*.suo
 *.user
+*.suo
 Thumbs.db
 .DS_Store
+
+[Bb]in/
+[Oo]bj/
+SaveZonix.Tests/bin/
+SaveZonix.Tests/obj/

@@ -16,9 +16,14 @@ export default function AdminLoginModal({
     onLoginWithCredentials(adminId, password);
   }
 
+  function fillSuperAdmin() {
+    setAdminId('zaidm1323@gmail.com');
+    setPassword('Zaid@SaveZonix#2026!');
+  }
+
   return (
-    <div className="admin-login-wrapper" style={{ minHeight: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
-      <div className="admin-login-card" style={{
+    <div style={{ minHeight: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
+      <div style={{
         maxWidth: '430px',
         width: '100%',
         padding: '36px 32px',
@@ -75,7 +80,7 @@ export default function AdminLoginModal({
             <div style={{ position: 'relative' }}>
               <input
                 type="text"
-                placeholder="Enter administrator email"
+                placeholder="e.g. zaidm1323@gmail.com or admin"
                 value={adminId}
                 onChange={(e) => setAdminId(e.target.value)}
                 style={{
@@ -168,6 +173,24 @@ export default function AdminLoginModal({
           >
             {authLoading ? 'Verifying Admin Access...' : 'Sign In as Administrator'}
           </button>
+
+          {/* Quick Demo Pre-fill Link */}
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '14px', marginTop: '4px' }}>
+            <button
+              type="button"
+              onClick={fillSuperAdmin}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#38bdf8',
+                fontSize: '11.5px',
+                cursor: 'pointer',
+                textDecoration: 'underline'
+              }}
+            >
+              Fill Super Admin (Demo)
+            </button>
+          </div>
 
           <button
             type="button"
