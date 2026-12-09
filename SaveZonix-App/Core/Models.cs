@@ -5,6 +5,7 @@ public class StreamQuality
     public string Resolution { get; set; } = "Unknown";
     public long Bandwidth { get; set; }
     public string Codecs { get; set; } = string.Empty;
+    public string Container { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
     public string AudioUrl { get; set; } = string.Empty;
     public int DurationSeconds { get; set; }
@@ -43,7 +44,8 @@ public class StreamQuality
                 var height = GetHeight(Resolution);
                 if (height > 0)
                 {
-                    string tier = height >= 2160 ? "4K UHD" :
+                    string tier = height >= 4320 ? "8K UHD" :
+                                  height >= 2160 ? "4K UHD" :
                                   height >= 1440 ? "2K QHD" :
                                   height >= 1080 ? "1080p Full HD" :
                                   height >= 720 ? "720p HD" :

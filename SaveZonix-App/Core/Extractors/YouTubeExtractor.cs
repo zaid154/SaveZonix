@@ -77,27 +77,33 @@ public class YouTubeExtractor : IVideoExtractor
                     .FirstOrDefault();
 
                 var allStreams = streamManifest.GetVideoStreams()
-                    .OrderByDescending(s => s.VideoQuality)
-                    .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
+                    .OrderByDescending(s => s.VideoQuality.MaxHeight)
                     .ThenByDescending(s => s.Bitrate)
-                    .GroupBy(s => s.VideoQuality.Label)
+                    .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
+                    .GroupBy(s => s.VideoQuality.MaxHeight > 0 ? s.VideoQuality.MaxHeight.ToString() : s.VideoQuality.Label)
                     .Select(g => g.First())
                     .ToList();
 
                 foreach (var stream in allStreams)
                 {
                     bool isMuxed = stream is MuxedStreamInfo;
-                    var matchingAudio = (!isMuxed && stream.Container == Container.Mp4)
-                        ? (bestMp4Audio ?? bestAnyAudio)
-                        : bestAnyAudio;
+                    var matchingAudio = isMuxed
+                        ? null
+                        : (bestMp4Audio ?? bestAnyAudio);
 
                     long videoBytes = stream.Size.Bytes;
                     long audioBytes = isMuxed ? 0 : (matchingAudio?.Size.Bytes ?? 0);
                     long totalBytes = videoBytes + audioBytes;
+                    string normVCodec = SaveZonix.Core.MediaHelper.NormalizeVideoCodecName(stream.VideoCodec);
+                    string audioCodecTag = isMuxed
+                        ? "AAC"
+                        : (matchingAudio?.Container == Container.Mp4 ? "AAC" : "AAC (256k)");
 
                     result.Qualities.Add(new StreamQuality
                     {
                         Resolution = $"{stream.VideoQuality.Label}",
+                        Codecs = $"{normVCodec} / {audioCodecTag}",
+                        Container = stream.Container.Name,
                         Url = stream.Url,
                         AudioUrl = isMuxed ? string.Empty : (matchingAudio?.Url ?? string.Empty),
                         IsDirectFile = true,

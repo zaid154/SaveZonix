@@ -25,7 +25,7 @@
             <h2>2. How SaveZonix Uses Local Storage</h2>
             <p>We utilize strictly necessary client-side storage mechanisms exclusively for core application functionality:</p>
             <ul>
-                <li><strong>User Preferences:</strong> Remembering your chosen parallel thread count (e.g. 16, 32, 64 workers), theme preferences, and default file-naming structures.</li>
+                <li><strong>User Preferences:</strong> Remembering your chosen parallel thread count (e.g. 16, 64, 128, or 256 workers), theme preferences, and default file-naming structures.</li>
                 <li><strong>Guest Daily Quota:</strong> Storing the daily guest download count locally in <code>localStorage</code> to display your remaining free quota accurately without requiring account creation.</li>
                 <li><strong>Download Buffer State:</strong> Preserving active segment progress during a download session so that network blips can resume without data loss.</li>
             </ul>

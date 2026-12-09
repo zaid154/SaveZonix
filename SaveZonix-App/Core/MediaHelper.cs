@@ -154,29 +154,36 @@ public static class MediaHelper
 
         string ffmpegPath = GetFfmpegPath();
         string ext = Path.GetExtension(outputPath).ToLowerInvariant();
+        string audioExt = Path.GetExtension(audioPath).ToLowerInvariant();
         bool isMp4 = ext is ".mp4" or ".m4v" or ".mov";
+        bool audioNeedsTranscodeForMp4 = isMp4 && (audioExt is ".webm" or ".opus" or ".ogg");
 
-        var fastArgs = new List<string>
+        // When outputting MP4 with a native AAC/M4A/MP4 audio track, stream-copy both tracks losslessly.
+        // Only if no native AAC track exists (e.g. Opus in .webm), transcode audio to AAC 256k while keeping video lossless (-c:v copy).
+        if (!audioNeedsTranscodeForMp4)
         {
-            "-nostdin", "-i", videoPath, "-i", audioPath,
-            "-c", "copy", "-map", "0:v:0", "-map", "1:a:0?"
-        };
-        if (isMp4)
-        {
-            fastArgs.Add("-movflags");
-            fastArgs.Add("+faststart");
+            var fastArgs = new List<string>
+            {
+                "-nostdin", "-i", videoPath, "-i", audioPath,
+                "-c", "copy", "-map", "0:v:0", "-map", "1:a:0?"
+            };
+            if (isMp4)
+            {
+                fastArgs.Add("-movflags");
+                fastArgs.Add("+faststart");
+            }
+            fastArgs.Add("-y");
+            fastArgs.Add(outputPath);
+
+            var fastRes = await RunProcessAsync(ffmpegPath, fastArgs, TimeSpan.FromMinutes(10), ct);
+            if (fastRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
+                return true;
         }
-        fastArgs.Add("-y");
-        fastArgs.Add(outputPath);
-
-        var fastRes = await RunProcessAsync(ffmpegPath, fastArgs, TimeSpan.FromMinutes(10), ct);
-        if (fastRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
-            return true;
 
         var fallbackArgs = new List<string>
         {
             "-nostdin", "-i", videoPath, "-i", audioPath,
-            "-c:v", "copy", "-c:a", isMp4 ? "aac" : "libopus", "-b:a", "192k",
+            "-c:v", "copy", "-c:a", isMp4 ? "aac" : "libopus", "-b:a", "256k",
             "-map", "0:v:0", "-map", "1:a:0?"
         };
         if (isMp4)
@@ -305,10 +312,102 @@ public static class MediaHelper
         return (null, null, null);
     }
 
+    public static string CleanDisplayTitle(string? title, bool stripYouTubeSuffix = true)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return string.Empty;
+        string cleaned = Regex.Replace(title.Trim(), @"^\(\d+\)\s*", "");
+        if (stripYouTubeSuffix)
+        {
+            cleaned = Regex.Replace(cleaned, @"\s*[-–—|•]\s*YouTube(?:\s+Music)?$", "", RegexOptions.IgnoreCase);
+        }
+        cleaned = Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
+        return cleaned;
+    }
+
+    public static string FormatShortResolutionBadge(int height, string? fallbackLabel = null)
+    {
+        if (height >= 4320) return "8K";
+        if (height >= 2160) return "4K";
+        if (height >= 1440) return "2K";
+        if (height >= 1080) return "1080p";
+        if (height >= 720) return "720p";
+        if (height >= 480) return "480p";
+        if (height >= 360) return "360p";
+        if (height > 0) return $"{height}p";
+        return string.IsNullOrWhiteSpace(fallbackLabel) ? "HD" : fallbackLabel.Trim();
+    }
+
+    public static string FormatDatabaseResolutionLabel(int height, string? fallbackLabel = null)
+    {
+        if (height >= 4320) return "4320p (8K)";
+        if (height >= 2160) return "2160p (4K)";
+        if (height >= 1440) return "1440p (2K)";
+        if (height >= 1080) return "1080p";
+        if (height >= 720) return "720p";
+        if (height >= 480) return "480p";
+        if (height >= 360) return "360p";
+        if (height > 0) return $"{height}p";
+        return string.IsNullOrWhiteSpace(fallbackLabel) ? "Original" : fallbackLabel.Trim();
+    }
+
+    private static readonly Regex YtVideoIdExtractRegex = new(@"(?:youtu\.be\/|[?&]v=|\/embed\/|\/v\/|\/shorts\/|\/live\/|\/vi\/)([a-zA-Z0-9_-]{11})", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static string? ExtractYouTubeVideoId(string? urlOrThumb)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrThumb)) return null;
+        string trimmed = urlOrThumb.Trim();
+        if (Regex.IsMatch(trimmed, @"^[a-zA-Z0-9_-]{11}$")) return trimmed;
+        var m = YtVideoIdExtractRegex.Match(trimmed);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// <summary>
+    /// Ensures YouTube watch URLs include the full ?v={videoId} query parameter instead of a bare /watch URL.
+    /// </summary>
+    public static string NormalizeYouTubeSourceUrl(string? url, string? thumbnailUrl = null)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            string? idFromThumbOnly = ExtractYouTubeVideoId(thumbnailUrl);
+            return !string.IsNullOrEmpty(idFromThumbOnly) ? $"https://www.youtube.com/watch?v={idFromThumbOnly}" : string.Empty;
+        }
+
+        string trimmed = url.Trim();
+        bool isYt = trimmed.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
+        if (!isYt) return trimmed;
+
+        string? vid = ExtractYouTubeVideoId(trimmed) ?? ExtractYouTubeVideoId(thumbnailUrl);
+        if (!string.IsNullOrEmpty(vid) && !trimmed.Contains("playlist?", StringComparison.OrdinalIgnoreCase))
+        {
+            if (trimmed.Contains("list=", StringComparison.OrdinalIgnoreCase) &&
+                Regex.Match(trimmed, @"[?&]list=([a-zA-Z0-9_-]+)", RegexOptions.IgnoreCase) is { Success: true } listM)
+            {
+                return $"https://www.youtube.com/watch?v={vid}&list={listM.Groups[1].Value}";
+            }
+            return $"https://www.youtube.com/watch?v={vid}";
+        }
+
+        return trimmed;
+    }
+
+    public static string NormalizeVideoCodecName(string? rawCodec)
+    {
+        if (string.IsNullOrWhiteSpace(rawCodec)) return "H.264";
+        string c = rawCodec.Trim().ToLowerInvariant();
+        if (c.StartsWith("av01") || c == "av1") return "AV1";
+        if (c.StartsWith("vp09") || c.StartsWith("vp9")) return "VP9";
+        if (c.StartsWith("vp08") || c.StartsWith("vp8")) return "VP8";
+        if (c.StartsWith("avc") || c.Contains("264")) return "H.264";
+        if (c.StartsWith("hvc") || c.StartsWith("hev") || c.Contains("265")) return "HEVC";
+        return rawCodec.Split('.')[0].ToUpperInvariant();
+    }
+
     public static string FormatEpisodeTitle(string baseTitle, string? urlOrText)
     {
         if (string.IsNullOrWhiteSpace(baseTitle)) baseTitle = "Video";
-        string cleanBase = Regex.Replace(baseTitle, @"^Watch\s+", "", RegexOptions.IgnoreCase);
+        string cleanBase = CleanDisplayTitle(baseTitle, stripYouTubeSuffix: true);
+        cleanBase = Regex.Replace(cleanBase, @"^Watch\s+", "", RegexOptions.IgnoreCase);
         cleanBase = Regex.Replace(cleanBase, @"\s*[-–—|•/]\s*(?:PixelFlix|Watch Free|Free HD|CleanStream).*$", "", RegexOptions.IgnoreCase).Trim();
         if (string.IsNullOrWhiteSpace(cleanBase)) cleanBase = "Video";
 

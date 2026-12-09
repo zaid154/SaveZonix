@@ -61,10 +61,12 @@ public class HistoryItemEntry
     public string? JobId { get; set; }
     public string PlaylistCode { get; set; } = string.Empty;
     public string Title { get; set; } = string.Empty;
+    public string? PlaylistUrl { get; set; }
     public string Platform { get; set; } = "YouTube";
     public string? ThumbnailUrl { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public long TotalBytes { get; set; }
+    public double LiveSpeedMBps { get; set; }
     public int CompletedCount { get; set; }
     public int FailedCount { get; set; }
     public int TotalVideos { get; set; }
@@ -93,5 +95,7 @@ public class UserDownloadsViewModel
     public int CurrentPage { get; set; } = 1;
     public int TotalPages { get; set; } = 1;
     public int TotalCount { get; set; } = 0;
+    public int RawRecordCount { get; set; } = 0;
+    public int ActiveQueueCount { get; set; } = 0;
     public int PageSize { get; set; } = 15;
 }

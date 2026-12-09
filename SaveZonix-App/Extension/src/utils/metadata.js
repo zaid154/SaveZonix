@@ -4,6 +4,7 @@
     function cleanTitleString(title) {
         if (!title || typeof title !== 'string') return '';
         return title
+            .replace(/^\(\d+\)\s*/, '')
             .replace(/^Watch\s+/i, '')
             .replace(/\s*[-|–—]\s*(Pornhub\.com|Pornhub|XNXX\.COM|XNXX|XVideos\.com|XVideos|OK\.XXX|OKXXX|SpankBang|PixelFlix|YouTube|Instagram|PvrPlay).*$/i, '')
             .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')

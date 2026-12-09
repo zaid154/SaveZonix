@@ -192,9 +192,12 @@
             const adapter = getActiveAdapter();
             if (adapter && adapter.name === 'YouTube' && typeof adapter.extractQueue === 'function') {
                 const queue = adapter.extractQueue();
-                sendResponse({ success: true, queue: queue, count: queue.length });
+                const playlistTitle = typeof adapter.extractPlaylistTitle === 'function'
+                    ? adapter.extractPlaylistTitle(queue[0]?.title || '')
+                    : '';
+                sendResponse({ success: true, queue: queue, playlistTitle: playlistTitle, count: queue.length });
             } else {
-                sendResponse({ success: false, queue: [], count: 0 });
+                sendResponse({ success: false, queue: [], playlistTitle: '', count: 0 });
             }
             return true;
         } else if (req.action === 'fetchInTabContext') {

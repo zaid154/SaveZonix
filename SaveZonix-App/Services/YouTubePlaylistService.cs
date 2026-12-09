@@ -265,7 +265,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                         FormattedDuration = seedDur,
                         ThumbnailUrl = seedVid.Thumbnails.GetWithHighestResolution()?.Url ?? $"https://i.ytimg.com/vi/{seedVid.Id}/hqdefault.jpg",
                         IsAvailable = true,
-                        AvailableQualities = new List<string> { "4K", "2K", "1080p", "720p", "480p", "MP3" },
+                        AvailableQualities = new List<string>(),
                         AvailableFormats = new List<string> { "MP4", "WebM", "MP3", "M4A" }
                     };
                 }
@@ -275,18 +275,19 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                 }
             }
 
-            // Clean title: remove "Mix - " prefix if present so clean song title is displayed
-            string cleanTitle = playlist.Title;
-            if (cleanTitle.StartsWith("Mix - ", StringComparison.OrdinalIgnoreCase))
+            // Preserve real playlist title instead of silently falling back to the first video's title
+            string cleanTitle = SaveZonix.Core.MediaHelper.CleanDisplayTitle(playlist.Title);
+            if (cleanTitle.StartsWith("Mix - ", StringComparison.OrdinalIgnoreCase) && isMix)
             {
-                cleanTitle = cleanTitle.Substring("Mix - ".Length).Trim();
+                string mixSubject = SaveZonix.Core.MediaHelper.CleanDisplayTitle(cleanTitle.Substring("Mix - ".Length));
+                cleanTitle = string.IsNullOrWhiteSpace(mixSubject) ? "YouTube Mix" : $"Mix - {mixSubject}";
             }
 
             var result = new PlaylistInfoResult
             {
                 Success = true,
                 Id = playlist.Id.Value,
-                Title = !string.IsNullOrWhiteSpace(cleanTitle) ? cleanTitle : (seedVideoDto?.Title ?? playlist.Title),
+                Title = !string.IsNullOrWhiteSpace(cleanTitle) ? cleanTitle : (isMix ? "YouTube Mix" : "YouTube Playlist"),
                 Author = seedVideoDto?.Author ?? (playlist.Author?.ChannelTitle ?? "YouTube Creator"),
                 AuthorUrl = playlist.Author?.ChannelUrl ?? "",
                 ThumbnailUrl = seedVideoDto?.ThumbnailUrl ?? (playlist.Thumbnails.GetWithHighestResolution()?.Url ?? $"https://i.ytimg.com/vi/{playlistId}/hqdefault.jpg"),
@@ -427,7 +428,8 @@ public class YouTubePlaylistService : IYouTubePlaylistService
         {
             var manifest = await _youtubeClient.Videos.Streams.GetManifestAsync(videoId, cancellationToken);
             var videoStreams = manifest.GetVideoStreams()
-                .OrderByDescending(s => s.VideoQuality)
+                .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                .ThenByDescending(s => s.Bitrate)
                 .Select(s => s.VideoQuality.Label)
                 .Distinct()
                 .ToList();
@@ -436,17 +438,13 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             {
                 resolutions.AddRange(videoStreams);
             }
-            else
-            {
-                resolutions.AddRange(new[] { "4K", "2K", "1080p", "720p", "480p", "360p" });
-            }
 
             resolutions.Add("Audio Only (HQ MP3 / M4A)");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[YouTube Playlist Service] Quality probe error for {videoId}: {ex.Message}");
-            resolutions.AddRange(new[] { "Best", "4K", "2K", "1080p", "720p", "480p", "360p", "Audio Only" });
+            resolutions.AddRange(new[] { "Auto", "Audio Only" });
         }
 
         return resolutions;
@@ -474,32 +472,32 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             {
                 Index = it.Index > 0 ? it.Index : idx + 1,
                 VideoId = it.Id,
-                Title = it.Title,
+                Title = SaveZonix.Core.MediaHelper.CleanDisplayTitle(it.Title),
                 Author = string.IsNullOrWhiteSpace(it.Author) ? "YouTube" : it.Author,
                 DurationSeconds = durationSec,
                 FormattedDuration = string.IsNullOrWhiteSpace(it.Duration) ? "00:00" : it.Duration,
                 ThumbnailUrl = string.IsNullOrWhiteSpace(it.ThumbnailUrl) ? $"https://i.ytimg.com/vi/{it.Id}/hqdefault.jpg" : it.ThumbnailUrl,
                 IsAvailable = true,
-                AvailableQualities = new List<string> { "4K", "2K", "1080p", "720p", "480p", "MP3" },
+                AvailableQualities = new List<string>(),
                 AvailableFormats = new List<string> { "MP4", "WebM", "MP3", "M4A" }
             };
         }).ToList();
 
-        string cleanTitle = (request.Title ?? "YouTube Mix (Active Tab)").Trim();
-        if (cleanTitle.StartsWith("Mix - ", StringComparison.OrdinalIgnoreCase))
-        {
-            cleanTitle = cleanTitle.Substring("Mix - ".Length).Trim();
-        }
-
         var isMix = (request.Url ?? "").Contains("list=RD", StringComparison.OrdinalIgnoreCase) ||
                     (request.Url ?? "").Contains("start_radio=1", StringComparison.OrdinalIgnoreCase);
+
+        string cleanTitle = SaveZonix.Core.MediaHelper.CleanDisplayTitle(request.Title);
+        if (string.IsNullOrWhiteSpace(cleanTitle))
+        {
+            cleanTitle = isMix ? "YouTube Mix" : "YouTube Playlist";
+        }
 
         var firstVid = videos.FirstOrDefault();
         var result = new PlaylistInfoResult
         {
             Success = true,
             Id = key,
-            Title = !string.IsNullOrWhiteSpace(cleanTitle) ? cleanTitle : (firstVid?.Title ?? "YouTube Mix"),
+            Title = cleanTitle,
             Author = firstVid?.Author ?? (request.Author ?? "YouTube Mix"),
             ThumbnailUrl = firstVid?.ThumbnailUrl ?? "",
             VideoCount = videos.Count,
@@ -564,7 +562,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             FormattedDuration = FormatDuration(video.Duration),
             ThumbnailUrl = thumb,
             IsAvailable = true,
-            AvailableQualities = new List<string> { "4K", "2K", "1080p", "720p", "480p", "MP3" },
+            AvailableQualities = new List<string>(),
             AvailableFormats = new List<string> { "MP4", "WebM", "MP3", "M4A" }
         };
     }

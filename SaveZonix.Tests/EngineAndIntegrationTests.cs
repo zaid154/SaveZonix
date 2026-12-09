@@ -5,10 +5,13 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -380,5 +383,74 @@ public class EngineAndIntegrationTests
             videoIds = new[] { "dQw4w9WgXcQ" }
         });
         Assert.Equal(HttpStatusCode.Forbidden, playlistVipGate.StatusCode);
+
+        var homeRes = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, homeRes.StatusCode);
+        string homeHtml = await homeRes.Content.ReadAsStringAsync();
+        Assert.Contains($"App v{AppConstants.AppVersion} (Desktop Engine)", homeHtml);
+        Assert.DoesNotContain("v@SaveZonix", homeHtml);
+        Assert.Contains("/Legal/AcceptableUse", homeHtml);
+        Assert.Contains("256-Thread Engine", homeHtml);
+        Assert.Contains("engine-specs-grid", homeHtml);
+        Assert.Contains("navActiveDownloadsBadge", homeHtml);
+
+        var playlistRes = await client.GetAsync("/playlist");
+        Assert.Equal(HttpStatusCode.OK, playlistRes.StatusCode);
+        string playlistHtml = await playlistRes.Content.ReadAsStringAsync();
+        Assert.Contains("8K Ultra HD (4320p)", playlistHtml);
+        Assert.Contains("id=\"btnOpenGlobalFolder\"", playlistHtml);
+        Assert.Contains("href=\"/Account/Downloads\"", playlistHtml);
+
+        var downloadsRes = await client.GetAsync("/Account/Downloads");
+        Assert.Equal(HttpStatusCode.OK, downloadsRes.StatusCode);
+        string downloadsHtml = await downloadsRes.Content.ReadAsStringAsync();
+        Assert.Contains("min-width: 1080px", downloadsHtml);
+
+        var unauthAdminRes = await client.GetAsync("/Admin");
+        Assert.Equal(HttpStatusCode.Redirect, unauthAdminRes.StatusCode);
+
+        var deniedRes = await client.GetAsync("/Account/AccessDenied");
+        Assert.Equal(HttpStatusCode.Forbidden, deniedRes.StatusCode);
+
+        // Verify AccountController.Profile and AdminController.Index handle valid claims & offline DB without crashing
+        using var scope = factory.Services.CreateScope();
+        var historySvc = scope.ServiceProvider.GetRequiredService<IDownloadHistoryService>();
+        var adminSettingsSvc = scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
+        var analyticsSvc = scope.ServiceProvider.GetRequiredService<IDownloadAnalyticsService>();
+        var queueMgr = scope.ServiceProvider.GetRequiredService<IPlaylistQueueManager>();
+
+        var adminPrincipal = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, "admin-test-id"),
+            new Claim(ClaimTypes.Name, "Test Admin"),
+            new Claim(ClaimTypes.Email, "admin@example.com"),
+            new Claim(ClaimTypes.Role, "Admin")
+        }, "TestScheme"));
+
+        var accountController = new StreamHelper.Controllers.AccountController(
+            mongoDb: null,
+            downloadHistoryService: historySvc,
+            adminSettingsService: adminSettingsSvc,
+            analyticsService: analyticsSvc,
+            queueManager: queueMgr)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = adminPrincipal }
+            }
+        };
+        var profileResult = await accountController.Profile() as ViewResult;
+        Assert.NotNull(profileResult);
+
+        var adminController = new SaveZonix.Controllers.AdminController(
+            adminSettingsSvc, analyticsSvc, historySvc, queueMgr)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = adminPrincipal }
+            }
+        };
+        var adminResult = await adminController.Index() as ViewResult;
+        Assert.NotNull(adminResult);
     }
 }

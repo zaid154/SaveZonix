@@ -862,6 +862,22 @@
     transition: all 0.15s ease;
 }
 
+.q-chip.q-chip-checking {
+    background: rgba(148, 163, 184, 0.08);
+    border-color: rgba(148, 163, 184, 0.22);
+    color: #94a3b8;
+    font-style: italic;
+}
+
+.q-chip.q-chip-8k {
+    background: rgba(244, 63, 94, 0.16);
+    border-color: rgba(244, 63, 94, 0.5);
+    color: #fda4af;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    box-shadow: 0 0 8px rgba(244, 63, 94, 0.16);
+}
+
 .q-chip.q-chip-4k {
     background: rgba(245, 158, 11, 0.14);
     border-color: rgba(245, 158, 11, 0.45);

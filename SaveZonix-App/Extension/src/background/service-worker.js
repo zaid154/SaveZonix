@@ -698,6 +698,15 @@ async function resolvePageForDashboard(pageUrl) {
 }
 
 // âââ TAB LIFECYCLE MANAGEMENT âââââââââââââââââââââââââââââââââââââââââââââ
+function cleanTabTitleString(rawTitle) {
+    return String(rawTitle || '')
+        .replace(/^(?:\(\d+\)\s*)+/, '')
+        .replace(/^Watch\s+/i, '')
+        .replace(/\s*[-|–—]\s*(Pornhub\.com|Pornhub|XNXX\.COM|XNXX|XVideos\.com|XVideos|PixelFlix|YouTube|Instagram|PvrPlay).*$/i, '')
+        .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+        .trim();
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     await ensureSessionStateLoaded();
     if (changeInfo.status === 'loading') {
@@ -711,11 +720,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     }
 
     if (tab.title) {
-        let clean = tab.title
-            .replace(/^Watch\s+/i, '')
-            .replace(/\s*[-|–—]\s*(Pornhub\.com|Pornhub|XNXX\.COM|XNXX|XVideos\.com|XVideos|PixelFlix|YouTube|Instagram|PvrPlay).*$/i, '')
-            .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
-            .trim();
+        const clean = cleanTabTitleString(tab.title);
         if (clean && clean.length > 2) {
             tabTitles[tabId] = clean;
             persistSessionState();
@@ -845,11 +850,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
         return false;
     } else if (req.action === 'updateTabTitle') {
         if (tabId > 0 && req.title) {
-            let clean = req.title
-                .replace(/^Watch\s+/i, '')
-                .replace(/\s*[-|–—]\s*(Pornhub\.com|Pornhub|XNXX\.COM|XNXX|XVideos\.com|XVideos|PixelFlix|YouTube|Instagram|PvrPlay).*$/i, '')
-                .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
-                .trim();
+            const clean = cleanTabTitleString(req.title);
             if (clean && clean.length > 2) {
                 ensureSessionStateLoaded().then(() => {
                     tabTitles[tabId] = clean;

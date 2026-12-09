@@ -6,6 +6,7 @@ using SaveZonix.Models;
 using YoutubeExplode;
 using YoutubeExplode.Common;
 using YoutubeExplode.Videos.Streams;
+using Zonix.Core;
 
 namespace SaveZonix.Services;
 
@@ -553,19 +554,28 @@ public class PlaylistQueueManager : IPlaylistQueueManager
     {
         string newJobId = "job_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" + Guid.NewGuid().ToString("N")[..8];
         string resolvedCode = defaultCode;
-        string title = defaultTitle;
+        string title = MediaHelper.CleanDisplayTitle(defaultTitle);
+        if (string.IsNullOrWhiteSpace(title)) title = "YouTube Playlist";
 
         var first = histories.First();
         if (!string.IsNullOrEmpty(first.DownloadStrategy) && first.DownloadStrategy.StartsWith("Playlist:", StringComparison.OrdinalIgnoreCase))
         {
             var parts = first.DownloadStrategy.Substring("Playlist:".Length).Split('•');
             if (parts.Length > 0 && !string.IsNullOrWhiteSpace(parts[0])) resolvedCode = parts[0].Trim();
-            if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1])) title = parts[1].Trim();
+            if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+            {
+                string parsedTitle = MediaHelper.CleanDisplayTitle(parts[1]);
+                if (!string.IsNullOrWhiteSpace(parsedTitle)) title = parsedTitle;
+            }
         }
         else if (title.Contains('•'))
         {
             var titleParts = title.Split('•');
-            if (titleParts.Length > 1 && !string.IsNullOrWhiteSpace(titleParts[1])) title = titleParts[1].Trim();
+            if (titleParts.Length > 1 && !string.IsNullOrWhiteSpace(titleParts[1]))
+            {
+                string parsedTitle = MediaHelper.CleanDisplayTitle(titleParts[1]);
+                if (!string.IsNullOrWhiteSpace(parsedTitle)) title = parsedTitle;
+            }
         }
 
         string baseDownloads = GetDownloadsDirectory();
@@ -654,7 +664,10 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             ? request.OutputFolder
             : GetDownloadsDirectory();
 
-        string safePlaylistTitle = SanitizeFileName(request.PlaylistTitle);
+        string cleanPlaylistTitle = MediaHelper.CleanDisplayTitle(request.PlaylistTitle);
+        if (string.IsNullOrWhiteSpace(cleanPlaylistTitle)) cleanPlaylistTitle = "YouTube Playlist";
+
+        string safePlaylistTitle = SanitizeFileName(cleanPlaylistTitle);
         string playlistFolder = Path.Combine(baseDownloads, safePlaylistTitle);
         if (!Directory.Exists(playlistFolder))
         {
@@ -672,6 +685,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 string thumb = !string.IsNullOrWhiteSpace(v.ThumbnailUrl)
                     ? v.ThumbnailUrl
                     : (!string.IsNullOrWhiteSpace(v.VideoId) ? $"https://i.ytimg.com/vi/{v.VideoId}/hqdefault.jpg" : "");
+                string cleanItemTitle = MediaHelper.CleanDisplayTitle(v.Title);
 
                 items.Add(new PlaylistItemDownloadState
                 {
@@ -679,7 +693,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     VideoId = v.VideoId,
                     Index = v.Index,
                     SubId = $"{playlistCode} #{v.Index:D2}",
-                    Title = v.Title,
+                    Title = cleanItemTitle,
                     ThumbnailUrl = thumb,
                     FormattedDuration = v.FormattedDuration,
                     Quality = request.Quality,
@@ -715,7 +729,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         {
             JobId = jobId,
             PlaylistCode = playlistCode,
-            PlaylistTitle = request.PlaylistTitle,
+            PlaylistTitle = cleanPlaylistTitle,
             PlaylistUrl = request.PlaylistUrl,
             UserId = userId,
             UserEmail = userEmail,
@@ -858,7 +872,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     try
                     {
                         var video = await GetVideoMetadataWithRetryAsync(item.VideoId, ct);
-                        if (string.IsNullOrWhiteSpace(item.Title)) item.Title = video.Title;
+                        if (string.IsNullOrWhiteSpace(item.Title)) item.Title = MediaHelper.CleanDisplayTitle(video.Title);
                         if (string.IsNullOrWhiteSpace(item.ThumbnailUrl)) item.ThumbnailUrl = video.Thumbnails.GetWithHighestResolution()?.Url ?? $"https://i.ytimg.com/vi/{video.Id}/hqdefault.jpg";
                         if (item.DurationSeconds <= 0) item.DurationSeconds = (int)(video.Duration?.TotalSeconds ?? 0);
                         if (string.IsNullOrWhiteSpace(item.FormattedDuration) || item.FormattedDuration == "00:00")
@@ -882,6 +896,11 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             {
                 item.Format = "MP3";
             }
+
+            string cleanItemDisplay = MediaHelper.CleanDisplayTitle(item.Title);
+            if (!string.IsNullOrWhiteSpace(cleanItemDisplay)) item.Title = cleanItemDisplay;
+            if (string.IsNullOrWhiteSpace(item.ThumbnailUrl) && !string.IsNullOrWhiteSpace(item.VideoId))
+                item.ThumbnailUrl = $"https://i.ytimg.com/vi/{item.VideoId}/hqdefault.jpg";
 
             string safeTitle = SanitizeFileName(item.Title);
             string ext = item.Format.ToLowerInvariant() switch
@@ -915,7 +934,8 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             item.TaskId, job.UserId, job.UserEmail, job.UserName ?? "Guest",
                             pageUrl, item.Title, outFileName, item.ThumbnailUrl,
                             "YouTube", isAudioOnly ? "Audio" : "Video",
-                            item.Format.ToUpperInvariant(), item.Quality, "H.264 / AAC",
+                            item.Format.ToUpperInvariant(), item.Quality,
+                            isAudioOnly ? (item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase) ? "AAC 256k" : "MP3 320k") : "Probing...",
                             item.DurationSeconds, 0, 4, groupStrategy);
                     }
                     catch { }
@@ -936,14 +956,22 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     double lastSeconds = 0;
                     object progressLock = new();
 
+                    int resolvedVideoHeight = 0;
+                    string resolvedAudioCodecLabel = item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase) ? "AAC" : "MP3";
                     if (isAudioOnly)
                     {
+                        bool isM4a = item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase);
+                        item.ResolvedQuality = isM4a ? "Audio M4A" : "Audio MP3";
+                        item.ResolvedCodec = isM4a ? "AAC 256k" : "MP3 320k";
                         item.Status = "⚡ Turbo Downloading Audio Track...";
                         var audioStreams = manifest.GetAudioOnlyStreams().ToList();
                         IStreamInfo? audioStream = null;
                         if (item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase))
                         {
-                            audioStream = audioStreams.FirstOrDefault(s => s.Container == YoutubeExplode.Videos.Streams.Container.Mp4);
+                            audioStream = audioStreams
+                                .Where(s => s.Container == YoutubeExplode.Videos.Streams.Container.Mp4)
+                                .OrderByDescending(s => s.Bitrate)
+                                .FirstOrDefault();
                         }
                         audioStream ??= audioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault();
                         if (audioStream == null)
@@ -1012,30 +1040,34 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
                         IVideoStreamInfo? SelectBestMatchingVideo(int? requestedHeight)
                         {
+                            // Always prioritize 1) Resolution height descending and 2) Bitrate descending BEFORE preferred container
+                            // so high-bitrate VP9 4K/8K (~17-25 Mbps) beats lower-bitrate AV1 (~7-12 Mbps).
                             if (requestedHeight.HasValue)
                             {
                                 return allVideoStreams
                                     .Where(s => s.VideoQuality.MaxHeight == requestedHeight.Value)
-                                    .OrderByDescending(s => s.Container == preferredContainer ? 1 : 0)
-                                    .ThenByDescending(s => s.Bitrate)
+                                    .OrderByDescending(s => s.Bitrate)
+                                    .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
                                     .FirstOrDefault()
                                     ?? allVideoStreams
                                         .Where(s => s.VideoQuality.MaxHeight <= requestedHeight.Value)
                                         .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                                        .ThenByDescending(s => s.Bitrate)
                                         .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
                                         .FirstOrDefault();
                             }
 
                             return allVideoStreams
                                 .OrderByDescending(s => s.VideoQuality.MaxHeight)
-                                .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
                                 .ThenByDescending(s => s.Bitrate)
+                                .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
                                 .FirstOrDefault();
                         }
 
                         int? parsedTargetHeight = item.Quality.Trim().ToUpperInvariant() switch
                         {
-                            "BEST" => null,
+                            "BEST" or "HIGHEST" or "AUTO" => null,
+                            "8K" or "4320P" or "4320" => 4320,
                             "4K" or "2160P" or "2160" => 2160,
                             "2K" or "1440P" or "1440" => 1440,
                             "1080P" or "1080" => 1080,
@@ -1046,12 +1078,17 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                         };
 
                         IVideoStreamInfo? videoStream = SelectBestMatchingVideo(parsedTargetHeight)
-                            ?? manifest.GetMuxedStreams().OrderByDescending(s => s.VideoQuality).FirstOrDefault();
+                            ?? manifest.GetMuxedStreams().OrderByDescending(s => s.VideoQuality).ThenByDescending(s => s.Bitrate).FirstOrDefault();
 
                         if (videoStream == null)
                         {
                             throw new Exception("No suitable video stream found.");
                         }
+
+                        resolvedVideoHeight = videoStream.VideoQuality.MaxHeight;
+                        item.ResolvedQuality = MediaHelper.FormatShortResolutionBadge(resolvedVideoHeight, videoStream.VideoQuality.Label);
+                        item.ResolvedCodec = MediaHelper.NormalizeVideoCodecName(videoStream.VideoCodec);
+                        resolvedAudioCodecLabel = preferWebM ? "Opus" : "AAC";
 
                         if (videoStream is MuxedStreamInfo muxed && (!preferWebM || muxed.Container == Container.WebM))
                         {
@@ -1091,10 +1128,15 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                         else
                         {
                             var allAudioStreams = manifest.GetAudioOnlyStreams().ToList();
-                            var audioStream = allAudioStreams
-                                .OrderByDescending(s => s.Container == preferredContainer ? 1 : 0)
-                                .ThenByDescending(s => s.Bitrate)
-                                .FirstOrDefault();
+                            // When MP4 output is requested, pair with highest-bitrate native AAC (.mp4) audio stream first;
+                            // fall back to best Opus/WebM (transcoded to AAC 256k on remux) only if no native AAC exists.
+                            var audioStream = (!preferWebM
+                                    ? allAudioStreams.Where(s => s.Container == Container.Mp4).OrderByDescending(s => s.Bitrate).FirstOrDefault()
+                                    : allAudioStreams.Where(s => s.Container == Container.WebM).OrderByDescending(s => s.Bitrate).FirstOrDefault())
+                                ?? allAudioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault();
+                            resolvedAudioCodecLabel = preferWebM
+                                ? (audioStream?.Container == Container.WebM ? "Opus" : "AAC")
+                                : (audioStream?.Container == Container.Mp4 ? "AAC" : "AAC (256k)");
 
                             string vExt = videoStream.Container == Container.WebM ? ".webm" : ".mp4";
                             string aExt = audioStream?.Container == Container.Mp4 ? ".mp4" : ".webm";
@@ -1204,6 +1246,26 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     item.DurationSecondsTaken = Math.Round(totalSeconds, 1);
                     item.AverageSpeedMBps = avgSpeed;
 
+                    MediaValidationResult? probedMedia = null;
+                    try
+                    {
+                        probedMedia = await MediaValidator.ValidateMediaFileAsync(finalDestination, item.DurationSeconds, item.Format, requireAudio: false);
+                        if (probedMedia.Height > 0 && !isAudioOnly)
+                        {
+                            resolvedVideoHeight = probedMedia.Height;
+                            item.ResolvedQuality = MediaHelper.FormatShortResolutionBadge(probedMedia.Height, probedMedia.Resolution);
+                        }
+                        if (!string.IsNullOrWhiteSpace(probedMedia.VideoCodec) && probedMedia.VideoCodec != "None" && !isAudioOnly)
+                        {
+                            item.ResolvedCodec = MediaHelper.NormalizeVideoCodecName(probedMedia.VideoCodec);
+                        }
+                        if (!string.IsNullOrWhiteSpace(probedMedia.AudioCodec) && probedMedia.AudioCodec != "None")
+                        {
+                            resolvedAudioCodecLabel = probedMedia.AudioCodec.ToUpperInvariant();
+                        }
+                    }
+                    catch { }
+
                     using (var scope = _scopeFactory.CreateScope())
                     {
                         var historyService = scope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
@@ -1211,9 +1273,22 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                         {
                             try
                             {
+                                string resolvedDbQuality = !isAudioOnly && resolvedVideoHeight > 0
+                                    ? MediaHelper.FormatDatabaseResolutionLabel(resolvedVideoHeight, item.ResolvedQuality)
+                                    : (!string.IsNullOrWhiteSpace(item.ResolvedQuality) ? item.ResolvedQuality : (item.Quality ?? "Best"));
+                                string resolvedDbCodec = !string.IsNullOrWhiteSpace(item.ResolvedCodec)
+                                    ? (isAudioOnly ? item.ResolvedCodec : $"{item.ResolvedCodec} / {resolvedAudioCodecLabel}")
+                                    : "H.264 / AAC";
+                                string avSummary = !string.IsNullOrWhiteSpace(resolvedDbQuality) && !string.IsNullOrWhiteSpace(resolvedDbCodec)
+                                    ? $"{item.SubId} • {resolvedDbQuality} • {resolvedDbCodec} • {item.Format}"
+                                    : $"{item.SubId} • {item.Quality} • {item.Format}";
+                                double probedDur = (probedMedia != null && probedMedia.ProbedDurationSeconds > 0)
+                                    ? probedMedia.ProbedDurationSeconds
+                                    : item.DurationSeconds;
                                 await historyService.MarkCompletedWithValidationAsync(
                                     item.TaskId, finalSize, avgSpeed, item.PeakSpeedMBps > 0 ? item.PeakSpeedMBps : avgSpeed, totalSeconds,
-                                    "Passed", $"{item.SubId} saved and verified on disk", item.DurationSeconds, $"{item.SubId} • {item.Quality} • {item.Format}");
+                                    "Passed", $"{item.SubId} saved and verified on disk", probedDur, avSummary,
+                                    resolvedDbQuality, resolvedDbCodec);
                             }
                             catch { }
                         }
@@ -1318,8 +1393,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             job.ActiveCount = active;
             job.QueuedCount = queued;
 
-            double sumPercent = itemsSnapshot.Sum(i => i.Percentage);
-            double overallPct = total > 0 ? Math.Round(sumPercent / total, 1) : 0;
+            double overallPct = total > 0 ? Math.Round((double)completed / total * 100.0, 1) : 0;
             if (double.IsNaN(overallPct) || double.IsInfinity(overallPct) || overallPct < 0) overallPct = 0;
             job.OverallPercentage = overallPct;
 

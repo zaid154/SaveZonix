@@ -100,6 +100,8 @@ public class PlaylistItemDownloadState
     public string FormattedDuration { get; set; } = "00:00";
     public int DurationSeconds { get; set; }
     public string Quality { get; set; } = "Best";
+    public string ResolvedQuality { get; set; } = string.Empty;
+    public string ResolvedCodec { get; set; } = string.Empty;
     public string Format { get; set; } = "MP4";
     public bool NumberPrefix { get; set; } = true;
     public string OutputFileName { get; set; } = string.Empty;

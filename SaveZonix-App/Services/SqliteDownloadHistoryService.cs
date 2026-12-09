@@ -177,15 +177,15 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
                     UserId = userId,
                     UserEmail = userEmail,
                     UserName = userName,
-                    OriginalUrl = SanitizeUrl(originalUrl),
+                    OriginalUrl = SanitizeUrl(SaveZonix.Core.MediaHelper.NormalizeYouTubeSourceUrl(originalUrl, thumbnailUrl)),
                     Title = title,
                     FileName = fileName,
                     ThumbnailUrl = thumbnailUrl,
                     Platform = platform,
                     MediaType = mediaType,
                     Format = format,
-                    Quality = quality,
-                    Codec = codec ?? "H.264 / AAC",
+                    Quality = string.IsNullOrWhiteSpace(quality) ? "Auto" : quality,
+                    Codec = string.IsNullOrWhiteSpace(codec) ? "Probing..." : codec,
                     DurationSeconds = durationSeconds,
                     FileSize = estimatedBytes,
                     ThreadsUsed = threads,
@@ -249,7 +249,7 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
             item.UpdatedAt = DateTime.UtcNow;
         });
 
-    public Task MarkCompletedWithValidationAsync(string taskId, long finalSize, double avgSpeed, double peakSpeed, double totalSeconds, string validationStatus, string validationDetails, double probedDuration, string audioVideoDetails) =>
+    public Task MarkCompletedWithValidationAsync(string taskId, long finalSize, double avgSpeed, double peakSpeed, double totalSeconds, string validationStatus, string validationDetails, double probedDuration, string audioVideoDetails, string? resolvedQuality = null, string? resolvedCodec = null) =>
         MutateDownloadAsync(taskId, item =>
         {
             item.Status = DownloadStatus.Completed;
@@ -258,6 +258,10 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
                 item.FileSize = finalSize;
                 item.DownloadedBytes = finalSize;
             }
+            if (!string.IsNullOrWhiteSpace(resolvedQuality))
+                item.Quality = resolvedQuality;
+            if (!string.IsNullOrWhiteSpace(resolvedCodec))
+                item.Codec = resolvedCodec;
             item.AverageSpeedMBps = ClampFiniteSpeed(avgSpeed);
             item.PeakSpeedMBps = ClampFiniteSpeed(peakSpeed);
             item.DownloadDurationSeconds = ClampFiniteSpeed(totalSeconds);

@@ -86,11 +86,68 @@
         }
     }
 
+    function stripYtTitleNoise(raw) {
+        if (!raw || typeof raw !== 'string') return '';
+        return raw
+            .replace(/^\(\d+\)\s*/, '')
+            .replace(/\s*[-–—|•]\s*YouTube(?:\s+Music)?$/i, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+    }
+
     const YouTubeAdapter = {
         name: 'YouTube',
 
         matches(hostname) {
             return hostname.includes('youtube.com') || hostname.includes('youtu.be');
+        },
+
+        extractPlaylistTitle(videoFallbackTitle = '') {
+            try {
+                // 1. Live playlist panel header (watch?v=...&list=...) or dedicated /playlist page header
+                const plSelectors = [
+                    'ytd-playlist-panel-renderer #header-description h3 yt-formatted-string',
+                    'ytd-playlist-panel-renderer #header-description h3 a',
+                    'ytd-playlist-panel-renderer #header-description h3',
+                    'ytd-playlist-panel-renderer .header .title',
+                    'ytd-playlist-header-renderer h1 yt-formatted-string',
+                    'ytd-playlist-header-renderer yt-dynamic-sizing-formatted-string#text',
+                    'h1.ytd-playlist-header-renderer',
+                    'yt-page-header-renderer h1'
+                ];
+                for (const sel of plSelectors) {
+                    const el = document.querySelector(sel);
+                    const txt = stripYtTitleNoise((el?.innerText || el?.textContent || '').trim());
+                    if (txt && txt.length > 1 && txt.toLowerCase() !== 'youtube') {
+                        return txt;
+                    }
+                }
+
+                // 2. Fallback: ytInitialData embedded playlist metadata
+                const scripts = Array.from(document.querySelectorAll('script'));
+                for (const s of scripts) {
+                    const t = s.textContent || '';
+                    if (!t.includes('ytInitialData')) continue;
+                    const data = extractBalancedJsonObject(t, 'ytInitialData');
+                    if (data) {
+                        const panelTitle = data?.contents?.twoColumnWatchNextResults?.playlist?.playlist?.title;
+                        const headerTitle = data?.header?.playlistHeaderRenderer?.title?.simpleText
+                            || data?.header?.playlistHeaderRenderer?.title?.runs?.map(r => r.text).join('')
+                            || data?.header?.pageHeaderRenderer?.pageTitle;
+                        const raw = stripYtTitleNoise(panelTitle || headerTitle || '');
+                        if (raw && raw.length > 1) return raw;
+                    }
+                }
+            } catch { }
+
+            const urlParams = new URLSearchParams(window.location.search);
+            const listId = urlParams.get('list') || '';
+            const isMix = listId.startsWith('RD') || window.location.search.includes('start_radio=1');
+            if (isMix) {
+                const cleanVid = stripYtTitleNoise(videoFallbackTitle);
+                return cleanVid ? `Mix - ${cleanVid}` : 'YouTube Mix';
+            }
+            return 'YouTube Playlist';
         },
 
         extractMetadata() {
@@ -113,21 +170,18 @@
                 '.ytp-title-link'
             );
             if (titleEl && (titleEl.innerText || titleEl.textContent)?.trim()) {
-                title = (titleEl.innerText || titleEl.textContent).trim();
+                title = stripYtTitleNoise(titleEl.innerText || titleEl.textContent);
             }
             if (!title) {
                 const metaTitle = document.querySelector('meta[name="title"]')?.content ||
                     document.querySelector('meta[property="og:title"]')?.content ||
                     document.querySelector('meta[name="twitter:title"]')?.content;
                 if (metaTitle && metaTitle.trim() && metaTitle.trim() !== 'YouTube') {
-                    title = metaTitle.trim();
+                    title = stripYtTitleNoise(metaTitle);
                 }
             }
             if (!title && document.title) {
-                const cleanDocTitle = document.title
-                    .replace(/^\(\d+\)\s*/, '')
-                    .replace(/\s*[-–—|•]\s*YouTube.*$/i, '')
-                    .trim();
+                const cleanDocTitle = stripYtTitleNoise(document.title);
                 if (cleanDocTitle && cleanDocTitle !== 'YouTube') {
                     title = cleanDocTitle;
                 }
@@ -256,15 +310,17 @@
                 }
             } catch { }
 
-            const cleanTitle = title || 'YouTube Video';
-            const finalTitle = title || 'YouTube Video';
+            const cleanTitle = stripYtTitleNoise(title) || 'YouTube Video';
+            const finalTitle = cleanTitle;
             const thumbnail = videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '';
+            const playlistTitle = isPlaylist ? this.extractPlaylistTitle(cleanTitle) : '';
 
             return {
                 platform: 'YouTube',
                 showName: cleanTitle,
                 subtitle: channel,
                 title: finalTitle,
+                playlistTitle: playlistTitle,
                 thumbnail: thumbnail,
                 videoId: videoId,
                 listId: listId,
@@ -302,7 +358,7 @@
                             } catch { }
                         }
 
-                        const title = titleEl ? (titleEl.textContent || titleEl.innerText || '').trim() : '';
+                        const title = stripYtTitleNoise(titleEl ? (titleEl.textContent || titleEl.innerText || '') : '');
                         const author = bylineEl ? (bylineEl.textContent || bylineEl.innerText || '').trim() : '';
                         const duration = lengthEl ? (lengthEl.textContent || lengthEl.innerText || '').trim() : '';
                         let thumbnail = thumbImg ? (thumbImg.src || thumbImg.currentSrc) : '';
@@ -330,15 +386,15 @@
                     for (const s of scripts) {
                         const t = s.textContent || '';
                         if (t.includes('playlistPanelVideoRenderer')) {
-                            const m = t.match(/ytInitialData\s*=\s*({.+?});/) || t.match(/var ytInitialData\s*=\s*({.+?});/);
-                            if (m) {
-                                const data = JSON.parse(m[1]);
+                            const data = extractBalancedJsonObject(t, 'ytInitialData');
+                            if (data) {
                                 const plContents = data?.contents?.twoColumnWatchNextResults?.playlist?.playlist?.contents;
                                 if (Array.isArray(plContents)) {
                                     plContents.forEach((entry, idx) => {
                                         const ren = entry?.playlistPanelVideoRenderer;
                                         if (ren && ren.videoId) {
-                                            const vidTitle = ren.title?.simpleText || (ren.title?.runs && ren.title.runs[0]?.text) || 'Video';
+                                            const rawVidTitle = ren.title?.simpleText || (ren.title?.runs && ren.title.runs[0]?.text) || 'Video';
+                                            const vidTitle = stripYtTitleNoise(rawVidTitle) || 'Video';
                                             const vidAuthor = ren.shortBylineText?.simpleText || (ren.shortBylineText?.runs && ren.shortBylineText.runs[0]?.text) || 'YouTube';
                                             // Duration: Check thumbnailOverlays first (YouTube Mix), then lengthText (regular playlists)
                                             let vidDur = '00:00';

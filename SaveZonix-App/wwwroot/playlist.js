@@ -603,8 +603,24 @@
         btnDownloadAll.addEventListener('click', downloadAllVideos);
 
         // Queue dock actions (safe if elements are absent)
-        if (btnOpenFolder) btnOpenFolder.addEventListener('click', openDownloadsFolder);
-        if (btnOpenGlobalFolder) btnOpenGlobalFolder.addEventListener('click', openDownloadsFolder);
+        if (btnOpenFolder) btnOpenFolder.addEventListener('click', (e) => openDownloadsFolder(e, false));
+        if (btnOpenGlobalFolder) {
+            btnOpenGlobalFolder.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (shortcutsPopup) shortcutsPopup.classList.remove('show');
+                document.querySelectorAll('.row-overflow-menu.show').forEach(m => m.classList.remove('show'));
+                try {
+                    const isLocalDesktop = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+                    if (isLocalDesktop) {
+                        fetch('/api/open-folder', { method: 'POST', keepalive: true }).catch(() => {});
+                    }
+                } catch { }
+                // Allow anchor navigation to /Account/Downloads directly
+                if (btnOpenGlobalFolder.tagName !== 'A') {
+                    window.location.href = '/Account/Downloads';
+                }
+            });
+        }
         if (btnCancelBatch) btnCancelBatch.addEventListener('click', cancelCurrentBatch);
         if (btnRetryAllFailed) btnRetryAllFailed.addEventListener('click', retryAllFailedVideos);
         if (btnToggleQueueMinimize && downloadQueuePanel) {
@@ -1312,11 +1328,16 @@
     let activeQualityProbes = 0;
     const MAX_CONCURRENT_QUALITY_PROBES = 2;
 
-    function renderQualityChips(qualities) {
-        const list = (qualities && qualities.length > 0)
-            ? qualities
-            : ['4K', '2K', '1080p', '720p', 'MP3'];
+    function renderQualityChips(qualities, hasProbed = false) {
+        const list = Array.isArray(qualities) ? qualities : [];
+        if (!hasProbed || list.length === 0) {
+            return `<span class="q-chip q-chip-checking" title="Probing real available stream quality...">Checking...</span>`;
+        }
 
+        const has8k = list.some(q => {
+            const s = String(q).toLowerCase();
+            return s.includes('4320') || s.includes('8k');
+        });
         const has4k = list.some(q => {
             const s = String(q).toLowerCase();
             return s.includes('2160') || s.includes('4k');
@@ -1325,34 +1346,35 @@
             const s = String(q).toLowerCase();
             return s.includes('1440') || s.includes('2k');
         });
-        const has1080 = list.some(q => {
-            const s = String(q).toLowerCase();
-            return s.includes('1080');
-        });
-        const has720 = list.some(q => {
-            const s = String(q).toLowerCase();
-            return s.includes('720');
-        });
+        const has1080 = list.some(q => String(q).toLowerCase().includes('1080'));
+        const has720 = list.some(q => String(q).toLowerCase().includes('720'));
+        const has480 = list.some(q => String(q).toLowerCase().includes('480'));
+        const has360 = list.some(q => String(q).toLowerCase().includes('360'));
+        const hasAuto = list.some(q => String(q).toLowerCase() === 'auto');
         const hasMp3 = list.some(q => {
             const s = String(q).toLowerCase();
             return s.includes('mp3') || s.includes('audio') || s.includes('m4a');
         });
 
-        let chips = [];
-        if (has4k) chips.push(`<span class="q-chip q-chip-4k" title="4K Ultra HD (2160p)">4K</span>`);
-        if (has2k) chips.push(`<span class="q-chip q-chip-2k" title="2K Quad HD (1440p)">2K</span>`);
-        if (has1080) chips.push(`<span class="q-chip q-chip-1080p" title="1080p Full HD">1080p</span>`);
-        if (has720) chips.push(`<span class="q-chip" title="720p HD">720p</span>`);
-        if (hasMp3 || chips.length === 0) chips.push(`<span class="q-chip" title="HQ Audio (MP3)">MP3</span>`);
-
-        return chips.join('');
+        // Once probed, render only the true maximum available tier for each track
+        if (has8k) return `<span class="q-chip q-chip-8k" title="Max Available: 8K Ultra HD (4320p)">8K</span>`;
+        if (has4k) return `<span class="q-chip q-chip-4k" title="Max Available: 4K Ultra HD (2160p)">4K</span>`;
+        if (has2k) return `<span class="q-chip q-chip-2k" title="Max Available: 2K Quad HD (1440p)">2K</span>`;
+        if (has1080) return `<span class="q-chip q-chip-1080p" title="Max Available: 1080p Full HD">1080p</span>`;
+        if (has720) return `<span class="q-chip" title="Max Available: 720p HD">720p</span>`;
+        if (has480) return `<span class="q-chip" title="Max Available: 480p">480p</span>`;
+        if (has360) return `<span class="q-chip" title="Max Available: 360p">360p</span>`;
+        if (hasMp3 && !hasAuto) return `<span class="q-chip" title="HQ Audio Only">MP3</span>`;
+        return `<span class="q-chip q-chip-best" title="Best Available Stream">Auto</span>`;
     }
 
     function queueVideoProbe(video) {
         if (!video || !video.videoId || video.hasProbedQuality || probedVideoQualityCache.has(video.videoId)) {
             if (probedVideoQualityCache.has(video.videoId)) {
+                video.hasProbedQuality = true;
+                video.availableQualities = probedVideoQualityCache.get(video.videoId);
                 const container = document.getElementById(`qualityChips_${video.videoId}`);
-                if (container) container.innerHTML = renderQualityChips(probedVideoQualityCache.get(video.videoId));
+                if (container) container.innerHTML = renderQualityChips(video.availableQualities, true);
             }
             return;
         }
@@ -1377,11 +1399,25 @@
                     probedVideoQualityCache.set(video.videoId, data.resolutions);
                     const container = document.getElementById(`qualityChips_${video.videoId}`);
                     if (container) {
-                        container.innerHTML = renderQualityChips(data.resolutions);
+                        container.innerHTML = renderQualityChips(data.resolutions, true);
+                    }
+                } else {
+                    video.hasProbedQuality = true;
+                    video.availableQualities = ['Auto'];
+                    const container = document.getElementById(`qualityChips_${video.videoId}`);
+                    if (container) {
+                        container.innerHTML = renderQualityChips(['Auto'], true);
                     }
                 }
             })
-            .catch(() => {})
+            .catch(() => {
+                video.hasProbedQuality = true;
+                video.availableQualities = ['Auto'];
+                const container = document.getElementById(`qualityChips_${video.videoId}`);
+                if (container) {
+                    container.innerHTML = renderQualityChips(['Auto'], true);
+                }
+            })
             .finally(() => {
                 activeQualityProbes--;
                 processVideoProbeQueue();
@@ -1435,7 +1471,9 @@
             const safeVidId = escapeHtml(v.videoId);
             const safeThumb = escapeHtml(safeHttpUrl(v.thumbnailUrl, '/icons/icon48.png'));
             const safeDur = escapeHtml(v.formattedDuration || '00:00');
-            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${safeVidId}">` + renderQualityChips(v.availableQualities) + `</div>`;
+            const isCachedProbed = Boolean(v.hasProbedQuality || probedVideoQualityCache.has(v.videoId));
+            const effectiveQuals = probedVideoQualityCache.get(v.videoId) || v.availableQualities;
+            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${safeVidId}">` + renderQualityChips(effectiveQuals, isCachedProbed) + `</div>`;
 
             let statusHtml = isRemoved
                 ? `<span class="status-indicator status-removed"><span class="status-dot"></span>REMOVED</span>`
@@ -2223,10 +2261,23 @@
         } catch { }
     }
 
-    async function openDownloadsFolder() {
+    async function openDownloadsFolder(e, navigateFallback = true) {
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
         try {
-            await fetch('/api/open-folder', { method: 'POST' });
+            const url = activeJobId ? '/api/playlist/open-folder' : '/api/open-folder';
+            const opts = activeJobId
+                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jobId: activeJobId }) }
+                : { method: 'POST' };
+            const res = await fetch(url, opts);
+            if (res.ok) {
+                const data = await res.json().catch(() => ({}));
+                showAlert('Downloads Folder', data.path ? `Opened: ${data.path}` : 'Opened Downloads folder.');
+                return;
+            }
         } catch { }
+        if (navigateFallback) {
+            window.location.href = '/Account/Downloads';
+        }
     }
 
     function formatShortTitle(text, maxWords = 4) {

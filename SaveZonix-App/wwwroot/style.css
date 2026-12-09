@@ -49,6 +49,7 @@
 
 html {
     scroll-behavior: smooth;
+    scroll-padding-top: 84px;
 }
 
 body {
@@ -209,6 +210,7 @@ body {
     text-decoration: none;
     font-size: 0.9rem;
     font-weight: 600;
+    white-space: nowrap;
     transition: color 0.2s;
     position: relative;
 }
@@ -2538,6 +2540,9 @@ textarea.form-control-input {
     margin-bottom: 24px;
     background: rgba(15, 23, 42, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
+    position: relative;
+    z-index: 15;
+    overflow: visible;
 }
 
 .admin-filter-grid {
@@ -2545,6 +2550,11 @@ textarea.form-control-input {
     grid-template-columns: 2fr 1.2fr 1fr 1fr auto;
     gap: 12px;
     align-items: center;
+}
+
+.admin-filter-grid .form-group {
+    margin-bottom: 0 !important;
+    min-width: 0;
 }
 
 @media (max-width: 1024px) {
@@ -2572,6 +2582,10 @@ textarea.form-control-input {
     font-size: 13px;
     pointer-events: none;
     opacity: 0.6;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 16px;
 }
 
 .search-input-wrapper input {
@@ -2619,6 +2633,23 @@ textarea.form-control-input {
     font-size: 13px;
     font-weight: 500;
     color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    white-space: nowrap;
+}
+
+.engine-specs-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+}
+
+@media (max-width: 768px) {
+    .engine-specs-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
 .table-glass-card {
@@ -2761,7 +2792,9 @@ textarea.form-control-input {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    max-width: 380px;
+    min-width: 0;
+    width: 100%;
+    max-width: none;
 }
 
 .table-main-title {
@@ -2769,7 +2802,6 @@ textarea.form-control-input {
     color: #f8fafc;
     font-size: 13.5px;
     line-height: 1.4;
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -2841,8 +2873,9 @@ textarea.form-control-input {
     color: #64748b;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    max-width: 180px;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3482,18 +3515,57 @@ body {
 
 .active-overall-track {
     width: 100%;
-    height: 10px;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 6px;
+    height: 8px;
+    background: #1e293b;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 999px;
     overflow: hidden;
+    position: relative;
 }
 
 .active-overall-fill {
     height: 100%;
-    background: linear-gradient(90deg, #0ea5e9, #06b6d4, #10b981);
-    border-radius: 6px;
-    transition: width 0.35s ease;
-    box-shadow: 0 0 10px rgba(14, 165, 233, 0.4);
+    background: linear-gradient(90deg, #0ea5e9, #10b981);
+    border-radius: 999px;
+    transition: width 0.3s ease;
+}
+
+.active-subfilter-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.active-filter-pill {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #94a3b8;
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.active-filter-pill:hover {
+    color: #f8fafc;
+    border-color: rgba(56, 189, 248, 0.4);
+}
+
+.active-filter-pill.is-active {
+    background: rgba(14, 165, 233, 0.16);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #38bdf8;
+}
+
+.active-pin-hint {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: #64748b;
+    font-weight: 500;
 }
 
 /* Active Items Grid */
@@ -3518,12 +3590,17 @@ body {
 .active-item-row {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     padding: 10px 14px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 10px;
-    transition: background 0.15s;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.active-item-row.is-pinned-active {
+    background: rgba(14, 165, 233, 0.07);
+    border-color: rgba(56, 189, 248, 0.28);
 }
 
 .active-item-row:hover {
@@ -3556,7 +3633,7 @@ body {
     justify-content: space-between;
     align-items: center;
     margin-bottom: 5px;
-    gap: 8px;
+    gap: 10px;
 }
 
 .active-item-title {
@@ -3566,7 +3643,15 @@ body {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 440px;
+    min-width: 0;
+    flex: 1;
+}
+
+.active-item-right-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .active-item-status-tag {
@@ -3574,21 +3659,45 @@ body {
     font-weight: 700;
     color: #38bdf8;
     white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.active-item-status-tag.status-done-inline {
+    color: #10b981;
+}
+
+.active-item-status-tag.status-done-inline .inline-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+    font-size: 10px;
+    font-weight: 900;
+}
+
+.active-item-status-tag.status-failed-inline {
+    color: #f43f5e;
 }
 
 .active-item-track {
     width: 100%;
     height: 5px;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 3px;
+    background: #1e293b;
+    border-radius: 999px;
     overflow: hidden;
-    margin-bottom: 4px;
+    margin-bottom: 6px;
 }
 
 .active-item-fill {
     height: 100%;
     background: #0ea5e9;
-    border-radius: 3px;
+    border-radius: 999px;
     transition: width 0.25s ease;
 }
 
@@ -3603,8 +3712,60 @@ body {
 .active-item-meta {
     display: flex;
     justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     font-size: 11px;
-    color: #64748b;
+    color: #94a3b8;
+}
+
+.active-item-meta-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.active-meta-size {
+    color: #cbd5e1;
+    font-weight: 600;
+}
+
+.active-stream-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    color: #7dd3fc;
+    white-space: nowrap;
+}
+
+.active-item-telem {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    color: #cbd5e1;
+    font-size: 11px;
+}
+
+.active-item-telem .telem-sep {
+    color: #475569;
+}
+
+.active-item-telem .telem-avg {
+    color: #7dd3fc;
+    font-weight: 600;
+}
+
+.active-item-telem .telem-peak {
+    color: #34d399;
+    font-weight: 600;
 }
 
 .active-item-controls {
@@ -3648,34 +3809,6 @@ body {
 .active-speed-text.speed-active {
     color: #34d399;
     font-weight: 700;
-}
-
-.active-item-fill {
-    background: linear-gradient(90deg, #0ea5e9, #06b6d4);
-    position: relative;
-    overflow: hidden;
-}
-
-.active-overall-fill {
-    position: relative;
-    overflow: hidden;
-}
-
-.playlist-job-header {
-    cursor: pointer;
-    transition: background 0.2s ease;
-}
-
-.playlist-job-header:hover {
-    background: rgba(255, 255, 255, 0.03);
-}
-
-.job-percent-badge {
-    font-size: 13px;
-    font-weight: 800;
-    color: #e2e8f0;
-    min-width: 42px;
-    text-align: center;
 }
 
 .active-overall-summary {
@@ -5460,9 +5593,9 @@ body {
 }
 
 .table-glass-card .actions-td {
-    width: 175px;
-    min-width: 175px;
-    max-width: 175px;
+    width: 215px;
+    min-width: 215px;
+    max-width: 215px;
     text-align: right;
     white-space: nowrap;
 }

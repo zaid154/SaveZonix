@@ -11,6 +11,7 @@
     const collapsedJobIds = new Set();
     const renderedJobIds = new Set();
     const renderedSingleTaskIds = new Set();
+    const jobFilterModes = new Map(); // jobId -> 'all' | 'downloading' | 'completed' | 'queued' | 'failed'
     let isReloadPending = false;
 
     // DOM Elements
@@ -43,10 +44,8 @@
                 btnActiveCancelAll.disabled = true;
                 btnActiveCancelAll.textContent = 'Cancelling...';
 
-                // Call global cancel-all endpoint
                 await fetch('/api/downloads/cancel-all', { method: 'POST' });
 
-                // Also cancel any playlist jobs
                 try {
                     const resp = await fetch('/api/playlist/active-jobs');
                     if (resp.ok) {
@@ -57,7 +56,6 @@
                     }
                 } catch { }
 
-                // Immediate UI feedback: update visible status pills to Cancelled
                 document.querySelectorAll('.playlist-job-card').forEach(card => {
                     const statusBadge = card.querySelector('.job-status-pill');
                     if (statusBadge) {
@@ -73,11 +71,11 @@
                 setTimeout(() => {
                     pollActiveJobs();
                     btnActiveCancelAll.disabled = false;
-                    btnActiveCancelAll.textContent = '⏹ Cancel All';
+                    btnActiveCancelAll.textContent = 'Cancel All';
                 }, 300);
-            } catch { 
+            } catch {
                 btnActiveCancelAll.disabled = false;
-                btnActiveCancelAll.textContent = '⏹ Cancel All';
+                btnActiveCancelAll.textContent = 'Cancel All';
             }
         });
     }
@@ -88,7 +86,8 @@
         pollInterval = setInterval(pollActiveJobs, 1000);
     }
 
-    // Global Single Download Cancellation
+    window.activeMonitor = { pollNow: pollActiveJobs };
+
     window.cancelSingleActiveTask = async function(taskId) {
         if (!confirm('Cancel this download?')) return;
         try {
@@ -124,7 +123,6 @@
             if (!Array.isArray(activeJobs)) activeJobs = [];
             if (!Array.isArray(singleTasks)) singleTasks = [];
 
-            // If active-jobs list is empty, check localStorage fallback for single playlist job
             if (activeJobs.length === 0) {
                 const raw = localStorage.getItem(STORAGE_KEY_ACTIVE_JOB);
                 if (raw) {
@@ -147,14 +145,12 @@
                 }
             }
 
-            // Filter only truly active jobs that are currently running or queued
             const currentActiveJobs = activeJobs.filter(j => {
                 const hasPendingWork = (j.activeCount > 0 || j.queuedCount > 0);
                 const isOngoing = (j.status === 'Running' || j.status === 'Downloading' || j.status === 'Queued' || j.status === 'Pending') && !j.endTime;
                 return hasPendingWork || isOngoing;
             });
 
-            // Filter truly active single downloads
             const currentSingleTasks = singleTasks.filter(t => !t.isCompleted && !t.isError && !t.isPaused);
 
             if (currentActiveJobs.length === 0 && currentSingleTasks.length === 0) {
@@ -170,7 +166,6 @@
             }
 
             renderMultiJobs(currentActiveJobs, currentSingleTasks);
-
         } catch (err) {
             console.error('[ActiveMonitor] Poll error:', err);
         }
@@ -179,7 +174,6 @@
     function renderMultiJobs(jobs, singleTasks = []) {
         activeDownloadsContainer.style.display = 'block';
 
-        // Calculate global summary across all active playlists and single downloads
         let globalSpeedSum = 0;
         let totalActiveStreams = 0;
         let totalPendingVideos = 0;
@@ -215,12 +209,11 @@
 
         globalSpeedSum = Math.round(globalSpeedSum * 10) / 10;
 
-        // Update Top Global Header
         if (activeJobsCountBadge) {
             if (jobs.length > 0 && singleTasks.length > 0) {
-                activeJobsCountBadge.textContent = `${jobs.length} Playlist(s), ${singleTasks.length} Stream(s)`;
+                activeJobsCountBadge.textContent = `${jobs.length} Playlist(s) • ${singleTasks.length} Stream(s)`;
             } else if (jobs.length > 0) {
-                activeJobsCountBadge.textContent = `${jobs.length} Playlist${jobs.length > 1 ? 's' : ''} (${totalPendingVideos} in queue)`;
+                activeJobsCountBadge.textContent = `${jobs.length} Playlist${jobs.length > 1 ? 's' : ''} (${totalPendingVideos} queued)`;
             } else {
                 activeJobsCountBadge.textContent = `${singleTasks.length} Active Download${singleTasks.length > 1 ? 's' : ''}`;
             }
@@ -236,7 +229,6 @@
             }
         }
 
-        // 1. Manage Single Download Cards
         const liveSingleIds = new Set(singleTasks.map(t => t.taskId));
         renderedSingleTaskIds.forEach(id => {
             if (!liveSingleIds.has(id)) {
@@ -250,34 +242,70 @@
             renderSingleTaskCard(task);
         });
 
-        // 2. Manage Playlist Job Cards
         const liveJobIds = new Set(jobs.map(j => j.jobId));
         renderedJobIds.forEach(id => {
             if (!liveJobIds.has(id)) {
                 const el = document.getElementById(`jobCard_${id}`);
                 if (el) el.remove();
                 renderedJobIds.delete(id);
+                jobFilterModes.delete(id);
             }
         });
 
-        // Render or Update each job card
         jobs.forEach((job, index) => {
             renderSingleJobCard(job, index);
-
-            // Also synchronize matching history table rows below strictly by JobId
-            try {
-                const rows = document.querySelectorAll('.history-pl-group-row');
-                rows.forEach(row => {
-                    const rowJobId = row.getAttribute('data-job-id');
-                    if (rowJobId && rowJobId === job.jobId) {
-                        const countEl = row.querySelector('.file-name-sub .file-text');
-                        if (countEl) {
-                            countEl.textContent = `${job.completedCount} of ${job.totalVideos} completed`;
-                        }
-                    }
-                });
-            } catch { }
+            syncHistoryPlaylistRow(job);
         });
+    }
+
+    function syncHistoryPlaylistRow(job) {
+        try {
+            const totalVideos = Math.max(1, job.totalVideos || (job.items ? job.items.length : 0));
+            const completed = job.completedCount || 0;
+            const pct = Math.min(100, Math.max(0, Math.round((completed / totalVideos) * 100)));
+
+            let liveSpeed = 0;
+            let combinedBytes = 0;
+            if (Array.isArray(job.items)) {
+                job.items.forEach(it => {
+                    if (it.speedMBps > 0) liveSpeed += it.speedMBps;
+                    combinedBytes += (it.bytesDownloaded || 0);
+                });
+            }
+            if (liveSpeed <= 0 && job.overallSpeedMBps > 0) liveSpeed = job.overallSpeedMBps;
+            liveSpeed = Math.round(liveSpeed * 10) / 10;
+
+            const rows = document.querySelectorAll('.history-pl-group-row');
+            rows.forEach(row => {
+                const rowJobId = row.getAttribute('data-job-id');
+                if (!rowJobId || rowJobId !== job.jobId) return;
+
+                const countEl = row.querySelector('.js-pl-hist-count, .file-name-sub .file-text');
+                if (countEl) countEl.textContent = `${completed} of ${totalVideos} completed`;
+
+                const pctEl = row.querySelector('.js-pl-hist-pct');
+                if (pctEl) pctEl.textContent = `${pct}%`;
+
+                const fillEl = row.querySelector('.js-pl-hist-fill');
+                if (fillEl) fillEl.style.width = `${pct}%`;
+
+                const sizeEl = row.querySelector('.js-pl-live-size');
+                if (sizeEl && combinedBytes > 0) sizeEl.textContent = formatBytes(combinedBytes);
+
+                const speedEl = row.querySelector('.js-pl-live-speed');
+                if (speedEl) {
+                    speedEl.textContent = liveSpeed > 0 ? `⚡ ${formatSpeed(liveSpeed)} • Combined` : 'Combined';
+                    speedEl.className = liveSpeed > 0 ? 'speed-live js-pl-live-speed' : 'threads-text js-pl-live-speed';
+                }
+            });
+
+            const nestedCounts = document.querySelectorAll('.js-pl-nested-counts');
+            nestedCounts.forEach(el => {
+                if (el.getAttribute('data-job-id') !== job.jobId) return;
+                const failed = job.failedCount || 0;
+                el.textContent = `(${completed} / ${totalVideos} Completed${failed > 0 ? ` • ${failed} Failed` : ''})`;
+            });
+        } catch { }
     }
 
     function renderSingleTaskCard(task) {
@@ -286,7 +314,7 @@
         let card = document.getElementById(`singleTaskCard_${task.taskId}`);
         const pct = Math.min(100, Math.max(0, Math.round(task.percentage || 0)));
         const speed = task.speedMBps || 0;
-        const title = task.title || task.fileName || 'Active Download';
+        const title = cleanDisplayTitle(task.title || task.fileName || 'Active Download');
         const threads = task.activeThreads || task.concurrency || 16;
         const downloadedBytes = task.totalBytesDownloaded || 0;
         const estBytes = task.estimatedTotalBytes || 0;
@@ -329,8 +357,8 @@
                     </div>
                 </div>
                 <div class="job-progress-bar-wrap" style="padding: 0 18px 14px 18px;">
-                    <div class="job-progress-track" style="height: 6px; background: rgba(255, 255, 255, 0.08); border-radius: 999px; overflow: hidden; position: relative;">
-                        <div class="job-progress-fill" id="stFill_${task.taskId}" style="width: ${pct}%; height: 100%; background: linear-gradient(90deg, #0ea5e9, #38bdf8); transition: width 0.3s ease;"></div>
+                    <div class="active-overall-track">
+                        <div class="active-overall-fill" id="stFill_${task.taskId}" style="width: ${pct}%;"></div>
                     </div>
                 </div>
             `;
@@ -356,26 +384,36 @@
         }
     }
 
-    function renderSingleJobCard(job, index) {
+    function renderSingleJobCard(job) {
         renderedJobIds.add(job.jobId);
 
         let card = document.getElementById(`jobCard_${job.jobId}`);
         const isCollapsed = collapsedJobIds.has(job.jobId);
         const isDone = job.status === 'Completed';
+        const cleanJobTitle = cleanDisplayTitle(job.playlistTitle || 'YouTube Playlist') || 'YouTube Playlist';
 
-        // Calculate job-specific live speed and aggregate percentage
         let jobSpeedSum = 0;
-        let totalPercentSum = 0;
-        let jobActiveStreams = 0;
+        let downloadingCount = 0;
+        let completedCount = job.completedCount || 0;
+        let queuedCount = 0;
+        let failedCount = 0;
 
         if (Array.isArray(job.items) && job.items.length > 0) {
+            let calcCompleted = 0;
             job.items.forEach(it => {
                 if (it.speedMBps && it.speedMBps > 0) {
                     jobSpeedSum += it.speedMBps;
-                    jobActiveStreams++;
                 }
-                totalPercentSum += (it.percentage || 0);
+                if (it.status === 'Completed') calcCompleted++;
+                else if (it.status === 'Failed' || it.status === 'Cancelled') failedCount++;
+                else if (it.status === 'Pending') queuedCount++;
+                else downloadingCount++;
             });
+            completedCount = Math.max(completedCount, calcCompleted);
+        } else {
+            queuedCount = job.queuedCount || 0;
+            downloadingCount = job.activeCount || 0;
+            failedCount = job.failedCount || 0;
         }
 
         const effectiveSpeed = (job.overallSpeedMBps && job.overallSpeedMBps > 0)
@@ -383,11 +421,15 @@
             : Math.round(jobSpeedSum * 10) / 10;
 
         const totalVideos = (job.totalVideos || (job.items ? job.items.length : 0)) || 1;
-        const aggregatePct = Math.min(100, Math.round(totalPercentSum / totalVideos));
-        const effectivePct = Math.max(aggregatePct, Math.round(job.overallPercentage || 0));
+        // Exact synchronized completion percentage shared identically between header badge & progress bar
+        const effectivePct = Math.min(100, Math.max(0, Math.round((completedCount / totalVideos) * 100)));
+
+        if (!jobFilterModes.has(job.jobId)) {
+            jobFilterModes.set(job.jobId, 'all');
+        }
+        const activeFilter = jobFilterModes.get(job.jobId) || 'all';
 
         if (!card) {
-            // Create New Job Card
             card = document.createElement('div');
             card.id = `jobCard_${job.jobId}`;
             card.className = `playlist-job-card ${isCollapsed ? 'collapsed' : ''} ${isDone ? 'job-completed' : ''}`;
@@ -395,21 +437,21 @@
                 <div class="playlist-job-header" data-jobid="${job.jobId}">
                     <div class="job-header-left">
                         <div class="job-info-wrap">
-                            <h3 class="job-title" title="${escapeHtml(job.playlistTitle || 'YouTube Playlist')}">
-                                ${job.playlistCode ? `<span class="pl-code-pill" style="margin-right: 6px;">${escapeHtml(job.playlistCode)}</span>` : ''}${escapeHtml(job.playlistTitle || 'YouTube Playlist')}
+                            <h3 class="job-title" title="${escapeHtml(cleanJobTitle)}">
+                                ${job.playlistCode ? `<span class="pl-code-pill" style="margin-right: 6px;">${escapeHtml(job.playlistCode)}</span>` : ''}${escapeHtml(cleanJobTitle)}
                             </h3>
                             <div class="job-meta-line">
                                 <span id="jobStatusText_${job.jobId}">
-                                    ${job.completedCount || 0} / ${job.totalVideos || 0} Completed
+                                    ${completedCount} / ${totalVideos} Completed
                                 </span>
-                                ${job.failedCount > 0 ? `<span style="color:#f43f5e;" id="jobFailedText_${job.jobId}">• ${job.failedCount} Failed</span>` : `<span id="jobFailedText_${job.jobId}" style="display:none;"></span>`}
+                                ${failedCount > 0 ? `<span style="color:#f43f5e;" id="jobFailedText_${job.jobId}">• ${failedCount} Failed</span>` : `<span id="jobFailedText_${job.jobId}" style="display:none;"></span>`}
                                 <span id="jobTiming_${job.jobId}" class="job-timing-info" style="color: #94a3b8; font-size: 11.5px; margin-left: 6px;"></span>
                             </div>
                         </div>
                     </div>
                     <div class="job-header-center">
                         <span class="active-speed-badge ${effectiveSpeed > 0 ? '' : 'zero-speed'}" id="jobSpeedBadge_${job.jobId}">
-                            ${effectiveSpeed > 0 ? `${formatSpeed(effectiveSpeed)}${job.peakSpeedMBps > 0 ? ` <span style="font-size:10.5px; opacity:0.8; margin-left:4px;">(Peak: ${formatSpeed(job.peakSpeedMBps)})</span>` : ''}` : (job.peakSpeedMBps > 0 ? `Peak: ${formatSpeed(job.peakSpeedMBps)}` : '0.0 MB/s')}
+                            ${effectiveSpeed > 0 ? `${formatSpeed(effectiveSpeed)}${job.peakSpeedMBps > 0 ? ` <span style="font-size:10.5px; opacity:0.85; margin-left:4px;">(Peak: ${formatSpeed(job.peakSpeedMBps)})</span>` : ''}` : (job.peakSpeedMBps > 0 ? `Peak: ${formatSpeed(job.peakSpeedMBps)}` : '0.0 MB/s')}
                         </span>
                         <span class="job-percent-badge" id="jobPercentBadge_${job.jobId}">
                             ${effectivePct}%
@@ -417,9 +459,9 @@
                     </div>
                     <div class="job-header-right">
                         <span id="jobRetryAllWrap_${job.jobId}">
-                            ${job.failedCount > 0 ? `
+                            ${failedCount > 0 ? `
                                 <button type="button" class="btn-active-ctrl btn-job-retry-all" data-jobid="${job.jobId}" title="Retry all failed videos">
-                                    Retry Failed (${job.failedCount})
+                                    Retry Failed (${failedCount})
                                 </button>
                             ` : ''}
                         </span>
@@ -441,27 +483,38 @@
                         <div class="active-overall-track">
                             <div class="active-overall-fill" id="jobOverallFill_${job.jobId}" style="width: ${effectivePct}%;"></div>
                         </div>
+                        <div class="active-subfilter-row" id="jobFilterBar_${job.jobId}">
+                            ${renderFilterTabsHtml(job.jobId, activeFilter, totalVideos, downloadingCount, completedCount, queuedCount, failedCount)}
+                        </div>
                     </div>
-                    <div class="active-items-list" id="jobItemsList_${job.jobId}">
-                        <!-- Individual Video Items -->
-                    </div>
+                    <div class="active-items-list" id="jobItemsList_${job.jobId}"></div>
                 </div>
             `;
 
-            // Setup Card Header Toggle Listener
             const headerEl = card.querySelector('.playlist-job-header');
             headerEl.addEventListener('click', (e) => {
-                // If user clicked an action button, don't toggle collapse
                 if (e.target.closest('.btn-job-folder') || e.target.closest('.btn-job-cancel') || e.target.closest('.btn-job-retry-all')) {
                     return;
                 }
                 toggleCardCollapse(job.jobId);
             });
 
-            // Setup Retry All Failed Button
+            const filterBar = card.querySelector(`#jobFilterBar_${job.jobId}`);
+            if (filterBar) {
+                filterBar.addEventListener('click', (e) => {
+                    const tabBtn = e.target.closest('.active-filter-pill');
+                    if (!tabBtn) return;
+                    const mode = tabBtn.dataset.filter || 'all';
+                    jobFilterModes.set(job.jobId, mode);
+                    filterBar.querySelectorAll('.active-filter-pill').forEach(b => {
+                        b.classList.toggle('is-active', b.dataset.filter === mode);
+                    });
+                    renderJobVideoItems(job);
+                });
+            }
+
             bindRetryAllBtn(card, job.jobId);
 
-            // Setup Folder Button
             const folderBtn = card.querySelector('.btn-job-folder');
             if (folderBtn) {
                 folderBtn.addEventListener('click', async (e) => {
@@ -477,12 +530,11 @@
                 });
             }
 
-            // Setup Cancel Button
             const cancelBtn = card.querySelector('.btn-job-cancel');
             if (cancelBtn) {
                 cancelBtn.addEventListener('click', async (e) => {
                     e.stopPropagation();
-                    if (!confirm(`Cancel playlist "${job.playlistTitle}"?`)) return;
+                    if (!confirm(`Cancel playlist "${cleanJobTitle}"?`)) return;
                     try {
                         cancelBtn.disabled = true;
                         cancelBtn.textContent = '...';
@@ -493,23 +545,21 @@
             }
 
             activePlaylistsAccordionList.appendChild(card);
-
         } else {
-            // In-place Update Job Card Header
             const retryAllWrap = document.getElementById(`jobRetryAllWrap_${job.jobId}`);
             if (retryAllWrap) {
-                if (job.failedCount > 0) {
+                if (failedCount > 0) {
                     if (!retryAllWrap.querySelector('.btn-job-retry-all')) {
                         retryAllWrap.innerHTML = `
                             <button type="button" class="btn-active-ctrl btn-job-retry-all" data-jobid="${job.jobId}" title="Retry all failed videos">
-                                🔄 Retry Failed (${job.failedCount})
+                                Retry Failed (${failedCount})
                             </button>
                         `;
                         bindRetryAllBtn(retryAllWrap, job.jobId);
                     } else {
                         const existingBtn = retryAllWrap.querySelector('.btn-job-retry-all');
                         if (existingBtn && !existingBtn.disabled) {
-                            existingBtn.textContent = `🔄 Retry Failed (${job.failedCount})`;
+                            existingBtn.textContent = `Retry Failed (${failedCount})`;
                         }
                     }
                 } else {
@@ -519,13 +569,13 @@
 
             const statusTextEl = document.getElementById(`jobStatusText_${job.jobId}`);
             if (statusTextEl) {
-                statusTextEl.textContent = `${job.completedCount || 0} / ${job.totalVideos || 0} Completed`;
+                statusTextEl.textContent = `${completedCount} / ${totalVideos} Completed`;
             }
 
             const failedTextEl = document.getElementById(`jobFailedText_${job.jobId}`);
             if (failedTextEl) {
-                if (job.failedCount > 0) {
-                    failedTextEl.textContent = `• ${job.failedCount} Failed`;
+                if (failedCount > 0) {
+                    failedTextEl.textContent = `• ${failedCount} Failed`;
                     failedTextEl.style.display = 'inline';
                 } else {
                     failedTextEl.style.display = 'none';
@@ -536,18 +586,14 @@
             if (jobTimingEl) {
                 const jStart = formatTimeStr(job.startTime);
                 const jEnd = formatTimeStr(job.endTime);
-                if (jStart) {
-                    jobTimingEl.textContent = `• Started ${jStart}${jEnd ? ` — Finished ${jEnd}` : ''}`;
-                } else {
-                    jobTimingEl.textContent = '';
-                }
+                jobTimingEl.textContent = jStart ? `• Started ${jStart}${jEnd ? ` — Finished ${jEnd}` : ''}` : '';
             }
 
             const speedBadgeEl = document.getElementById(`jobSpeedBadge_${job.jobId}`);
             if (speedBadgeEl) {
                 if (effectiveSpeed > 0) {
                     speedBadgeEl.className = 'active-speed-badge';
-                    speedBadgeEl.innerHTML = `${formatSpeed(effectiveSpeed)}${job.peakSpeedMBps > 0 ? ` <span style="font-size:10.5px; opacity:0.8; margin-left:4px;">(Peak: ${formatSpeed(job.peakSpeedMBps)})</span>` : ''}`;
+                    speedBadgeEl.innerHTML = `${formatSpeed(effectiveSpeed)}${job.peakSpeedMBps > 0 ? ` <span style="font-size:10.5px; opacity:0.85; margin-left:4px;">(Peak: ${formatSpeed(job.peakSpeedMBps)})</span>` : ''}`;
                 } else {
                     speedBadgeEl.className = 'active-speed-badge zero-speed';
                     speedBadgeEl.textContent = job.peakSpeedMBps > 0 ? `Peak: ${formatSpeed(job.peakSpeedMBps)}` : '0.0 MB/s';
@@ -555,13 +601,14 @@
             }
 
             const percentBadgeEl = document.getElementById(`jobPercentBadge_${job.jobId}`);
-            if (percentBadgeEl) {
-                percentBadgeEl.textContent = `${effectivePct}%`;
-            }
+            if (percentBadgeEl) percentBadgeEl.textContent = `${effectivePct}%`;
 
             const fillEl = document.getElementById(`jobOverallFill_${job.jobId}`);
-            if (fillEl) {
-                fillEl.style.width = `${effectivePct}%`;
+            if (fillEl) fillEl.style.width = `${effectivePct}%`;
+
+            const filterBar = document.getElementById(`jobFilterBar_${job.jobId}`);
+            if (filterBar) {
+                filterBar.innerHTML = renderFilterTabsHtml(job.jobId, activeFilter, totalVideos, downloadingCount, completedCount, queuedCount, failedCount);
             }
 
             if (isDone) {
@@ -571,8 +618,48 @@
             }
         }
 
-        // Render & Update Video Rows for this Job Card
         renderJobVideoItems(job);
+    }
+
+    function renderFilterTabsHtml(jobId, activeFilter, total, downloading, completed, queued, failed) {
+        const tabs = [
+            { id: 'all', label: `All (${total})` },
+            { id: 'downloading', label: `Downloading (${downloading})` },
+            { id: 'completed', label: `Completed (${completed})` },
+            { id: 'queued', label: `Queued (${queued})` }
+        ];
+        if (failed > 0) tabs.push({ id: 'failed', label: `Failed (${failed})` });
+
+        const btns = tabs.map(t => `
+            <button type="button" class="active-filter-pill ${activeFilter === t.id ? 'is-active' : ''}" data-filter="${t.id}">
+                ${t.label}
+            </button>
+        `).join('');
+        return `${btns}<span class="active-pin-hint">Active streams pinned to top</span>`;
+    }
+
+    function getStatusRank(item) {
+        if (item.status === 'Completed') return 3;
+        if (item.status === 'Pending') return 2;
+        if (item.status === 'Failed' || item.status === 'Cancelled') return 1;
+        return 0; // Active / Downloading / Analyzing / Muxing pinned to top
+    }
+
+    function matchesFilter(item, mode) {
+        if (mode === 'all') return true;
+        if (mode === 'downloading') return item.status !== 'Completed' && item.status !== 'Pending' && item.status !== 'Failed' && item.status !== 'Cancelled';
+        if (mode === 'completed') return item.status === 'Completed';
+        if (mode === 'queued') return item.status === 'Pending';
+        if (mode === 'failed') return item.status === 'Failed' || item.status === 'Cancelled';
+        return true;
+    }
+
+    function buildStreamBadgeText(item) {
+        const q = (item.resolvedQuality || '').trim();
+        const c = (item.resolvedCodec || '').trim();
+        if (q && c) return `${q} ${c}`;
+        if (q) return q;
+        return '';
     }
 
     function toggleCardCollapse(jobId) {
@@ -592,7 +679,21 @@
         const listContainer = document.getElementById(`jobItemsList_${job.jobId}`);
         if (!listContainer) return;
 
-        const sortedItems = [...(job.items || [])].sort((a, b) => a.index - b.index);
+        const filterMode = jobFilterModes.get(job.jobId) || 'all';
+        const sortedItems = [...(job.items || [])]
+            .filter(item => matchesFilter(item, filterMode))
+            .sort((a, b) => {
+                const rankDiff = getStatusRank(a) - getStatusRank(b);
+                if (rankDiff !== 0) return rankDiff;
+                return (a.index || 0) - (b.index || 0);
+            });
+
+        const visibleIds = new Set(sortedItems.map(i => `activeRow_${job.jobId}_${i.videoId}`));
+        Array.from(listContainer.children).forEach(child => {
+            if (child.id && child.id.startsWith(`activeRow_${job.jobId}_`) && !visibleIds.has(child.id)) {
+                child.remove();
+            }
+        });
 
         sortedItems.forEach(item => {
             const rowId = `activeRow_${job.jobId}_${item.videoId}`;
@@ -601,12 +702,12 @@
             const isDone = item.status === 'Completed';
             const isFailed = item.status === 'Failed' || item.status === 'Cancelled';
             const isBusy = !isDone && !isFailed && item.status !== 'Pending';
+            const isTurbo = isBusy && item.status && item.status.includes('Turbo');
 
-            let speedText = item.speedMBps > 0 ? formatSpeed(item.speedMBps) : '';
+            const speedText = item.speedMBps > 0 ? formatSpeed(item.speedMBps) : '';
             let sizeText = '';
             if (item.bytesDownloaded > 0) {
-                const mb = (item.bytesDownloaded / (1024 * 1024)).toFixed(1);
-                sizeText = `${mb} MB`;
+                sizeText = formatBytes(item.bytesDownloaded);
             }
 
             let fillCls = '';
@@ -616,96 +717,74 @@
             const itemPct = Math.round(item.percentage || 0);
             const indexStr = item.index < 10 ? `0${item.index}` : `${item.index}`;
             const displaySubId = item.subId || (job.playlistCode ? `${job.playlistCode} #${indexStr}` : `#${indexStr}`);
-            const thumb = item.thumbnailUrl || '/icons/icon48.png';
-            const title = item.title || `Video #${indexStr}`;
+            const ytFallback = item.videoId ? `https://i.ytimg.com/vi/${item.videoId}/hqdefault.jpg` : '/icons/icon48.png';
+            const thumb = item.thumbnailUrl || ytFallback;
+            const title = cleanDisplayTitle(item.title || `Video #${indexStr}`) || `Video #${indexStr}`;
+            const streamBadge = buildStreamBadgeText(item);
+
+            const statusHtml = isDone
+                ? `<span class="inline-check">✓</span><span>Completed</span>`
+                : `${isTurbo ? '⚡ ' : ''}${escapeHtml(item.status)}`;
+            const statusClass = `active-item-status-tag ${isDone ? 'status-done-inline' : isFailed ? 'status-failed-inline' : isTurbo ? 'status-turbo' : ''}`;
 
             if (!row) {
                 row = document.createElement('div');
                 row.id = rowId;
-                row.className = 'active-item-row';
+                row.className = `active-item-row ${isBusy ? 'is-pinned-active' : ''}`;
                 row.innerHTML = `
                     <span class="active-item-index pl-sub-id-badge" title="${escapeHtml(displaySubId)}">${escapeHtml(displaySubId)}</span>
-                    <img src="${escapeHtml(safeHttpUrl(thumb, '/icons/icon48.png'))}" alt="Thumb" class="active-item-thumb" />
+                    <img src="${escapeHtml(safeHttpUrl(thumb, ytFallback))}" data-yt-fallback="${escapeHtml(ytFallback)}" alt="Thumb" class="active-item-thumb" />
                     <div class="active-item-details">
                         <div class="active-item-title-wrap">
                             <span class="active-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
-                            <span class="active-item-status-tag ${isBusy ? 'status-turbo' : ''}" id="status_${job.jobId}_${item.videoId}">${isBusy && item.status.includes('Turbo') ? '⚡ ' : ''}${escapeHtml(item.status)}</span>
+                            <div class="active-item-right-status">
+                                <span class="${statusClass}" id="status_${job.jobId}_${item.videoId}">${statusHtml}</span>
+                                <span class="active-item-controls" id="controls_${job.jobId}_${item.videoId}">
+                                    ${isFailed ? `<button type="button" class="btn-item-action-sm btn-item-retry" data-videoid="${item.videoId}" title="Retry">Retry</button>` : ''}
+                                    ${isBusy || item.status === 'Pending' ? `<button type="button" class="btn-item-action-sm btn-item-cancel" data-videoid="${item.videoId}" title="Cancel">✕</button>` : ''}
+                                </span>
+                            </div>
                         </div>
                         ${isFailed && item.errorMessage ? `<div class="active-item-error-callout" id="err_${job.jobId}_${item.videoId}" style="color: #f43f5e; font-size: 11px; margin-top: 2px;">⚠️ ${escapeHtml(item.errorMessage)}</div>` : `<div class="active-item-error-callout" id="err_${job.jobId}_${item.videoId}" style="display:none; color: #f43f5e; font-size: 11px; margin-top: 2px;"></div>`}
                         <div class="active-item-track">
                             <div class="active-item-fill ${fillCls}" id="fill_${job.jobId}_${item.videoId}" style="width:${itemPct}%;"></div>
                         </div>
                         <div class="active-item-meta">
-                            <span id="meta_${job.jobId}_${item.videoId}">${itemPct}% ${sizeText ? `• ${sizeText}` : ''}</span>
-                            <span id="telem_${job.jobId}_${item.videoId}" class="active-item-telem" style="font-size: 11px; color: #94a3b8; margin: 0 8px;">${escapeHtml(formatTelemetryInfo(item))}</span>
+                            <div class="active-item-meta-left">
+                                <span id="meta_${job.jobId}_${item.videoId}" class="active-meta-size">${itemPct}%${sizeText ? ` • ${sizeText}` : ''}</span>
+                                <span id="streamBadge_${job.jobId}_${item.videoId}" class="active-stream-badge" style="${streamBadge ? '' : 'display:none;'}">${escapeHtml(streamBadge)}</span>
+                            </div>
+                            <span id="telem_${job.jobId}_${item.videoId}" class="active-item-telem">${formatTelemetryHtml(item)}</span>
                             <span id="speed_${job.jobId}_${item.videoId}" class="active-speed-text ${speedText ? 'speed-active' : ''}">${speedText}</span>
                         </div>
                     </div>
-                    <div class="active-item-controls" id="controls_${job.jobId}_${item.videoId}">
-                        ${isFailed ? `
-                            <button type="button" class="btn-item-action-sm btn-item-retry" data-videoid="${item.videoId}" title="Retry">🔄 Retry</button>
-                        ` : ''}
-                        ${isBusy || item.status === 'Pending' ? `
-                            <button type="button" class="btn-item-action-sm btn-item-cancel" data-videoid="${item.videoId}" title="Cancel">✕</button>
-                        ` : ''}
-                        ${isDone ? `<span style="color:#10b981; font-weight:800; font-size:15px; margin-right:4px;">✓</span>` : ''}
-                    </div>
                 `;
 
-                // Control Event Listeners
-                const retryBtn = row.querySelector('.btn-item-retry');
-                if (retryBtn) {
-                    retryBtn.addEventListener('click', async (e) => {
-                        const vid = e.currentTarget.dataset.videoid;
-                        await fetch('/api/playlist/retry-item', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ jobId: job.jobId, videoId: vid })
-                        });
-                        pollActiveJobs();
-                    });
-                }
-
-                const cancelBtn = row.querySelector('.btn-item-cancel');
-                if (cancelBtn) {
-                    cancelBtn.addEventListener('click', async (e) => {
-                        e.stopPropagation();
-                        const vid = e.currentTarget.dataset.videoid;
-                        cancelBtn.disabled = true;
-                        cancelBtn.textContent = '...';
-                        const statusTag = document.getElementById(`status_${job.jobId}_${vid}`);
-                        if (statusTag) {
-                            statusTag.textContent = 'Cancelled';
-                            statusTag.style.color = '#94a3b8';
-                        }
-                        await fetch('/api/playlist/cancel-item', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ jobId: job.jobId, videoId: vid })
-                        });
-                        setTimeout(pollActiveJobs, 300);
-                    });
-                }
+                bindItemButtons(row, job.jobId);
 
                 const imgEl = row.querySelector('.active-item-thumb');
                 if (imgEl) {
                     imgEl.addEventListener('error', () => {
-                        if (!imgEl.dataset.fallbackApplied) {
+                        const fallbackYt = imgEl.dataset.ytFallback;
+                        if (fallbackYt && imgEl.src !== fallbackYt && !imgEl.dataset.ytTried) {
+                            imgEl.dataset.ytTried = '1';
+                            imgEl.src = fallbackYt;
+                        } else if (!imgEl.dataset.fallbackApplied) {
                             imgEl.dataset.fallbackApplied = '1';
                             imgEl.src = '/icons/icon48.png';
                         }
-                    }, { once: true });
+                    });
                 }
 
                 listContainer.appendChild(row);
             } else {
-                // In-place Update Existing Row
+                row.className = `active-item-row ${isBusy ? 'is-pinned-active' : ''}`;
+                listContainer.appendChild(row); // maintains pinned/sorted order without rebuilding DOM
+
                 const statusEl = document.getElementById(`status_${job.jobId}_${item.videoId}`);
                 if (statusEl) {
-                    const isTurbo = isBusy && item.status && item.status.includes('Turbo');
-                    statusEl.textContent = (isTurbo ? '⚡ ' : '') + item.status;
-                    statusEl.className = `active-item-status-tag ${isTurbo ? 'status-turbo' : ''}`;
-                    statusEl.style.color = isDone ? '#10b981' : isFailed ? '#f43f5e' : isTurbo ? '#38bdf8' : '#94a3b8';
+                    statusEl.className = statusClass;
+                    statusEl.innerHTML = statusHtml;
                 }
 
                 const errEl = document.getElementById(`err_${job.jobId}_${item.videoId}`);
@@ -726,39 +805,82 @@
 
                 const metaEl = document.getElementById(`meta_${job.jobId}_${item.videoId}`);
                 if (metaEl) {
-                    metaEl.textContent = `${itemPct}% ${sizeText ? `• ${sizeText}` : ''}`;
+                    metaEl.textContent = `${itemPct}%${sizeText ? ` • ${sizeText}` : ''}`;
+                }
+
+                const badgeEl = document.getElementById(`streamBadge_${job.jobId}_${item.videoId}`);
+                if (badgeEl) {
+                    if (streamBadge) {
+                        badgeEl.textContent = streamBadge;
+                        badgeEl.style.display = 'inline-flex';
+                    } else {
+                        badgeEl.style.display = 'none';
+                    }
                 }
 
                 const telemEl = document.getElementById(`telem_${job.jobId}_${item.videoId}`);
                 if (telemEl) {
-                    telemEl.textContent = formatTelemetryInfo(item);
+                    telemEl.innerHTML = formatTelemetryHtml(item);
                 }
 
                 const speedEl = document.getElementById(`speed_${job.jobId}_${item.videoId}`);
                 if (speedEl) {
-                    speedEl.textContent = item.speedMBps > 0 ? formatSpeed(item.speedMBps) : '';
-                    speedEl.className = `active-speed-text ${item.speedMBps > 0 ? 'speed-active' : ''}`;
+                    speedEl.textContent = speedText;
+                    speedEl.className = `active-speed-text ${speedText ? 'speed-active' : ''}`;
                 }
 
                 const controlsEl = document.getElementById(`controls_${job.jobId}_${item.videoId}`);
                 if (controlsEl) {
-                    if (isDone && !controlsEl.querySelector('span')) {
-                        controlsEl.innerHTML = `<span style="color:#10b981; font-weight:800; font-size:15px; margin-right:4px;">✓</span>`;
+                    if (isDone) {
+                        controlsEl.innerHTML = '';
                     } else if (isFailed && !controlsEl.querySelector('.btn-item-retry')) {
-                        controlsEl.innerHTML = `<button type="button" class="btn-item-action-sm btn-item-retry" data-videoid="${item.videoId}" title="Retry">🔄 Retry</button>`;
-                        controlsEl.querySelector('.btn-item-retry')?.addEventListener('click', async (e) => {
-                            const vid = e.currentTarget.dataset.videoid;
-                            await fetch('/api/playlist/retry-item', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ jobId: job.jobId, videoId: vid })
-                            });
-                            pollActiveJobs();
-                        });
+                        controlsEl.innerHTML = `<button type="button" class="btn-item-action-sm btn-item-retry" data-videoid="${item.videoId}" title="Retry">Retry</button>`;
+                        bindItemButtons(row, job.jobId);
+                    } else if ((isBusy || item.status === 'Pending') && !controlsEl.querySelector('.btn-item-cancel')) {
+                        controlsEl.innerHTML = `<button type="button" class="btn-item-action-sm btn-item-cancel" data-videoid="${item.videoId}" title="Cancel">✕</button>`;
+                        bindItemButtons(row, job.jobId);
                     }
                 }
             }
         });
+    }
+
+    function bindItemButtons(row, jobId) {
+        const retryBtn = row.querySelector('.btn-item-retry');
+        if (retryBtn && !retryBtn.dataset.bound) {
+            retryBtn.dataset.bound = '1';
+            retryBtn.addEventListener('click', async (e) => {
+                const vid = e.currentTarget.dataset.videoid;
+                await fetch('/api/playlist/retry-item', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ jobId, videoId: vid })
+                });
+                pollActiveJobs();
+            });
+        }
+
+        const cancelBtn = row.querySelector('.btn-item-cancel');
+        if (cancelBtn && !cancelBtn.dataset.bound) {
+            cancelBtn.dataset.bound = '1';
+            cancelBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const vid = e.currentTarget.dataset.videoid;
+                cancelBtn.disabled = true;
+                cancelBtn.textContent = '...';
+                const statusTag = document.getElementById(`status_${jobId}_${vid}`);
+                if (statusTag) {
+                    statusTag.textContent = 'Cancelled';
+                    statusTag.style.color = '#94a3b8';
+                }
+                await fetch('/api/playlist/cancel-item', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ jobId, videoId: vid })
+                });
+                setTimeout(pollActiveJobs, 300);
+            });
+        }
     }
 
     function hideActivePanel() {
@@ -777,7 +899,7 @@
                     setTimeout(pollActiveJobs, 500);
                 } catch {
                     btn.disabled = false;
-                    btn.innerHTML = '🔄 Retry Failed';
+                    btn.innerHTML = 'Retry Failed';
                 }
             });
         }
@@ -791,25 +913,41 @@
         } catch { return ''; }
     }
 
-    function formatTelemetryInfo(item) {
+    function formatTelemetryHtml(item) {
         const startStr = formatTimeStr(item.startTime);
         const endStr = formatTimeStr(item.endTime);
         const isDone = item.status === 'Completed';
         const isFailed = item.status === 'Failed' || item.status === 'Cancelled';
-        const peakStr = item.peakSpeedMBps > 0 ? `Peak: ${formatSpeed(item.peakSpeedMBps)}` : '';
-        const avgStr = item.averageSpeedMBps > 0 ? `Avg: ${formatSpeed(item.averageSpeedMBps)}` : '';
+        const parts = [];
 
         if (isDone) {
-            const dur = item.durationSecondsTaken > 0 ? `${item.durationSecondsTaken}s` : '';
-            return `${startStr ? 'Started ' + startStr : ''} ${endStr ? '— Completed ' + endStr : ''} ${dur ? `(${dur})` : ''} ${avgStr ? `• ${avgStr}` : ''} ${peakStr ? `• ${peakStr}` : ''}`.trim();
+            const dur = item.durationSecondsTaken > 0 ? ` (${item.durationSecondsTaken}s)` : '';
+            if (startStr) parts.push(`<span>Started ${escapeHtml(startStr)}</span>`);
+            if (endStr) parts.push(`<span>Completed ${escapeHtml(endStr)}${escapeHtml(dur)}</span>`);
+            if (item.averageSpeedMBps > 0) parts.push(`<span class="telem-avg">Avg: ${escapeHtml(formatSpeed(item.averageSpeedMBps))}</span>`);
+            if (item.peakSpeedMBps > 0) parts.push(`<span class="telem-peak">Peak: ${escapeHtml(formatSpeed(item.peakSpeedMBps))}</span>`);
+            return parts.join('<span class="telem-sep">•</span>');
         }
         if (isFailed) {
-            return `${startStr ? `Started: ${startStr}` : ''} ${endStr ? `• Stopped: ${endStr}` : ''}`.trim();
+            if (startStr) parts.push(`<span>Started ${escapeHtml(startStr)}</span>`);
+            if (endStr) parts.push(`<span>Stopped ${escapeHtml(endStr)}</span>`);
+            return parts.join('<span class="telem-sep">•</span>');
         }
         if (startStr) {
-            return `Started: ${startStr} ${peakStr ? `• ${peakStr}` : ''}`.trim();
+            parts.push(`<span>Started ${escapeHtml(startStr)}</span>`);
+            if (item.peakSpeedMBps > 0) parts.push(`<span class="telem-peak">Peak: ${escapeHtml(formatSpeed(item.peakSpeedMBps))}</span>`);
+            return parts.join('<span class="telem-sep">•</span>');
         }
         return '';
+    }
+
+    function cleanDisplayTitle(str) {
+        if (!str) return '';
+        return String(str)
+            .replace(/^\(\d+\)\s*/, '')
+            .replace(/\s*[-–—|•]\s*YouTube(?:\s+Music)?$/i, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
     }
 
     function formatBytes(bytes) {
@@ -866,6 +1004,5 @@
         }, true);
     }
 
-    // Run Monitoring on Page Load
     startMonitoring();
 })();

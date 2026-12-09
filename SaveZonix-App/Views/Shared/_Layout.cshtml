@@ -1,3 +1,8 @@
+@functions {
+    private bool IsCurrentAdmin() =>
+        User.IsInRole("Admin") ||
+        string.Equals(User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value, "Admin", StringComparison.OrdinalIgnoreCase);
+}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -61,9 +66,9 @@
                     <li><a href="/playlist" class="@(ViewData["ActiveNav"]?.ToString() == "Playlist" ? "active" : "")">Playlist Studio</a></li>
                     <li><a href="/cinema" class="@(ViewData["ActiveNav"]?.ToString() == "Cinema" ? "active" : "")">Cinema</a></li>
                     <li>
-                        <a asp-controller="Account" asp-action="Downloads" class="nav-link-downloads @(ViewData["ActiveNav"]?.ToString() == "Downloads" ? "active" : "")">
+                        <a asp-controller="Account" asp-action="Downloads" class="nav-link-downloads @(ViewData["ActiveNav"]?.ToString() == "Downloads" ? "active" : "")" title="Download History &amp; Active Queue">
                             <span>Downloads</span>
-                            <span id="navActiveDownloadsBadge" class="nav-active-badge" style="display:none;">0</span>
+                            @await Component.InvokeAsync("DownloadsBadge", new { isMobile = false })
                         </a>
                     </li>
                 </ul>
@@ -101,6 +106,13 @@
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                     <span>Download History</span>
                                 </a>
+                                @if (IsCurrentAdmin())
+                                {
+                                    <a asp-controller="Admin" asp-action="Index" class="dropdown-item" style="color: #fca5a5;">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                        <span>Admin Panel</span>
+                                    </a>
+                                }
                                 <div class="dropdown-divider"></div>
                                 <form asp-controller="Account" asp-action="Logout" method="post" style="margin: 0;">
                                     @Html.AntiForgeryToken()
@@ -136,7 +148,7 @@
                 <a href="/cinema" class="@(ViewData["ActiveNav"]?.ToString() == "Cinema" ? "active" : "")">Cinema</a>
                 <a asp-controller="Account" asp-action="Downloads" class="@(ViewData["ActiveNav"]?.ToString() == "Downloads" ? "active" : "")" style="display:flex; justify-content:space-between; align-items:center;">
                     <span>Downloads &amp; History</span>
-                    <span id="mobileActiveDownloadsBadge" class="nav-active-badge" style="display:none;">0</span>
+                    @await Component.InvokeAsync("DownloadsBadge", new { isMobile = true })
                 </a>
                 
                 @if (User.Identity?.IsAuthenticated == true)
@@ -144,6 +156,10 @@
                     <a asp-controller="Account" asp-action="Profile">My Profile</a>
                     <a asp-controller="Account" asp-action="Downloads">My Downloads</a>
                     <a asp-controller="Account" asp-action="Settings">Settings</a>
+                    @if (IsCurrentAdmin())
+                    {
+                        <a asp-controller="Admin" asp-action="Index" style="color: #fca5a5;">Admin Panel</a>
+                    }
                     <form asp-controller="Account" asp-action="Logout" method="post" style="padding: 10px 0;">
                         @Html.AntiForgeryToken()
                         <button type="submit" class="btn btn-secondary" style="width: 100%;">Sign Out</button>
@@ -188,7 +204,7 @@
                         <div class="footer-column">
                             <h4>Product &amp; Engine</h4>
                             <ul>
-                                <li><a asp-controller="Home" asp-action="Features">64-Thread Engine</a></li>
+                                <li><a asp-controller="Home" asp-action="Features">256-Thread Engine</a></li>
                                 <li><a asp-controller="Cinema" asp-action="Index">Cinema Player 4K HDR</a></li>
                                 <li><a asp-controller="Playlist" asp-action="Index">Playlist Studio</a></li>
                                 <li><a asp-controller="Account" asp-action="Downloads">My Downloads</a></li>
@@ -211,6 +227,7 @@
                             <ul>
                                 <li><a asp-controller="Legal" asp-action="Privacy">Privacy Policy</a></li>
                                 <li><a asp-controller="Legal" asp-action="Terms">Terms of Service</a></li>
+                                <li><a asp-controller="Legal" asp-action="AcceptableUse">Acceptable Use</a></li>
                                 <li><a asp-controller="Legal" asp-action="Copyright">Copyright Policy</a></li>
                                 <li><a asp-controller="Legal" asp-action="DMCA">DMCA &amp; Takedown</a></li>
                                 <li><a asp-controller="Legal" asp-action="Disclaimer">Legal Disclaimer</a></li>
@@ -232,7 +249,7 @@
                             <span style="margin: 0; font-size: 12px; color: var(--text-muted);">&copy; @DateTime.UtcNow.Year SaveZonix. All rights reserved. Universal Video Stream Engine.</span>
                             <span style="display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 20px; font-size: 11.5px; color: #38bdf8; font-weight: 700; font-family: 'JetBrains Mono', monospace;">
                                 <span style="width: 6px; height: 6px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
-                                App v@SaveZonix.Core.AppConstants.AppVersion (Desktop Engine)
+                                App v@(SaveZonix.Core.AppConstants.AppVersion) (Desktop Engine)
                             </span>
                         </div>
                     </div>
@@ -300,30 +317,22 @@
 
             async function checkActiveDownloads() {
                 try {
-                    let jobId = null;
-                    const raw = localStorage.getItem('sz_active_playlist_job');
-                    if (raw) {
-                        try {
-                            const session = JSON.parse(raw);
-                            if (session && session.jobId) jobId = session.jobId;
-                        } catch { }
+                    const activeAllResp = await fetch('/api/downloads/active-all');
+                    if (activeAllResp.ok) {
+                        const data = await activeAllResp.json();
+                        const jobs = Array.isArray(data.playlistJobs) ? data.playlistJobs : [];
+                        const singles = Array.isArray(data.singleDownloads) ? data.singleDownloads : [];
+                        const activeSinglesCount = singles.filter(s => !s.isCompleted && !s.isError && !s.isPaused).length;
+                        const activePlaylistQueue = jobs.reduce((sum, j) => {
+                            const pending = (j.activeCount || 0) + (j.queuedCount || 0);
+                            const isOngoing = (j.status === 'Running' || j.status === 'Downloading' || j.status === 'Queued' || j.status === 'Pending') && !j.endTime;
+                            return sum + (pending > 0 || isOngoing ? pending : 0);
+                        }, 0);
+                        const totalActive = activePlaylistQueue + activeSinglesCount;
+                        updateBadge(totalActive);
+                        return;
                     }
 
-                    if (jobId) {
-                        const resp = await fetch(`/api/playlist/status/${jobId}`);
-                        if (resp.ok) {
-                            const job = await resp.json();
-                            const isBusy = (job.status === 'Running' || job.status === 'Downloading' || job.status === 'Queued') &&
-                                           ((job.activeCount || 0) > 0 || (job.queuedCount || 0) > 0);
-                            if (isBusy) {
-                                const count = (job.activeCount || 0) + (job.queuedCount || 0);
-                                updateBadge(count);
-                                return;
-                            }
-                        }
-                    }
-
-                    // Check server active jobs list across all active playlists
                     const activeResp = await fetch('/api/playlist/active-jobs');
                     if (activeResp.ok) {
                         const activeList = await activeResp.json();
@@ -343,8 +352,14 @@
             function updateBadge(count) {
                 [badgeDesktop, badgeMobile].forEach(el => {
                     if (!el) return;
+                    const savedCount = parseInt(el.dataset.savedCount || '0', 10) || 0;
                     if (count > 0) {
-                        el.textContent = count;
+                        el.textContent = el.id === 'navActiveDownloadsBadge' ? `${count} active` : `${count}`;
+                        el.title = `${count} download(s) currently active in queue`;
+                        el.style.display = 'inline-flex';
+                    } else if (savedCount > 0) {
+                        el.textContent = `${savedCount}`;
+                        el.title = `${savedCount} download record(s) in history`;
                         el.style.display = 'inline-flex';
                     } else {
                         el.style.display = 'none';

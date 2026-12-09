@@ -5,8 +5,37 @@
     string CleanQuality(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "1080p Full HD";
-        var q = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"\s*\([^)]*\)", "").Trim('-', '•', '|', ' ');
+        var q = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"\s*\((?!(?:8K|4K|2K)\))[^)]*\)", "").Trim('-', '•', '|', ' ');
         return string.IsNullOrWhiteSpace(q) ? "Original HD" : (q.StartsWith("Audio", StringComparison.OrdinalIgnoreCase) ? "Audio Only" : q);
+    }
+
+    string CleanDisplayTitle(string? raw) => SaveZonix.Core.MediaHelper.CleanDisplayTitle(raw);
+
+    string? ExtractYtId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(url, @"(?:youtu\.be\/|v=|\/embed\/|\/v\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    string ComputeGroupQualityLabel(StreamHelper.ViewModels.HistoryItemEntry entry)
+    {
+        var completedQuals = entry.SubItems
+            .Where(s => s.Status == StreamHelper.Data.DownloadStatus.Completed && !string.IsNullOrWhiteSpace(s.Quality) && !s.Quality.Equals("Best", StringComparison.OrdinalIgnoreCase))
+            .Select(s => CleanQuality(s.Quality))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (completedQuals.Count == 1) return completedQuals[0];
+        if (completedQuals.Count > 1)
+        {
+            if (completedQuals.Any(q => q.Contains("8K", StringComparison.OrdinalIgnoreCase)) && completedQuals.Any(q => q.Contains("4K", StringComparison.OrdinalIgnoreCase)))
+                return "Up to 8K / 4K";
+            if (completedQuals.Any(q => q.Contains("4K", StringComparison.OrdinalIgnoreCase)))
+                return "Up to 4K";
+            return string.Join(" / ", completedQuals.Take(2));
+        }
+        var firstSub = entry.SubItems.FirstOrDefault();
+        return firstSub != null ? CleanQuality(firstSub.Quality) : "Best";
     }
 
     string GetPlatformBadgeClass(string? p) => (p ?? "").ToLowerInvariant() switch
@@ -22,7 +51,7 @@
 
     string GetPlatformIcon(string? p) => (p ?? "").ToLowerInvariant() switch
     {
-        var s when s.Contains("youtube") => "YT",
+        var s when s.Contains("youtube") => "",
         var s when s.Contains("instagram") => "IG",
         var s when s.Contains("facebook") => "FB",
         var s when s.Contains("xhamster") => "XH",
@@ -63,7 +92,14 @@
         <div class="account-header">
             <div>
                 <h1 class="page-title">Download History</h1>
-                <p class="page-subtitle">Your personal record of high-speed media stream downloads and extractions</p>
+                <p class="page-subtitle">
+                    Your personal record of high-speed media stream downloads &bull;
+                    <strong>@Model.TotalCount</strong> history @(Model.TotalCount == 1 ? "entry" : "entries") (@Model.RawRecordCount saved items)
+                    @if (Model.ActiveQueueCount > 0)
+                    {
+                        <span style="color: #38bdf8; font-weight: 600;"> &bull; @Model.ActiveQueueCount active in queue</span>
+                    }
+                </p>
             </div>
             <div class="account-actions">
                 <a asp-controller="Home" asp-action="Index" class="btn btn-primary" style="display: inline-flex; align-items: center; gap: 6px;">
@@ -116,11 +152,11 @@
         <div class="glass-card filter-card">
             <form method="get" asp-action="Downloads" class="filter-form">
                 <div class="admin-filter-grid" style="grid-template-columns: 2fr 1fr 1fr auto;">
-                    <div class="form-group search-input-wrapper">
+                    <div class="form-group search-input-wrapper" style="margin-bottom: 0;">
                         <span class="search-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></span>
                         <input type="text" name="search" value="@Model.SearchTerm" class="form-control admin-input" placeholder="Search by title, file name or URL..." />
                     </div>
-                    <div class="form-group">
+                    <div class="form-group" style="margin-bottom: 0;">
                         <select name="status" class="form-control admin-select">
                             <option value="">All Statuses</option>
                             <option value="Completed" selected="@(Model.StatusFilter == "Completed")">Completed</option>
@@ -129,7 +165,7 @@
                             <option value="Cancelled" selected="@(Model.StatusFilter == "Cancelled")">Cancelled</option>
                         </select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group" style="margin-bottom: 0;">
                         <select name="platform" class="form-control admin-select">
                             <option value="">All Platforms</option>
                             <option value="YouTube" selected="@(Model.PlatformFilter == "YouTube")">YouTube</option>
@@ -165,7 +201,7 @@
         {
             <div class="glass-card table-glass-card">
                 <div class="table-responsive table-scroll-container">
-                    <table class="data-table modern-table" style="table-layout: fixed; width: 100%; min-width: 0;">
+                    <table class="data-table modern-table" style="table-layout: fixed; width: 100%; min-width: 1080px;">
                         <thead>
                             <tr>
                                 <th class="col-media">MEDIA</th>
@@ -184,8 +220,12 @@
                             {
                                 var hasFailures = entry.FailedCount > 0 && !entry.IsActive;
                                 var firstSub = entry.SubItems.FirstOrDefault();
-                                var groupQuality = firstSub != null ? CleanQuality(firstSub.Quality) : "1080p";
+                                var groupQuality = ComputeGroupQualityLabel(entry);
                                 var groupFormat = firstSub?.Format ?? "MP4";
+                                var cleanGroupTitle = CleanDisplayTitle(entry.Title);
+                                if (string.IsNullOrWhiteSpace(cleanGroupTitle)) cleanGroupTitle = "YouTube Playlist";
+                                var groupYtId = entry.SubItems.Select(s => ExtractYtId(s.OriginalUrl)).FirstOrDefault(id => !string.IsNullOrEmpty(id));
+                                int groupPct = entry.TotalVideos > 0 ? Math.Min(100, (int)Math.Round((double)entry.CompletedCount / entry.TotalVideos * 100.0)) : 0;
 
                                 DateTime batchStart = entry.SubItems.Count > 0
                                     ? entry.SubItems.Select(s => s.StartTime > DateTime.MinValue ? s.StartTime : s.CreatedAt).Min()
@@ -218,10 +258,14 @@
                                         <div class="media-thumb-container pl-thumb-container">
                                             @{
                                                 var safeGroupThumb = SafeHttpUrl(entry.ThumbnailUrl, "");
+                                                if (string.IsNullOrEmpty(safeGroupThumb) && !string.IsNullOrEmpty(groupYtId))
+                                                {
+                                                    safeGroupThumb = $"https://i.ytimg.com/vi/{groupYtId}/hqdefault.jpg";
+                                                }
                                             }
                                             @if (!string.IsNullOrEmpty(safeGroupThumb))
                                             {
-                                                <img src="@safeGroupThumb" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
+                                                <img src="@safeGroupThumb" data-yt-id="@(groupYtId ?? "")" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
                                             }
                                             <div class="table-thumb-fallback" style="@(string.IsNullOrEmpty(safeGroupThumb) ? "" : "display:none;")">
                                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
@@ -231,9 +275,9 @@
                                     </td>
                                     <td class="col-title">
                                         <div class="title-cell-wrap">
-                                            <div class="table-main-title pl-main-title js-toggle-pl-accordion" data-group-key="@entry.GroupKey" style="cursor: pointer;" title="@entry.Title">
+                                            <div class="table-main-title pl-main-title js-toggle-pl-accordion" data-group-key="@entry.GroupKey" style="cursor: pointer;" title="@cleanGroupTitle">
                                                 <span class="pl-code-pill">@entry.PlaylistCode</span>
-                                                <span class="pl-title-text">@entry.Title</span>
+                                                <span class="pl-title-text">@cleanGroupTitle</span>
                                             </div>
                                             <div class="table-meta-sub">
                                                 <span class="platform-tag plat-youtube">
@@ -243,7 +287,7 @@
                                                     <span class="plat-name">PLAYLIST</span>
                                                 </span>
                                                 <span class="file-name-sub">
-                                                    <span class="file-text">@entry.CompletedCount of @entry.TotalVideos completed</span>
+                                                    <span class="file-text js-pl-hist-count">@entry.CompletedCount of @entry.TotalVideos completed</span>
                                                 </span>
                                                 @if (batchElapsedSeconds > 0 && !entry.IsActive)
                                                 {
@@ -258,6 +302,15 @@
                                                     <span style="color: #f43f5e; font-weight: 700; font-size: 11px;">• @entry.FailedCount failed</span>
                                                 }
                                             </div>
+                                            @if (entry.IsActive)
+                                            {
+                                                <div class="pl-hist-progress-wrap">
+                                                    <div class="pl-hist-track">
+                                                        <div class="pl-hist-fill js-pl-hist-fill" style="width: @(groupPct)%;"></div>
+                                                    </div>
+                                                    <span class="pl-hist-pct js-pl-hist-pct">@(groupPct)%</span>
+                                                </div>
+                                            }
                                         </div>
                                     </td>
                                     <td class="col-quality">
@@ -270,9 +323,16 @@
                                     </td>
                                     <td class="col-size">
                                         <div class="size-cell">
-                                            <div class="size-main">@entry.FormattedTotalSize</div>
+                                            <div class="size-main js-pl-live-size">@entry.FormattedTotalSize</div>
                                             <div class="speed-sub">
-                                                <span class="threads-text">Combined</span>
+                                                @if (entry.IsActive && entry.LiveSpeedMBps > 0)
+                                                {
+                                                    <span class="speed-live js-pl-live-speed">⚡ @entry.LiveSpeedMBps.ToString("F1") MB/s • Combined</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="threads-text js-pl-live-speed">Combined</span>
+                                                }
                                             </div>
                                         </div>
                                     </td>
@@ -316,9 +376,30 @@
                                                     <span>Retry @entry.FailedCount</span>
                                                 </button>
                                             }
-                                            <button type="button" class="action-btn action-source js-open-pl-folder" data-job-id="@(entry.JobId ?? "")" data-title="@entry.Title" title="Open Playlist folder">
+                                            @if (entry.IsActive && !string.IsNullOrWhiteSpace(entry.JobId))
+                                            {
+                                                <button type="button" class="action-btn action-cancel js-cancel-pl-group" data-job-id="@entry.JobId" data-title="@cleanGroupTitle" title="Cancel active playlist download">
+                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
+                                                </button>
+                                            }
+                                            <button type="button" class="action-btn action-reveal js-open-pl-folder" data-job-id="@(entry.JobId ?? "")" data-title="@cleanGroupTitle" title="Open Playlist folder">
                                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                                             </button>
+                                            @{ var safePlUrl = SafeHttpUrl(entry.PlaylistUrl); }
+                                            @if (safePlUrl != "#")
+                                            {
+                                                <a href="@safePlUrl" target="_blank" class="action-btn action-source" title="Open source playlist" rel="noopener noreferrer">
+                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                                                </a>
+                                            }
+                                            <form asp-action="DeletePlaylistGroup" method="post" onsubmit="return confirm('Remove this entire playlist and its records from history?');" style="display: inline-block;">
+                                                @Html.AntiForgeryToken()
+                                                <input type="hidden" name="groupKey" value="@entry.GroupKey" />
+                                                <input type="hidden" name="jobId" value="@(entry.JobId ?? "")" />
+                                                <button type="submit" class="action-btn action-delete" title="Delete playlist history">
+                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                                </button>
+                                            </form>
                                             <button type="button" class="action-btn btn-toggle-pl-sub js-toggle-pl-accordion" data-group-key="@entry.GroupKey" title="Expand / Collapse playlist videos">
                                                 <span id="plToggleIcon_@entry.GroupKey">▼</span>
                                             </button>
@@ -334,9 +415,9 @@
                                                 <div class="pl-nested-header-title">
                                                     <span style="display: inline-flex; align-items: center; gap: 6px;">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                                                        <strong>@entry.PlaylistCode</strong> — @entry.Title
+                                                        <strong>@entry.PlaylistCode</strong> — @cleanGroupTitle
                                                     </span>
-                                                    <span class="pl-nested-counts">(@entry.CompletedCount / @entry.TotalVideos Completed @(hasFailures ? $"• {entry.FailedCount} Failed" : ""))</span>
+                                                    <span class="pl-nested-counts js-pl-nested-counts" data-job-id="@(entry.JobId ?? "")">(@entry.CompletedCount / @entry.TotalVideos Completed @(hasFailures ? $"• {entry.FailedCount} Failed" : ""))</span>
                                                 </div>
                                                 <div style="display: inline-flex; align-items: center; gap: 8px;">
                                                     <button type="button" class="btn-pl-retry-all-header js-open-pl-folder" data-job-id="@(entry.JobId ?? "")" data-title="@entry.Title" title="Open this playlist folder" style="background: rgba(14, 165, 233, 0.12); border-color: rgba(14, 165, 233, 0.35); color: #38bdf8;">
@@ -373,20 +454,24 @@
                                                     var subPlatClass = GetPlatformBadgeClass(subPlat);
                                                     var subPlatName = CleanPlatformName(subPlat);
                                                     var isSubYouTube = subPlatClass.Contains("youtube") || subPlat.ToLowerInvariant().Contains("youtube");
-                                                    var targetUrl = !string.IsNullOrWhiteSpace(sub.OriginalUrl) ? sub.OriginalUrl : "";
+                                                    var targetUrl = SafeHttpUrl(SaveZonix.Core.MediaHelper.NormalizeYouTubeSourceUrl(sub.OriginalUrl, sub.ThumbnailUrl), "");
+                                                    var cleanSubTitle = CleanDisplayTitle(sub.Title);
+                                                    var subYtId = ExtractYtId(sub.OriginalUrl);
+                                                    var safeSubThumb = SafeHttpUrl(sub.ThumbnailUrl, "");
+                                                    if (string.IsNullOrEmpty(safeSubThumb) && !string.IsNullOrEmpty(subYtId))
+                                                    {
+                                                        safeSubThumb = $"https://i.ytimg.com/vi/{subYtId}/hqdefault.jpg";
+                                                    }
 
                                                     <div id="subItemRow_@sub.Id" class="pl-nested-item-row @(subFailed ? "pl-sub-failed" : "")">
                                                         <div class="pl-sub-media">
-                                                            @if (!string.IsNullOrEmpty(sub.ThumbnailUrl))
+                                                            @if (!string.IsNullOrEmpty(safeSubThumb))
                                                             {
-                                                                <img src="@sub.ThumbnailUrl" alt="Thumb" class="pl-sub-thumb" loading="lazy" onerror="this.src='/icons/icon48.png';" />
-                             }
-                                                            else
-                                                            {
-                                                                <div class="pl-sub-thumb-fallback">
-                                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#475569" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><polygon points="10 8 16 12 10 16 10 8" fill="#475569"/></svg>
-                                                                </div>
+                                                                <img src="@safeSubThumb" data-yt-id="@(subYtId ?? "")" alt="Thumb" class="pl-sub-thumb js-thumb-img" loading="lazy" />
                                                             }
+                                                            <div class="pl-sub-thumb-fallback" style="@(string.IsNullOrEmpty(safeSubThumb) ? "" : "display:none;")">
+                                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#475569" stroke-width="2"><rect width="18" height="18" x="3" y="3" rx="2"/><polygon points="10 8 16 12 10 16 10 8" fill="#475569"/></svg>
+                                                            </div>
                                                             @if (!string.IsNullOrEmpty(subIdStr))
                                                             {
                                                                 <span class="pl-sub-id-badge">@subIdStr</span>
@@ -394,13 +479,13 @@
                                                         </div>
                                                         <div class="pl-sub-info">
                                                             <div class="pl-sub-title-wrap">
-                                                                @if (!string.IsNullOrWhiteSpace(targetUrl))
+                                                                @if (!string.IsNullOrEmpty(targetUrl) && targetUrl != "#")
                                                                 {
-                                                                    <a href="@targetUrl" target="_blank" rel="noopener noreferrer" class="pl-sub-title pl-sub-title-link" title="@sub.Title">@sub.Title</a>
+                                                                    <a href="@targetUrl" target="_blank" rel="noopener noreferrer" class="pl-sub-title pl-sub-title-link" title="@cleanSubTitle">@cleanSubTitle</a>
                                                                 }
                                                                 else
                                                                 {
-                                                                    <div class="pl-sub-title" title="@sub.Title">@sub.Title</div>
+                                                                    <div class="pl-sub-title" title="@cleanSubTitle">@cleanSubTitle</div>
                                                                 }
                                                             </div>
                                                             <div class="pl-sub-meta">
@@ -514,7 +599,7 @@
                                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                     </a>
                                                                 }
-                                                                var safeSubUrl = SafeHttpUrl(sub.OriginalUrl);
+                                                                var safeSubUrl = SafeHttpUrl(SaveZonix.Core.MediaHelper.NormalizeYouTubeSourceUrl(sub.OriginalUrl, sub.ThumbnailUrl));
                                                                 @if (safeSubUrl != "#")
                                                                 {
                                                                     <a href="@safeSubUrl" target="_blank" class="action-btn action-source" title="Open source stream / webpage" rel="noopener noreferrer">
@@ -537,14 +622,24 @@
                                 var platClass = GetPlatformBadgeClass(item.Platform);
                                 var platIcon = GetPlatformIcon(item.Platform);
                                 var platName = CleanPlatformName(item.Platform);
+                                var isSingleYt = platClass.Contains("youtube") || (item.Platform ?? "").Contains("YouTube", StringComparison.OrdinalIgnoreCase);
+                                var itemYtId = ExtractYtId(item.OriginalUrl);
                                 var safeItemThumb = SafeHttpUrl(item.ThumbnailUrl, "");
+                                if (string.IsNullOrEmpty(safeItemThumb) && !string.IsNullOrEmpty(itemYtId))
+                                {
+                                    safeItemThumb = $"https://i.ytimg.com/vi/{itemYtId}/hqdefault.jpg";
+                                }
+                                var cleanSingleTitle = CleanDisplayTitle(item.Title);
+                                bool isSingleActive = item.Status == StreamHelper.Data.DownloadStatus.Downloading ||
+                                                      item.Status == StreamHelper.Data.DownloadStatus.Retrying ||
+                                                      item.Status == StreamHelper.Data.DownloadStatus.Resolving;
 
                                 <tr class="table-row-item">
                                     <td class="col-media">
                                         <div class="media-thumb-container">
                                             @if (!string.IsNullOrEmpty(safeItemThumb))
                                             {
-                                                <img src="@safeItemThumb" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
+                                                <img src="@safeItemThumb" data-yt-id="@(itemYtId ?? "")" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
                                             }
                                             <div class="table-thumb-fallback" style="@(string.IsNullOrEmpty(safeItemThumb) ? "" : "display:none;")">
                                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
@@ -553,8 +648,8 @@
                                     </td>
                                     <td class="col-title">
                                         <div class="title-cell-wrap">
-                                            <div class="table-main-title" title="@item.Title">
-                                                <span class="single-title-text">@item.Title</span>
+                                            <div class="table-main-title" title="@cleanSingleTitle">
+                                                <span class="single-title-text">@cleanSingleTitle</span>
                                             </div>
                                             @if ((item.Status == StreamHelper.Data.DownloadStatus.Failed || item.Status == StreamHelper.Data.DownloadStatus.Cancelled) && !string.IsNullOrEmpty(item.ErrorReason))
                                             {
@@ -565,7 +660,16 @@
                                             }
                                             <div class="table-meta-sub">
                                                 <span class="platform-tag @platClass">
-                                                    <span class="plat-icon">@platIcon</span>
+                                                    <span class="plat-icon">
+                                                        @if (isSingleYt)
+                                                        {
+                                                            <svg width="11" height="11" viewBox="0 0 24 24" fill="#ef4444"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>
+                                                        }
+                                                        else
+                                                        {
+                                                            @platIcon
+                                                        }
+                                                    </span>
                                                     <span class="plat-name">@platName</span>
                                                 </span>
                                                 @if (!string.IsNullOrEmpty(item.FileName) && item.FileName != item.Title)
@@ -588,12 +692,16 @@
                                         <div class="size-cell">
                                             <div class="size-main">@item.FormattedFileSize</div>
                                             <div class="speed-sub">
-                                                @if (item.AverageSpeedMBps > 0)
+                                                @if (isSingleActive && item.AverageSpeedMBps > 0)
                                                 {
-                                                    <span class="speed-live" title="Avg: @item.AverageSpeedMBps.ToString("F1") MB/s | Peak: @item.PeakSpeedMBps.ToString("F1") MB/s">
+                                                    <span class="speed-live" title="Live: @item.AverageSpeedMBps.ToString("F1") MB/s">
                                                         <svg width="10" height="10" viewBox="0 0 24 24" fill="#34d399" stroke="none" style="vertical-align: 0px;"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                                                        @item.AverageSpeedMBps.ToString("F1") MB/s @(item.PeakSpeedMBps > 0 ? $"• Peak {item.PeakSpeedMBps:F1}" : "")
+                                                        @item.AverageSpeedMBps.ToString("F1") MB/s
                                                     </span>
+                                                }
+                                                else if (item.AverageSpeedMBps > 0)
+                                                {
+                                                    <span class="threads-text" title="Average: @item.AverageSpeedMBps.ToString("F1") MB/s@(item.PeakSpeedMBps > 0 ? $" • Peak: {item.PeakSpeedMBps:F1} MB/s" : "")">Avg @item.AverageSpeedMBps.ToString("F1") MB/s</span>
                                                 }
                                                 else
                                                 {
@@ -656,7 +764,7 @@
                                     </td>
                                     <td class="col-action actions-td" style="text-align: right; white-space: nowrap;">
                                         <div class="actions-cell" style="display: flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; width: 100%;">
-                                            @{ var safeSingleUrl = SafeHttpUrl(item.OriginalUrl); }
+                                            @{ var safeSingleUrl = SafeHttpUrl(SaveZonix.Core.MediaHelper.NormalizeYouTubeSourceUrl(item.OriginalUrl, item.ThumbnailUrl)); }
                                             @if (safeSingleUrl != "#")
                                             {
                                                 @if (item.Status == StreamHelper.Data.DownloadStatus.Failed || item.Status == StreamHelper.Data.DownloadStatus.Cancelled)
@@ -719,7 +827,11 @@
 
                 <div class="figma-pagination-wrapper" style="display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 32px; margin-bottom: 24px;">
                     <div class="pagination-info" style="font-size: 12.5px; color: #94a3b8; font-weight: 500;">
-                        Showing <strong style="color: #38bdf8;">@startItem</strong> to <strong style="color: #38bdf8;">@endItem</strong> of <strong style="color: #f1f5f9;">@Model.TotalCount</strong> downloads
+                        Showing <strong style="color: #38bdf8;">@startItem</strong> to <strong style="color: #38bdf8;">@endItem</strong> of <strong style="color: #f1f5f9;">@Model.TotalCount</strong> history @(Model.TotalCount == 1 ? "entry" : "entries")
+                        @if (Model.RawRecordCount > Model.TotalCount)
+                        {
+                            <span>(@Model.RawRecordCount saved videos)</span>
+                        }
                     </div>
                     @if (total > 1)
                     {
@@ -858,8 +970,8 @@
         .modern-table {
             table-layout: fixed !important;
             width: 100% !important;
-            min-width: 0 !important;
-            max-width: 100% !important;
+            min-width: 1080px !important;
+            max-width: none !important;
         }
 
         .table-glass-card .modern-table th,
@@ -872,33 +984,35 @@
         /* ─── Strict Column Width Balancing (Zero Overlap Guarantee) ─── */
         .modern-table th.col-media,
         .modern-table td.col-media {
-            width: 76px !important;
-            min-width: 76px !important;
-            max-width: 76px !important;
-            padding-left: 10px !important;
-            padding-right: 6px !important;
+            width: 82px !important;
+            min-width: 82px !important;
+            max-width: 82px !important;
+            padding-left: 12px !important;
+            padding-right: 8px !important;
             text-align: center !important;
         }
 
         .media-thumb-container {
-            width: 62px !important;
+            width: 64px !important;
             height: 40px !important;
-            min-width: 62px !important;
-            max-width: 62px !important;
+            min-width: 64px !important;
+            max-width: 64px !important;
             margin: 0 auto !important;
         }
 
         .modern-table th.col-title,
         .modern-table td.col-title {
             width: auto !important;
-            min-width: 200px !important;
+            min-width: 266px !important;
+            padding-left: 12px !important;
+            padding-right: 12px !important;
         }
 
         .modern-table th.col-quality,
         .modern-table td.col-quality {
-            width: 130px !important;
-            min-width: 130px !important;
-            max-width: 130px !important;
+            width: 132px !important;
+            min-width: 132px !important;
+            max-width: 132px !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
@@ -906,9 +1020,9 @@
 
         .modern-table th.col-size,
         .modern-table td.col-size {
-            width: 105px !important;
-            min-width: 105px !important;
-            max-width: 105px !important;
+            width: 132px !important;
+            min-width: 132px !important;
+            max-width: 132px !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
@@ -916,36 +1030,73 @@
 
         .modern-table th.col-status,
         .modern-table td.col-status {
-            width: 110px !important;
-            min-width: 110px !important;
-            max-width: 110px !important;
+            width: 136px !important;
+            min-width: 136px !important;
+            max-width: 136px !important;
+            padding-left: 8px !important;
+            padding-right: 10px !important;
             white-space: nowrap !important;
-            overflow: hidden !important;
+            overflow: visible !important;
+        }
+
+        .modern-table th.col-status .status-badge-modern,
+        .modern-table td.col-status .status-badge-modern {
+            white-space: nowrap !important;
         }
 
         .modern-table th.col-date,
         .modern-table td.col-date {
-            width: 115px !important;
-            min-width: 115px !important;
-            max-width: 115px !important;
+            width: 120px !important;
+            min-width: 120px !important;
+            max-width: 120px !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
-            padding-left: 6px !important;
+            padding-left: 12px !important;
             padding-right: 8px !important;
             text-align: left !important;
         }
 
         .modern-table th.col-action,
         .modern-table td.col-action {
-            width: 220px !important;
-            min-width: 220px !important;
-            max-width: 220px !important;
+            width: 212px !important;
+            min-width: 212px !important;
+            max-width: 212px !important;
             text-align: right !important;
             padding-right: 12px !important;
-            padding-left: 6px !important;
+            padding-left: 8px !important;
             white-space: nowrap !important;
             overflow: visible !important;
+        }
+
+        .pl-hist-progress-wrap {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 6px;
+            max-width: 280px;
+        }
+
+        .pl-hist-track {
+            flex: 1;
+            height: 5px;
+            background: #1e293b;
+            border-radius: 999px;
+            overflow: hidden;
+        }
+
+        .pl-hist-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #0ea5e9, #10b981);
+            border-radius: 999px;
+            transition: width 0.3s ease;
+        }
+
+        .pl-hist-pct {
+            font-size: 11px;
+            font-weight: 700;
+            color: #38bdf8;
+            min-width: 32px;
         }
 
         /* ─── Cell Inner Overflow Protection (Zero Collision Guarantee) ─── */
@@ -1016,19 +1167,21 @@
         .table-main-title .pl-code-pill,
         .pl-main-title .pl-code-pill {
             flex-shrink: 0 !important;
-            margin-top: 1px !important;
+            margin-top: 2px !important;
             white-space: nowrap !important;
         }
 
         .table-main-title .pl-title-text,
-        .table-main-title .single-title-text,
-        .table-main-title > span:last-child {
+        .table-main-title .single-title-text {
             white-space: normal !important;
             word-break: break-word !important;
             overflow-wrap: anywhere !important;
             min-width: 0 !important;
-            flex: 1 1 auto !important;
-            display: block !important;
+            flex: 1 1 0% !important;
+            display: -webkit-box !important;
+            -webkit-line-clamp: 2 !important;
+            -webkit-box-orient: vertical !important;
+            overflow: hidden !important;
             font-size: 13.5px !important;
             font-weight: 600 !important;
             color: #f8fafc !important;
@@ -1038,12 +1191,11 @@
         .table-meta-sub {
             display: flex !important;
             align-items: center !important;
-            gap: 8px !important;
+            flex-wrap: wrap !important;
+            gap: 6px 8px !important;
             font-size: 11.5px !important;
             color: #94a3b8 !important;
-            white-space: nowrap !important;
             min-width: 0 !important;
-            overflow: hidden !important;
         }
 
         .file-name-sub {
@@ -1051,6 +1203,7 @@
             text-overflow: ellipsis !important;
             white-space: nowrap !important;
             min-width: 0 !important;
+            max-width: 100% !important;
         }
 
         /* ─── Guaranteed Date & Action Cell Formatting (No-Wrap, Zero Dead Gap) ─── */
@@ -1788,15 +1941,39 @@
             const retryItemBtn = e.target.closest('.js-retry-pl-item');
             if (retryItemBtn) {
                 retrySinglePlaylistItem(retryItemBtn, retryItemBtn.dataset.id || '', retryItemBtn.dataset.jobId || '', retryItemBtn.dataset.url || '');
+                return;
+            }
+            const cancelPlBtn = e.target.closest('.js-cancel-pl-group');
+            if (cancelPlBtn) {
+                const jobId = cancelPlBtn.dataset.jobId || '';
+                const plTitle = cancelPlBtn.dataset.title || 'this playlist';
+                if (jobId && confirm(`Cancel active download for "${plTitle}"?`)) {
+                    cancelPlBtn.disabled = true;
+                    fetch(`/api/playlist/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' })
+                        .then(() => {
+                            showDownloadsToast('Playlist download cancelled.');
+                            setTimeout(() => window.location.reload(), 600);
+                        })
+                        .catch(() => { cancelPlBtn.disabled = false; });
+                }
             }
         });
 
         document.addEventListener('error', (e) => {
             const img = e.target;
             if (img && img.classList && img.classList.contains('js-thumb-img')) {
+                const ytId = img.dataset.ytId || '';
+                if (ytId && !img.dataset.ytFallbackTried) {
+                    img.dataset.ytFallbackTried = '1';
+                    const fallbackUrl = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+                    if (img.src !== fallbackUrl) {
+                        img.src = fallbackUrl;
+                        return;
+                    }
+                }
                 img.style.display = 'none';
-                const fb = img.parentElement ? img.parentElement.querySelector('.table-thumb-fallback') : null;
-                if (fb) fb.style.display = '';
+                const fb = img.parentElement ? img.parentElement.querySelector('.table-thumb-fallback, .pl-sub-thumb-fallback') : null;
+                if (fb) fb.style.display = 'flex';
             }
         }, true);
     </script>

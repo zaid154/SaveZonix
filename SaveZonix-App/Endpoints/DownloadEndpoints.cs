@@ -194,6 +194,16 @@ public static class DownloadEndpoints
             videoTitle = MediaHelper.FormatEpisodeTitle(videoTitle, pageUrl);
             string platform = !string.IsNullOrEmpty(req.Platform) ? req.Platform : "Web Stream";
             string quality = !string.IsNullOrEmpty(req.Quality) ? req.Quality : "1080p Full HD";
+            string thumbnailUrl = req.ThumbnailUrl ?? "";
+            if (string.IsNullOrWhiteSpace(thumbnailUrl))
+            {
+                var ytThumbMatch = Regex.Match(pageUrl, @"(?:youtu\.be\/|v=|\/embed\/|\/v\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})");
+                if (ytThumbMatch.Success)
+                {
+                    thumbnailUrl = $"https://i.ytimg.com/vi/{ytThumbMatch.Groups[1].Value}/hqdefault.jpg";
+                    req.ThumbnailUrl = thumbnailUrl;
+                }
+            }
 
             string safeBaseName = MediaHelper.SanitizeFileName(req.FileName);
             var (_, _, epTag) = MediaHelper.ExtractSeasonAndEpisode(pageUrl);
@@ -288,7 +298,7 @@ public static class DownloadEndpoints
                                 taskId, currentUserId, currentUserEmail, currentUserEmail?.Split('@')[0] ?? "Anonymous",
                                 pageUrl, videoTitle, safeBaseName, req.ThumbnailUrl, platform,
                                 targetExt is ".mp3" or ".m4a" ? "Audio" : "Video", targetExt.TrimStart('.').ToUpperInvariant(),
-                                quality, targetExt is ".mp3" ? "MP3 320kbps" : "H.264 / AAC", req.DurationSeconds, req.EstimatedSizeBytes, concurrency, "Adaptive Parallel");
+                                quality, targetExt is ".mp3" ? "MP3 320k" : (targetExt is ".m4a" ? "AAC 256k" : "Probing..."), req.DurationSeconds, req.EstimatedSizeBytes, concurrency, "Adaptive Parallel");
                         }
                         catch { }
                     }
@@ -471,10 +481,40 @@ public static class DownloadEndpoints
 
                                     if (!string.IsNullOrWhiteSpace(req.Quality) && !req.Quality.Equals("Best", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        string cleanQ = req.Quality.ToLowerInvariant().Replace("p", "").Trim();
-                                        videoStream = allVideoStreams.FirstOrDefault(s => s.VideoQuality.Label.StartsWith(cleanQ, StringComparison.OrdinalIgnoreCase));
+                                        string qNorm = req.Quality.Trim().ToUpperInvariant();
+                                        int? targetH = qNorm switch
+                                        {
+                                            "BEST" or "HIGHEST" or "AUTO" => null,
+                                            "8K" or "4320P" or "4320" => 4320,
+                                            "4K" or "2160P" or "2160" => 2160,
+                                            "2K" or "1440P" or "1440" => 1440,
+                                            "1080P" or "1080" => 1080,
+                                            "720P" or "720" => 720,
+                                            "480P" or "480" => 480,
+                                            "360P" or "360" => 360,
+                                            _ => int.TryParse(Regex.Match(qNorm, @"\d+").Value, out int parsedH) ? parsedH : null
+                                        };
+                                        if (targetH.HasValue)
+                                        {
+                                            // Prioritize exact height + highest bitrate FIRST before container so VP9 4K/8K beats low-bitrate AV1
+                                            videoStream = allVideoStreams
+                                                .Where(s => s.VideoQuality.MaxHeight == targetH.Value)
+                                                .OrderByDescending(s => s.Bitrate)
+                                                .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
+                                                .FirstOrDefault()
+                                                ?? allVideoStreams
+                                                    .Where(s => s.VideoQuality.MaxHeight <= targetH.Value)
+                                                    .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                                                    .ThenByDescending(s => s.Bitrate)
+                                                    .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
+                                                    .FirstOrDefault();
+                                        }
                                     }
-                                    videoStream ??= allVideoStreams.OrderByDescending(s => s.VideoQuality).FirstOrDefault();
+                                    videoStream ??= allVideoStreams
+                                        .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                                        .ThenByDescending(s => s.Bitrate)
+                                        .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
+                                        .FirstOrDefault();
 
                                     if (videoStream == null)
                                         throw new Exception("No video stream found for YouTube video.");
@@ -492,16 +532,20 @@ public static class DownloadEndpoints
                                     }
                                     else
                                     {
-                                        var bestAudio = manifest.GetAudioOnlyStreams()
+                                        // Always prefer highest-bitrate native AAC (.mp4) audio stream first; fall back to best Opus/WebM audio only if absent
+                                        var allAudio = manifest.GetAudioOnlyStreams().ToList();
+                                        var bestAudio = allAudio
                                             .Where(s => s.Container == Container.Mp4)
                                             .OrderByDescending(s => s.Bitrate)
-                                            .FirstOrDefault() ?? manifest.GetAudioOnlyStreams().OrderByDescending(s => s.Bitrate).FirstOrDefault();
+                                            .FirstOrDefault() ?? allAudio.OrderByDescending(s => s.Bitrate).FirstOrDefault();
 
                                         state.Status = $"Downloading YouTube {videoStream.VideoQuality.Label} + Audio (Parallel)...";
                                         string vidTempDir = Path.Combine(tempDirectory, "yt_vid_chunks");
                                         string audTempDir = Path.Combine(tempDirectory, "yt_aud_chunks");
-                                        string tempYtVid = Path.Combine(tempDirectory, "yt_vid.mp4");
-                                        string tempYtAud = Path.Combine(tempDirectory, "yt_aud.mp4");
+                                        string ytVidExt = videoStream.Container == Container.WebM ? ".webm" : ".mp4";
+                                        string ytAudExt = bestAudio?.Container == Container.WebM ? ".webm" : ".mp4";
+                                        string tempYtVid = Path.Combine(tempDirectory, "yt_vid" + ytVidExt);
+                                        string tempYtAud = Path.Combine(tempDirectory, "yt_aud" + ytAudExt);
 
                                         long vidSize = videoStream.Size.Bytes;
                                         long audSize = bestAudio?.Size.Bytes ?? 0;
@@ -728,9 +772,16 @@ public static class DownloadEndpoints
 
                         if (historyService != null)
                         {
+                            string? resolvedHistQuality = finalValidation.Height > 0
+                                ? MediaHelper.FormatDatabaseResolutionLabel(finalValidation.Height, finalValidation.Resolution)
+                                : null;
+                            string? resolvedHistCodec = !string.IsNullOrWhiteSpace(finalValidation.VideoCodec) && finalValidation.VideoCodec != "None"
+                                ? $"{MediaHelper.NormalizeVideoCodecName(finalValidation.VideoCodec)} / {(string.IsNullOrWhiteSpace(finalValidation.AudioCodec) || finalValidation.AudioCodec == "None" ? "AAC" : finalValidation.AudioCodec.ToUpperInvariant())}"
+                                : (targetExt == ".mp3" ? "MP3 320k" : (targetExt == ".m4a" ? "AAC 256k" : null));
                             await historyService.MarkCompletedWithValidationAsync(
                                 taskId, fi.Length, state.SpeedMBps, state.PeakSpeedMBps, sw.Elapsed.TotalSeconds,
-                                "Passed", finalValidation.DiagnosticReport, finalValidation.ProbedDurationSeconds, finalValidation.AudioVideoDetails);
+                                "Passed", finalValidation.DiagnosticReport, finalValidation.ProbedDurationSeconds, finalValidation.AudioVideoDetails,
+                                resolvedHistQuality, resolvedHistCodec);
                             historyTerminalWritten = true;
                         }
                     }

@@ -1,0 +1,21 @@
+@{
+    ViewData["Title"] = "Access Restricted";
+}
+
+<div class="account-dashboard-shell">
+    <div class="container" style="max-width: 620px; margin: 48px auto;">
+        <div class="account-card" style="text-align: center; padding: 36px 28px;">
+            <div style="width: 56px; height: 56px; margin: 0 auto 16px; border-radius: 50%; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); display: flex; align-items: center; justify-content: center; color: #f87171;">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h1 style="font-size: 22px; font-weight: 700; color: #f8fafc; margin-bottom: 8px;">Administrator Access Required</h1>
+            <p style="color: #94a3b8; font-size: 14px; line-height: 1.6; margin-bottom: 24px;">
+                This area is restricted to SaveZonix administrator accounts. Sign in with an Admin account or return to your dashboard.
+            </p>
+            <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap;">
+                <a asp-controller="Home" asp-action="Index" class="btn btn-primary">Return Home</a>
+                <a asp-controller="Account" asp-action="Profile" class="btn btn-secondary">My Profile</a>
+            </div>
+        </div>
+    </div>
+</div>

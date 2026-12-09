@@ -1,0 +1,188 @@
+@model SaveZonix.ViewModels.AdminDashboardViewModel
+@{
+    ViewData["Title"] = "Admin Control Center";
+    ViewData["ActiveNav"] = "Admin";
+    string Setting(string key, string fallback = "") => Model.Settings.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
+    bool SettingBool(string key, bool fallback = false) => Model.Settings.TryGetValue(key, out var val) ? string.Equals(val, "true", StringComparison.OrdinalIgnoreCase) : fallback;
+}
+
+<div class="account-dashboard-shell">
+    <div class="container">
+        <div class="account-hero-card" style="margin-bottom: 24px;">
+            <div class="account-hero-inner">
+                <div class="account-identity-group">
+                    <div class="account-avatar-monogram" style="background: linear-gradient(135deg, #ef4444, #b91c1c);">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    </div>
+                    <div class="account-identity-info">
+                        <div class="account-identity-name-row">
+                            <h1 class="account-user-name">Admin Control Center</h1>
+                            <span class="account-tier-badge tier-badge-admin">Super Admin</span>
+                        </div>
+                        <div class="account-identity-meta-row">
+                            <span class="account-meta-item">@Model.AdminName (@(string.IsNullOrWhiteSpace(Model.AdminEmail) ? "Local Admin Session" : Model.AdminEmail))</span>
+                            <span class="account-verified-pill">Engine v@(SaveZonix.Core.AppConstants.AppVersion)</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="account-hero-actions">
+                    <a asp-controller="Account" asp-action="Downloads" class="btn btn-secondary">View All Downloads</a>
+                    <a asp-controller="Account" asp-action="Profile" class="btn btn-subtle">My Profile</a>
+                </div>
+            </div>
+        </div>
+
+        @if (TempData["AdminSuccess"] != null)
+        {
+            <div class="alert success" style="margin-bottom: 20px;">
+                <span class="alert-icon">✅</span>
+                <span>@TempData["AdminSuccess"]</span>
+            </div>
+        }
+        @if (TempData["AdminError"] != null)
+        {
+            <div class="alert" style="margin-bottom: 20px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: #fca5a5;">
+                <span>@TempData["AdminError"]</span>
+            </div>
+        }
+
+        <div class="account-stats-row">
+            <div class="account-stat-card stat-accent-cyan">
+                <div class="stat-body">
+                    <div class="stat-number">@Model.TotalUsers</div>
+                    <div class="stat-title">Registered Accounts</div>
+                    <div class="stat-subtext">Synced cloud &amp; local users</div>
+                </div>
+            </div>
+            <div class="account-stat-card stat-accent-emerald">
+                <div class="stat-body">
+                    <div class="stat-number">@Model.TotalDownloads</div>
+                    <div class="stat-title">SQLite Download Records</div>
+                    <div class="stat-subtext">@Model.CompletedDownloads completed in recent batch</div>
+                </div>
+            </div>
+            <div class="account-stat-card stat-accent-purple">
+                <div class="stat-body">
+                    <div class="stat-number">@(Model.ActivePlaylistJobs + Model.ActiveSingleTasks)</div>
+                    <div class="stat-title">Active Live Queue</div>
+                    <div class="stat-subtext">@Model.ActivePlaylistJobs playlist(s) &bull; @Model.ActiveSingleTasks single stream(s)</div>
+                </div>
+            </div>
+            <div class="account-stat-card stat-accent-amber">
+                <div class="stat-body">
+                    <div class="stat-number">@Model.FormattedTotalBytes</div>
+                    <div class="stat-title">Recent Volume</div>
+                    <div class="stat-subtext">Up to 256 Parallel Threads supported</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="account-grid-2col">
+            <div class="account-card">
+                <div class="account-card-header">
+                    <div>
+                        <h2 class="account-card-title">System &amp; Engine Policies</h2>
+                        <div class="account-card-subtitle">Manage authentication, quota gates, and concurrency limits</div>
+                    </div>
+                </div>
+                <form asp-controller="Admin" asp-action="UpdateSettings" method="post">
+                    @Html.AntiForgeryToken()
+                    <div class="form-floating-dark">
+                        <label>Allow New User Registrations</label>
+                        <select name="RegistrationEnabled" class="form-control-dark">
+                            <option value="true" selected="@SettingBool("RegistrationEnabled", true)">Enabled</option>
+                            <option value="false" selected="@(!SettingBool("RegistrationEnabled", true))">Disabled</option>
+                        </select>
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Require Email Verification</label>
+                        <select name="EmailVerificationRequired" class="form-control-dark">
+                            <option value="false" selected="@(!SettingBool("EmailVerificationRequired", false))">Optional</option>
+                            <option value="true" selected="@SettingBool("EmailVerificationRequired", false)">Required</option>
+                        </select>
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Lock 4K/8K Downloads to VIP</label>
+                        <select name="Lock4KForVIP" class="form-control-dark">
+                            <option value="false" selected="@(!SettingBool("Lock4KForVIP", false))">Unlocked for All</option>
+                            <option value="true" selected="@SettingBool("Lock4KForVIP", false)">VIP PRO Only</option>
+                        </select>
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Maintenance Mode</label>
+                        <select name="MaintenanceMode" class="form-control-dark">
+                            <option value="false" selected="@(!SettingBool("MaintenanceMode", false))">Operational</option>
+                            <option value="true" selected="@SettingBool("MaintenanceMode", false)">Enabled</option>
+                        </select>
+                    </div>
+                    <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px;">
+                        <div class="form-floating-dark">
+                            <label>Guest Daily Limit</label>
+                            <input type="number" name="FreeDailyDownloadLimit" value="@Setting("FreeDailyDownloadLimit", "10")" min="1" max="1000" class="form-control-dark" />
+                        </div>
+                        <div class="form-floating-dark">
+                            <label>Max Threads (256 cap)</label>
+                            <input type="number" name="MaxThreads" value="@Setting("MaxThreads", "256")" min="8" max="256" class="form-control-dark" />
+                        </div>
+                        <div class="form-floating-dark">
+                            <label>Strict CDN Threads</label>
+                            <input type="number" name="StrictCdnMaxThreads" value="@Setting("StrictCdnMaxThreads", "24")" min="4" max="64" class="form-control-dark" />
+                        </div>
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Latest App Version</label>
+                        <input type="text" name="LatestAppVersion" value="@Setting("LatestAppVersion", SaveZonix.Core.AppConstants.AppVersion)" class="form-control-dark" />
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Installer Download URL</label>
+                        <input type="url" name="DownloadUrl" value="@Setting("DownloadUrl", "https://github.com/zaid154/SaveZonix/releases")" class="form-control-dark" />
+                    </div>
+                    <div class="form-floating-dark">
+                        <label>Banner Announcement</label>
+                        <input type="text" name="AnnouncementMessage" value="@Setting("AnnouncementMessage", "")" class="form-control-dark" placeholder="Optional announcement banner..." />
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="margin-top: 10px;">Save Admin Policies</button>
+                </form>
+            </div>
+
+            <div class="account-card">
+                <div class="account-card-header">
+                    <div>
+                        <h2 class="account-card-title">Recent System Downloads</h2>
+                        <div class="account-card-subtitle">Latest verified downloads across SQLite history</div>
+                    </div>
+                </div>
+                @if (Model.RecentDownloads.Count == 0)
+                {
+                    <p style="color: var(--text-muted); font-size: 13px;">No recorded downloads yet.</p>
+                }
+                else
+                {
+                    <div style="overflow-x:auto;">
+                        <table class="data-table modern-table" style="width:100%; font-size:12.5px;">
+                            <thead>
+                                <tr>
+                                    <th>Title</th>
+                                    <th>Quality</th>
+                                    <th>Codec</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var d in Model.RecentDownloads.Take(12))
+                                {
+                                    <tr>
+                                        <td style="max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="@d.Title">@d.Title</td>
+                                        <td>@d.Quality</td>
+                                        <td>@d.Codec</td>
+                                        <td>@d.Status</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>

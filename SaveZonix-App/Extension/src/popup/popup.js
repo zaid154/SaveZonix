@@ -487,16 +487,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             });
 
             if (queueRes && queueRes.success && Array.isArray(queueRes.queue) && queueRes.queue.length > 0) {
-                // Post exact active tab queue to SaveZonix backend
+                // Post exact active tab queue to SaveZonix backend using the real playlist title
                 try {
+                    const resolvedPlTitle = (queueRes.playlistTitle || livePageMetadata?.playlistTitle || '')
+                        .replace(/^\(\d+\)\s*/, '')
+                        .replace(/\s*[-–—|•]\s*YouTube.*$/i, '')
+                        .trim() || 'YouTube Playlist';
+                    const cleanedQueue = queueRes.queue.map(it => ({
+                        ...it,
+                        title: (it.title || '').replace(/^\(\d+\)\s*/, '').trim(),
+                        thumbnailUrl: it.thumbnailUrl || (it.id ? `https://i.ytimg.com/vi/${it.id}/hqdefault.jpg` : '')
+                    }));
                     const postResp = await fetch(`${backendBaseUrl}/api/playlist/import-tab-queue`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            title: currentTabTitle || 'YouTube Mix',
+                            title: resolvedPlTitle,
                             url: plUrl,
                             author: 'YouTube',
-                            items: queueRes.queue
+                            items: cleanedQueue
                         })
                     });
 

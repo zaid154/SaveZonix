@@ -165,4 +165,25 @@ public class CoreTests
             try { Directory.Delete(tempDir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void MediaHelper_FormatsResolutionCodecsAndRepairsBareYouTubeWatchUrl()
+    {
+        Assert.Equal("4320p (8K)", MediaHelper.FormatDatabaseResolutionLabel(4320));
+        Assert.Equal("2160p (4K)", MediaHelper.FormatDatabaseResolutionLabel(2160));
+        Assert.Equal("1440p (2K)", MediaHelper.FormatDatabaseResolutionLabel(1440));
+        Assert.Equal("1080p", MediaHelper.FormatDatabaseResolutionLabel(1080));
+
+        Assert.Equal("VP9", MediaHelper.NormalizeVideoCodecName("vp09.00.51.08"));
+        Assert.Equal("AV1", MediaHelper.NormalizeVideoCodecName("av01.0.12M.08"));
+        Assert.Equal("H.264", MediaHelper.NormalizeVideoCodecName("avc1.640028"));
+
+        Assert.Equal(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            MediaHelper.NormalizeYouTubeSourceUrl("https://www.youtube.com/watch", "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
+
+        Assert.Equal(
+            "Dilbar Ki Aankhon Ka",
+            MediaHelper.CleanDisplayTitle("(12) Dilbar Ki Aankhon Ka - YouTube"));
+    }
 }

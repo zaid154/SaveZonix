@@ -1,0 +1,16 @@
+@model SaveZonix.ViewComponents.DownloadsBadgeModel
+@{
+    string badgeId = Model.IsMobile ? "mobileActiveDownloadsBadge" : "navActiveDownloadsBadge";
+    bool show = Model.ActiveCount > 0 || Model.SavedCount > 0;
+    string label = Model.ActiveCount > 0
+        ? (Model.IsMobile ? Model.ActiveCount.ToString() : $"{Model.ActiveCount} active")
+        : Model.SavedCount.ToString();
+    string titleText = Model.ActiveCount > 0
+        ? $"{Model.ActiveCount} download(s) currently active in queue"
+        : $"{Model.SavedCount} download record(s) in history";
+}
+<span id="@badgeId"
+      class="nav-active-badge"
+      data-saved-count="@Model.SavedCount"
+      style="@(show ? "display:inline-flex;" : "display:none;")"
+      title="@titleText">@label</span>

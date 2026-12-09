@@ -80,22 +80,38 @@ public class AccountController : Controller
     private async Task<BsonDocument?> FindUserByEmailAsync(string email)
     {
         if (string.IsNullOrWhiteSpace(email) || _usersCollection == null) return null;
-        var normalized = email.Trim().ToLowerInvariant();
-        var filter = Builders<BsonDocument>.Filter.Or(
-            Builders<BsonDocument>.Filter.Eq("email", normalized),
-            Builders<BsonDocument>.Filter.Eq("Email", normalized)
-        );
-        return await _usersCollection.Find(filter).FirstOrDefaultAsync();
+        try
+        {
+            var normalized = email.Trim().ToLowerInvariant();
+            var filter = Builders<BsonDocument>.Filter.Or(
+                Builders<BsonDocument>.Filter.Eq("email", normalized),
+                Builders<BsonDocument>.Filter.Eq("Email", normalized)
+            );
+            return await _usersCollection.Find(filter).FirstOrDefaultAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[AccountController] FindUserByEmailAsync fallback: {ex.Message}");
+            return null;
+        }
     }
 
     private async Task<BsonDocument?> FindUserByIdAsync(string id)
     {
         if (string.IsNullOrWhiteSpace(id) || _usersCollection == null) return null;
-        var fb = Builders<BsonDocument>.Filter;
-        FilterDefinition<BsonDocument> filter = ObjectId.TryParse(id, out var oid)
-            ? fb.Or(fb.Eq("_id", oid), fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id))
-            : fb.Or(fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id));
-        return await _usersCollection.Find(filter).FirstOrDefaultAsync();
+        try
+        {
+            var fb = Builders<BsonDocument>.Filter;
+            FilterDefinition<BsonDocument> filter = ObjectId.TryParse(id, out var oid)
+                ? fb.Or(fb.Eq("_id", oid), fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id))
+                : fb.Or(fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id));
+            return await _usersCollection.Find(filter).FirstOrDefaultAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[AccountController] FindUserByIdAsync fallback: {ex.Message}");
+            return null;
+        }
     }
 
     private static string? GetBsonString(BsonDocument doc, params string[] keys)
@@ -840,37 +856,54 @@ public class AccountController : Controller
     [Authorize]
     public async Task<IActionResult> Profile()
     {
-        string? email = User.FindFirstValue(ClaimTypes.Email);
-        string? userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        string? email = User?.FindFirstValue(ClaimTypes.Email);
+        string? userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
 
         BsonDocument? user = null;
         if (!string.IsNullOrWhiteSpace(email)) user = await FindUserByEmailAsync(email);
         if (user == null && !string.IsNullOrWhiteSpace(userId)) user = await FindUserByIdAsync(userId);
 
-        LocalUser? localUser = user == null && !string.IsNullOrWhiteSpace(email)
-            ? await FindLocalSqliteUserEntityAsync(email)
-            : null;
+        LocalUser? localUser = null;
+        if (user == null && !string.IsNullOrWhiteSpace(email))
+        {
+            localUser = await FindLocalSqliteUserEntityAsync(email);
+        }
 
         string effectiveId = !string.IsNullOrWhiteSpace(userId)
             ? userId
-            : (user != null && user.Contains("_id") ? user["_id"].ToString() ?? "" : localUser?.Id ?? "");
+            : (user != null && user.TryGetValue("_id", out var bsonId) && bsonId != null && !bsonId.IsBsonNull
+                ? bsonId.ToString() ?? ""
+                : localUser?.Id ?? "");
+
         string effectiveName = (user != null ? GetBsonString(user, "FullName", "name") : localUser?.FullName)
-            ?? User.Identity?.Name ?? "User";
+            ?? User?.FindFirstValue(ClaimTypes.Name)
+            ?? User?.Identity?.Name
+            ?? "User";
+
         string effectiveEmail = email
             ?? (user != null ? GetBsonString(user, "email", "Email") : localUser?.Email)
             ?? "";
 
-        var (totalCount, completedCount, totalBytes) = !string.IsNullOrWhiteSpace(effectiveId)
-            ? await _downloadHistoryService.GetUserAggregateStatsAsync(effectiveId)
-            : (0, 0, 0L);
+        (int totalCount, int completedCount, long totalBytes) = (0, 0, 0L);
+        if (!string.IsNullOrWhiteSpace(effectiveId) && _downloadHistoryService != null)
+        {
+            try
+            {
+                (totalCount, completedCount, totalBytes) = await _downloadHistoryService.GetUserAggregateStatsAsync(effectiveId);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[AccountController] Profile stats fallback: {ex.Message}");
+            }
+        }
 
         string role = (user != null ? GetBsonString(user, "role", "Role") : localUser?.Role)
-            ?? User.FindFirstValue(ClaimTypes.Role)
+            ?? User?.FindFirstValue(ClaimTypes.Role)
             ?? "User";
         bool isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase);
         if (isAdmin) role = "Admin";
 
-        bool isVip = isAdmin;
+        bool isVip = isAdmin || string.Equals(User?.FindFirst("isVip")?.Value, "true", StringComparison.OrdinalIgnoreCase);
         DateTime? vipExpiresAt = user != null ? GetBsonDateTime(user, "vipExpiresAt", "VipExpiresAt") : localUser?.VipExpiresAt;
         string? vipPlan = user != null ? GetBsonString(user, "vipPlan", "VipPlan") : localUser?.VipPlan;
 
@@ -907,6 +940,14 @@ public class AccountController : Controller
         };
 
         return View(model);
+    }
+
+    [HttpGet("/Account/AccessDenied")]
+    [AllowAnonymous]
+    public IActionResult AccessDenied()
+    {
+        Response.StatusCode = 403;
+        return View();
     }
 
     [HttpPost]
@@ -1074,6 +1115,8 @@ public class AccountController : Controller
         int totalPages = Math.Max(1, (int)Math.Ceiling(totalGroups / (double)pageSize));
         safePage = Math.Min(safePage, totalPages);
         var pagedGroups = allGrouped.Skip((safePage - 1) * pageSize).Take(pageSize).ToList();
+        int activeQueueCount = (activeJobs?.Sum(j => (j.ActiveCount) + (j.QueuedCount)) ?? 0) +
+                               DownloadTaskManager.GetActiveSingleTasks().Count(t => !t.IsCompleted && !t.IsError && !t.IsPaused);
 
         var model = new UserDownloadsViewModel
         {
@@ -1084,6 +1127,8 @@ public class AccountController : Controller
             PlatformFilter = platform,
             CurrentPage = safePage,
             TotalCount = totalGroups,
+            RawRecordCount = rawItems.Count,
+            ActiveQueueCount = activeQueueCount,
             TotalPages = totalPages,
             PageSize = pageSize
         };
@@ -1098,6 +1143,8 @@ public class AccountController : Controller
 
         foreach (var d in allDownloads)
         {
+            d.Title = SaveZonix.Core.MediaHelper.CleanDisplayTitle(d.Title);
+            d.OriginalUrl = SaveZonix.Core.MediaHelper.NormalizeYouTubeSourceUrl(d.OriginalUrl, d.ThumbnailUrl);
             if (string.IsNullOrWhiteSpace(d.ThumbnailUrl) && !string.IsNullOrWhiteSpace(d.OriginalUrl))
             {
                 string? ytId = ExtractYouTubeVideoId(d.OriginalUrl);
@@ -1119,7 +1166,9 @@ public class AccountController : Controller
                 {
                     var parts = strategy["Playlist:".Length..].Split('•');
                     playlistCode = parts[0].Trim();
-                    playlistTitle = parts.Length > 1 ? parts[1].Trim() : (!string.IsNullOrEmpty(seriesName) ? seriesName : "YouTube Playlist");
+                    string rawPlTitle = parts.Length > 1 ? parts[1].Trim() : (!string.IsNullOrEmpty(seriesName) ? seriesName : "YouTube Playlist");
+                    playlistTitle = SaveZonix.Core.MediaHelper.CleanDisplayTitle(rawPlTitle);
+                    if (string.IsNullOrWhiteSpace(playlistTitle)) playlistTitle = "YouTube Playlist";
                     groupKey = $"PL_{MakeUnicodeSafeSlug(playlistTitle)}";
                 }
                 else if (!string.IsNullOrEmpty(seriesName))
@@ -1241,13 +1290,26 @@ public class AccountController : Controller
                     (!string.IsNullOrEmpty(group.JobId) && group.JobId != group.GroupKey && string.Equals(j.JobId, group.JobId, StringComparison.OrdinalIgnoreCase)) ||
                     (j.Items != null && j.Items.Any(item => group.SubItems.Any(sub => string.Equals(sub.Id, item.TaskId, StringComparison.OrdinalIgnoreCase)))));
 
-                if (matchingJob != null && (matchingJob.Status is "Running" or "Downloading" or "Queued" || matchingJob.ActiveCount > 0 || matchingJob.QueuedCount > 0))
+                if (matchingJob != null)
+                {
+                    group.CompletedCount = Math.Max(group.CompletedCount, matchingJob.CompletedCount);
+                    group.TotalVideos = Math.Max(group.TotalVideos, matchingJob.TotalVideos);
+                    group.FailedCount = Math.Max(group.FailedCount, matchingJob.FailedCount);
+                }
+
+                if (matchingJob != null && (matchingJob.Status is "Running" or "Downloading" or "Queued" or "Pending" || matchingJob.ActiveCount > 0 || matchingJob.QueuedCount > 0))
                 {
                     group.IsActive = true;
                     group.JobId = matchingJob.JobId;
-                    group.TotalVideos = Math.Max(group.TotalVideos, matchingJob.TotalVideos);
-                    group.CompletedCount = matchingJob.CompletedCount;
-                    group.FailedCount = matchingJob.FailedCount;
+                    group.PlaylistUrl = !string.IsNullOrWhiteSpace(matchingJob.PlaylistUrl)
+                        ? matchingJob.PlaylistUrl
+                        : ExtractPlaylistUrlFromSubItems(group.SubItems);
+                    double itemsSpeed = matchingJob.Items?.Where(i => i.SpeedMBps > 0).Sum(i => i.SpeedMBps) ?? 0;
+                    group.LiveSpeedMBps = Math.Round(matchingJob.OverallSpeedMBps > 0 ? matchingJob.OverallSpeedMBps : itemsSpeed, 1);
+                }
+                else
+                {
+                    group.PlaylistUrl = ExtractPlaylistUrlFromSubItems(group.SubItems);
                 }
 
                 group.CreatedAt = group.SubItems.Max(s => s.CreatedAt);
@@ -1310,11 +1372,67 @@ public class AccountController : Controller
         return "";
     }
 
+    private static string? ExtractPlaylistUrlFromSubItems(List<DownloadHistory> subItems)
+    {
+        foreach (var s in subItems)
+        {
+            if (string.IsNullOrWhiteSpace(s.OriginalUrl)) continue;
+            var listMatch = Regex.Match(s.OriginalUrl, @"[?&]list=([a-zA-Z0-9_-]+)", RegexOptions.IgnoreCase);
+            if (listMatch.Success)
+                return $"https://www.youtube.com/playlist?list={listMatch.Groups[1].Value}";
+        }
+        return null;
+    }
+
     private static string? ExtractYouTubeVideoId(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
         var match = Regex.Match(url, @"(?:youtu\.be\/|v=|\/embed\/|\/v\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})");
         return match.Success ? match.Groups[1].Value : null;
+    }
+
+    [HttpPost]
+    [Authorize]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> DeletePlaylistGroup(string groupKey, string? jobId)
+    {
+        string? currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId)) return Unauthorized();
+
+        if (!string.IsNullOrWhiteSpace(jobId))
+        {
+            var job = _queueManager.GetJobState(jobId);
+            if (job != null && (string.Equals(job.UserId, currentUserId, StringComparison.Ordinal) || User.IsInRole("Admin")))
+            {
+                _queueManager.CancelBatchJob(jobId);
+            }
+        }
+
+        var (items, _) = User.IsInRole("Admin")
+            ? await _downloadHistoryService.GetAllDownloadsAsync(1, 1000, null, null, null, null)
+            : await _downloadHistoryService.GetUserDownloadsAsync(currentUserId, 1, 1000, null, null, null);
+
+        var grouped = GroupDownloads(items, _queueManager.GetActiveJobs());
+        var target = grouped.FirstOrDefault(g =>
+            g.IsPlaylistGroup &&
+            (string.Equals(g.GroupKey, groupKey, StringComparison.OrdinalIgnoreCase) ||
+             (!string.IsNullOrWhiteSpace(jobId) && string.Equals(g.JobId, jobId, StringComparison.OrdinalIgnoreCase))));
+
+        if (target != null && target.SubItems.Count > 0)
+        {
+            int deletedCount = 0;
+            foreach (var sub in target.SubItems)
+            {
+                bool ok = await _downloadHistoryService.DeleteDownloadAsync(sub.Id, User.IsInRole("Admin") ? null : currentUserId);
+                if (ok) deletedCount++;
+            }
+            if (deletedCount > 0)
+            {
+                TempData["SuccessMessage"] = $"Removed playlist \"{target.Title}\" ({deletedCount} record(s)) from history.";
+            }
+        }
+
+        return RedirectToAction("Downloads");
     }
 
     [HttpPost]
