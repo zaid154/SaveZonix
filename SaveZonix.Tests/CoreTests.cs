@@ -359,9 +359,22 @@ public class CoreTests
             "Taras Complete Film Munjya Full Jukebox Hits Collection 2024"));
 
         Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("Best"));
-        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("2160p"));
         Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("4320p"));
-        Assert.False(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("1080p"));
-        Assert.False(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("720p"));
+        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("2160p"));
+        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("1440p"));
+        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("1080p"));
+        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("720p"));
+        Assert.True(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("480p"));
+        Assert.False(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("360p"));
+        Assert.False(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("AudioOnly"));
+        Assert.False(Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality("MP3"));
+
+        Assert.Equal("8K", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(4320));
+        Assert.Equal("4K", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(2160));
+        Assert.Equal("2K", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(1440));
+        Assert.Equal("1080p", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(1080));
+        Assert.Equal("720p", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(720));
+        Assert.Equal("480p", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(480));
+        Assert.Equal("144p", Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(144));
     }
 }

@@ -373,17 +373,18 @@ public static class DownloadEndpoints
                                 .DefaultIfEmpty(0)
                                 .Max();
 
-                            bool eligibleFromRequest = requestedH == null || requestedH.Value >= 2160 || requestedH.Value >= originalMaxHBeforeUpgrade;
-                            if (eligibleFromRequest && originalMaxHBeforeUpgrade > 0 && originalMaxHBeforeUpgrade < 2160)
+                            int maxCeiling = requestedH ?? 2160;
+                            if (originalMaxHBeforeUpgrade > 0 && originalMaxHBeforeUpgrade < maxCeiling)
                             {
-                                state.Status = "🔍 Checking for Official 4K/8K Version...";
+                                state.Status = "🔍 Checking for Official 1080p / 4K / 8K Version...";
                                 var origVideo = await ytUpgradeClient.Videos.GetAsync(ytVideoIdForSubs, cts.Token);
                                 var upgrade = await YouTubeExtractor.TryResolveOfficialUpgradeAsync(
                                     ytUpgradeClient,
                                     origVideo,
                                     originalMaxHBeforeUpgrade,
                                     historyService,
-                                    cts.Token);
+                                    cts.Token,
+                                    targetMaxHeight: requestedH ?? 4320);
 
                                 if (upgrade != null)
                                 {
@@ -391,7 +392,7 @@ public static class DownloadEndpoints
                                     effectiveYtVideoId = upgrade.UpgradedVideo.Id.Value;
                                     effectiveExpectedResolution = null;
                                     wasUpgradedToOfficialHigherRes = true;
-                                    upgradedTierLabel = upgrade.UpgradedMaxHeight >= 4320 ? "8K (4320p)" : "4K (2160p)";
+                                    upgradedTierLabel = YouTubeExtractor.FormatResolutionTierLabel(upgrade.UpgradedMaxHeight);
                                     state.Quality = upgradedTierLabel;
                                     state.Status = $"✨ Upgraded to Official {upgradedTierLabel} • Downloading...";
 

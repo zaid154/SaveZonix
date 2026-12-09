@@ -535,14 +535,25 @@ public class YouTubeExtractor : IVideoExtractor
         return ComputeTitleWordOverlap(originalTitle, candidateTitle) >= 0.70;
     }
 
+    public static string FormatResolutionTierLabel(int maxHeight) => maxHeight switch
+    {
+        >= 4320 => "8K",
+        >= 2160 => "4K",
+        >= 1440 => "2K",
+        > 0 => $"{maxHeight}p",
+        _ => "HD"
+    };
+
     public static Task<OfficialUpgradeResolution?> TryResolveOfficialUpgradeAsync(
         YoutubeClient youtubeClient,
         Video originalVideo,
         int originalMaxHeight,
         IDownloadHistoryService? historyService = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? targetMaxHeight = null)
     {
-        if (youtubeClient == null || originalVideo == null || originalMaxHeight >= 2160)
+        int maxCeiling = targetMaxHeight ?? 4320;
+        if (youtubeClient == null || originalVideo == null || originalMaxHeight <= 0 || originalMaxHeight >= maxCeiling)
             return Task.FromResult<OfficialUpgradeResolution?>(null);
 
         return TryResolveOfficialUpgradeAsync(
@@ -554,7 +565,8 @@ public class YouTubeExtractor : IVideoExtractor
             originalVideo.Duration,
             originalMaxHeight,
             historyService,
-            ct);
+            ct,
+            targetMaxHeight);
     }
 
     public static async Task<OfficialUpgradeResolution?> TryResolveOfficialUpgradeAsync(
@@ -566,11 +578,14 @@ public class YouTubeExtractor : IVideoExtractor
         TimeSpan? originalDuration,
         int originalMaxHeight,
         IDownloadHistoryService? historyService = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? targetMaxHeight = null)
     {
+        int maxCeiling = targetMaxHeight ?? 4320;
         if (youtubeClient == null ||
             string.IsNullOrWhiteSpace(originalVideoId) ||
-            originalMaxHeight >= 2160)
+            originalMaxHeight <= 0 ||
+            originalMaxHeight >= maxCeiling)
         {
             return null;
         }
@@ -586,8 +601,7 @@ public class YouTubeExtractor : IVideoExtractor
                 if (cached != null)
                 {
                     if (string.IsNullOrWhiteSpace(cached.UpgradedVideoId) ||
-                        cached.UpgradedMaxHeight <= originalMaxHeight ||
-                        cached.UpgradedMaxHeight < 2160)
+                        cached.UpgradedMaxHeight <= originalMaxHeight)
                     {
                         return null;
                     }
@@ -601,7 +615,7 @@ public class YouTubeExtractor : IVideoExtractor
                             .DefaultIfEmpty(0)
                             .Max();
 
-                        if (cachedMaxH > originalMaxHeight && cachedMaxH >= 2160)
+                        if (cachedMaxH > originalMaxHeight)
                         {
                             return new OfficialUpgradeResolution(cachedVid, cachedManifest, cachedMaxH, WasCacheHit: true);
                         }
@@ -703,7 +717,7 @@ public class YouTubeExtractor : IVideoExtractor
 
         var probed = await Task.WhenAll(probeTasks);
         var winner = probed
-            .Where(p => p.Manifest != null && p.Candidate != null && p.MaxHeight >= 2160 && p.MaxHeight > originalMaxHeight)
+            .Where(p => p.Manifest != null && p.Candidate != null && p.MaxHeight > originalMaxHeight)
             .OrderByDescending(p => p.MaxHeight)
             .ThenByDescending(p => p.Bitrate)
             .ThenBy(p => p.DurDiff)
@@ -714,7 +728,7 @@ public class YouTubeExtractor : IVideoExtractor
             if (historyService != null)
                 await historyService.SaveQualityUpgradeCacheAsync(origId, winner.Candidate.Id.Value, winner.MaxHeight);
 
-            Console.WriteLine($"[Official 4K Upgrade] Upgraded {origId} ({originalMaxHeight}p) -> {winner.Candidate.Id.Value} ({winner.MaxHeight}p)");
+            Console.WriteLine($"[Official Quality Upgrade] Upgraded {origId} ({originalMaxHeight}p) -> {winner.Candidate.Id.Value} ({winner.MaxHeight}p)");
             return new OfficialUpgradeResolution(winner.Candidate, winner.Manifest, winner.MaxHeight, WasCacheHit: false);
         }
 
@@ -745,7 +759,9 @@ public class YouTubeExtractor : IVideoExtractor
     public static bool IsAutoUpgradeEligibleQuality(string? quality)
     {
         if (string.IsNullOrWhiteSpace(quality)) return true;
+        string qNorm = quality.Trim().ToUpperInvariant();
+        if (qNorm.Contains("AUDIO") || qNorm is "MP3" or "M4A") return false;
         int? h = ParseRequestedVideoHeight(quality);
-        return h == null || h.Value >= 2160;
+        return h == null || h.Value >= 480;
     }
 }

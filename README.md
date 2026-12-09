@@ -1,6 +1,6 @@
 # SaveZonix
 
-Windows desktop media downloader built with .NET 10, accompanied by a React web portal and an Express/MongoDB cloud API for user accounts and analytics.
+Windows desktop media downloader built with **.NET 10** (`SaveZonix-App`), accompanied by an unpacked **Manifest V3 Chromium Extension**, a **React + Vite web portal** (`SaveZonix-Web/client`), and an **Express / MongoDB cloud API** (`SaveZonix-Web/server`) for user accounts, subscriptions, and analytics.
 
 ---
 
@@ -11,27 +11,29 @@ Windows desktop media downloader built with .NET 10, accompanied by a React web 
 | **Web Portal** | Vercel | [https://savezonix-pro.vercel.app](https://savezonix-pro.vercel.app) |
 | **Admin Dashboard** | Vercel | [https://savezonix-pro.vercel.app/admin/overview](https://savezonix-pro.vercel.app/admin/overview) |
 | **Backend API** | Render | [https://savezonix.onrender.com](https://savezonix.onrender.com) |
-| **Desktop Installer** | Windows x64 | Built with Inno Setup (`build-installer.bat`) |
+| **Desktop App Local UI** | Kestrel (Win x64) | `http://localhost:50550` |
+| **Desktop Installer** | Windows x64 | Built via Inno Setup (`build-installer.bat`) |
 
 ---
 
 ## Architecture
 
 ```mermaid
-graph TD
-    Browser[Chrome / Browser] --> Ext[Chrome Extension]
-    Ext -->|Send URL| App[Desktop App - .NET 10]
-    
-    subgraph "Local Client"
-        App --> SQLite[(SQLite streamhelper.db)]
-        App --> Downloader[Parallel Downloader]
-        App --> YtDlp[yt-dlp / FFmpeg]
-        App --> Player[Cinema Player]
+flowchart TD
+    Browser[Chromium Browser] --> Ext[Companion Extension MV3]
+    Ext -->|Send URL or Queue| App[Desktop App - .NET 10 :50550]
+    Ext -.->|Native Host| Host[SaveZonixHost]
+
+    subgraph "Local Desktop Client"
+        App --> SQLite[(SQLite savezonix.db)]
+        App --> Engine[256-Thread Parallel Downloader]
+        App --> Mux[Bundled FFmpeg / FFprobe]
+        App --> Player[Embedded Cinema Player]
     end
 
-    subgraph "Cloud Backend"
-        App -->|Telemetry| API[Express API - Node.js]
-        Web[React Web Portal] --> API
+    subgraph "Cloud Web Stack"
+        App -->|Auth / Telemetry| API[Express API - SaveZonix-Web/server]
+        Web[React Portal - SaveZonix-Web/client] --> API
         API --> MongoDB[(MongoDB Atlas)]
         API --> Email[Gmail SMTP / Brevo API]
     end
@@ -41,71 +43,59 @@ graph TD
 
 ## Repository Structure
 
-```
+```text
 SaveZonix/
-├── build-installer.bat          # Inno Setup build script
+├── build-installer.bat              # Builds app, bundles extension ZIP & compiles Inno Setup EXE
 ├── README.md
 │
-├── SaveZonix-App/               # Desktop app (.NET 10 MVC / Win-x64)
-│   ├── Controllers/             # MVC controllers (Home, Account, Cinema, Playlist)
-│   ├── Core/                    # ParallelDownloader, M3U8Parser, MediaValidator, MediaHelper
-│   ├── Data/                    # AppDbContext (SQLite)
-│   ├── Endpoints/               # Modular API endpoint slices (Download, Auth, System)
-│   ├── Extension/               # Chrome Extension (Manifest V3)
-│   ├── Extensions/              # Service collection & middleware pipeline extensions
-│   ├── Models/                  # C# domain & data-transfer models
-│   ├── Services/                # YouTube extraction, playlist queue manager, history service
-│   ├── Views/                   # Razor views
-│   ├── wwwroot/                 # Desktop frontend assets (HTML, CSS, JS)
-│   └── installer/               # Inno Setup config (.iss)
+├── SaveZonix-App/                   # Desktop app (.NET 10 ASP.NET Core / Win-x64)
+│   ├── Controllers/                 # MVC controllers (Home, Account, Cinema, Playlist, Admin)
+│   ├── Core/                        # ParallelDownloader, YouTubeExtractor, MediaValidator, MediaHelper
+│   ├── Data/                        # SaveZonixDbContext (SQLite savezonix.db + QualityUpgradeCache)
+│   ├── Endpoints/                   # Minimal API slices (Auth, Download, Extension, MediaPower, System)
+│   ├── Extension/                   # Unpacked Chromium Extension (Manifest V3)
+│   ├── Extensions/                  # DI registration & security middleware extensions
+│   ├── Models/                      # Domain & API request/response models
+│   ├── Services/                    # YouTubePlaylistService, PlaylistQueueManager, SQLite history
+│   ├── Views/                       # Razor views (Home, Playlist Studio, Downloads, Admin, Account)
+│   ├── wwwroot/                     # Desktop frontend scripts, CSS & synced SaveZonix-Extension.zip
+│   └── installer/                   # Inno Setup configuration (installer.iss)
 │
-└── SaveZonix-Web/               # Web portal and API
-    ├── client/                  # React + Vite frontend
-    │   └── src/
-    │       ├── components/      # UI components and Admin dashboard
-    │       └── App.jsx
-    └── server/                  # Node.js + Express backend
-        ├── middleware/          # Rate limiting, disposable email blocker
-        ├── models/              # User, OtpToken, EmailLog, DownloadHistory
-        ├── routes/              # auth, admin, playlist, downloads, app-config
-        └── services/            # emailService (Gmail SMTP + Brevo fallback)
+├── SaveZonixHost/                   # Windows native messaging host launcher
+├── SaveZonix.Tests/                 # xUnit unit & integration test suite (.NET 10)
+│
+└── SaveZonix-Web/                   # Hosted web portal & API
+    ├── client/                      # React + Vite frontend (includes synced public/SaveZonix-Extension.zip)
+    └── server/                      # Node.js + Express backend (MediaResolver, FFmpegService, quotas)
 ```
 
 ---
 
-## Features
+## Key Features
 
-### Desktop App (`SaveZonix-App`)
-- **Parallel Chunk Downloader:** Splits downloads into multiple concurrent byte-range HTTP connections with dynamic thread scaling.
-- **YouTube & Batch Playlists:** Single video and playlist queue manager with seed-chaining, resolution selection up to 4K/8K, and lossless audio extraction.
-- **HLS Stream Capture:** Downloads and remuxes live `.m3u8` streams into `.mp4` containers via bundled FFmpeg.
-- **Media Validation Engine:** Strict post-download atom validation (`moov`, `mdat`, `ftyp`), track verification, and duration probing to prevent incomplete files.
-- **Ultra-Fast Stream Copy:** Direct copy remuxing (`-c copy`) for MP4 containers, completing in ~0.3s without CPU re-encoding overhead.
-- **Embedded Cinema Player:** Built-in video player for instant preview of downloaded files.
-- **Local Storage:** Embedded SQLite (`streamhelper.db`) with WAL mode for local download history.
+### Desktop App (`SaveZonix-App` v2.5.4)
+- **Max-Bitrate 4K/8K & Lossless Remuxing:** Prioritizes resolution height and bitrate so high-bitrate `VP9` 4K/8K streams beat lower-bitrate `AV1`, remuxing cleanly via `FFmpeg -c:v copy` (pairing native AAC or `256k` AAC audio transcoding when needed).
+- **Multi-Language Closed Captions (CC):** Extracts YouTube caption manifests via `YoutubeExplode`, embeds soft `.srt` subtitle tracks (`-c:s mov_text`) with ISO 639-2 language metadata (`eng`, `hin`, etc.), and supports saving external `.srt` files alongside downloads.
+- **Official Higher-Quality Track Upgrade (`144p`–`1080p` → Highest Available):** Same-channel verified lookup (`±5s` duration, variant/similarity guardrails, 7-day SQLite `QualityUpgradeCache`, max-2 worker jittered rate limiting) to upgrade low-resolution tracks to official `1080p` / `2K` / `4K` / `8K` uploads.
+- **Progressive Disclosure Playlist Studio:** Clean 2-tier toolbar with **Quality**, **Find Higher Quality (Official 1080p / 4K / 8K)**, **Download Selected**, and a collapsible **⚙ Advanced Settings** panel (`Format`, `Parallel Downloads` 1–10 streams, `Subtitles / CC`, naming/keep-`.srt` checkboxes, `Download All`) persisted in `localStorage`.
+- **Parallel Chunk Downloader & HLS Capture:** Dynamic thread scaling (up to 256 workers), real `.m3u8` capture, strict MP4/media validation, and accurate probed resolution/codec metadata persisted in SQLite (`savezonix.db`).
+- **Admin Dashboard & Cinema Player:** Role-gated local `/Admin` settings dashboard, real-time `/Account/Downloads` queue & playlist progress tracking, and embedded Cinema player.
 
-### Web & API (`SaveZonix-Web`)
-- **Dual-Channel OTP Delivery:** Sends 6-digit verification codes using Gmail SMTP as primary, with automatic failover to Brevo REST API (HTTPS port 443) if SMTP is blocked on cloud hosts.
-- **OTP Security:** Codes are hashed with HMAC-SHA256 using a server pepper before saving to MongoDB. Expired tokens are purged automatically via a 10-minute TTL index.
-- **Spam & Abuse Protection:** 60-second resend cooldown, 5-attempt brute-force lockout, disposable email domain blocking, and IP rate limiting.
-- **1-Click Magic Link:** Verification emails include both a 6-digit code and a direct verification button.
-- **6-Box OTP Input:** Auto-focus navigation, backspace handling, and clipboard paste support.
-- **Admin Dashboard:** Overview of active downloads, user accounts, and email delivery telemetry (`/admin/*`).
-
-### Chrome Extension
-- Sniffs video and audio URLs on media pages.
-- One-click action to pass URLs directly to the desktop app at `http://localhost:5000`.
+### Web Portal & API (`SaveZonix-Web`)
+- **Stream Resolution & Quota Enforcement:** YouTube Web Utility (`MediaResolver` normalized `2K`/`4K` bitrate-sorted stream matching, `FFmpegService` live muxing), plan-based daily/quality enforcement, and Render + Vercel deployment support.
+- **Auth & OTP Security:** Dual-channel Gmail SMTP + Brevo REST API failover, HMAC-SHA256 OTP hashing with TTL cleanup, magic-link verification, SSRF guards, and signed stream tokens.
+- **Unpacked Companion Extension Sync:** Built from `SaveZonix-App/Extension` into both `SaveZonix-App/wwwroot/SaveZonix-Extension.zip` and `SaveZonix-Web/client/public/SaveZonix-Extension.zip`.
 
 ---
 
-## Getting Started
+## Getting Started & Commands
 
 ### Prerequisites
 - Windows 10/11 (64-bit)
 - [.NET 10.0 SDK](https://dotnet.microsoft.com/download)
 - [Node.js 18+](https://nodejs.org/)
-- MongoDB (local or Atlas)
-- [Inno Setup 6](https://jrsoftware.org/isdl.php) (optional, for building the installer)
+- MongoDB (Atlas or local instance for cloud auth/telemetry)
+- [Inno Setup 6](https://jrsoftware.org/isdl.php) (optional, for building the Setup EXE)
 
 ### 1. Run Desktop App
 ```powershell
@@ -113,106 +103,76 @@ cd SaveZonix-App
 dotnet restore
 dotnet run
 ```
-Opens locally at `http://localhost:5000`.
+Starts locally at `http://localhost:50550`.
 
-### 2. Run Web Frontend
+### 2. Run .NET Tests
 ```powershell
-cd SaveZonix-Web\client
-npm install
-npm run dev
+dotnet test SaveZonix.Tests/SaveZonix.Tests.csproj --verbosity normal
 ```
-Runs at `http://localhost:5173`.
 
-### 3. Run Backend Server
+### 3. Run Web Frontend & Backend
 ```powershell
-cd SaveZonix-Web\server
-npm install
-npm start
-```
-Runs at `http://localhost:5001`.
+# Backend API (http://localhost:5001)
+npm --prefix SaveZonix-Web/server install
+npm --prefix SaveZonix-Web/server start
 
-### 4. Build Windows Installer
-Run the root build script:
+# Server verification suite
+npm --prefix SaveZonix-Web/server test
+
+# Frontend client (http://localhost:5173) and production build
+npm --prefix SaveZonix-Web/client install
+npm --prefix SaveZonix-Web/client run dev
+npm --prefix SaveZonix-Web/client run build
+```
+
+### 4. Build Windows Setup Installer
 ```cmd
 build-installer.bat
 ```
-The output setup file is saved to `SaveZonix-App/installer/SaveZonix-Setup-v2.5.2.exe`.
+Builds `SaveZonix-App` (`win-x64`), `SaveZonixHost`, repacks `SaveZonix-Extension.zip`, and outputs `SaveZonix-App\installer\SaveZonix-Setup-v2.5.4.exe`.
 
 ---
 
-## API Reference
+## API Reference (Highlights)
 
 ### Cloud API (`SaveZonix-Web/server`)
-
 | Method | Endpoint | Description | Auth |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/auth/send-register-otp` | Sends registration OTP & magic link | Public |
 | `POST` | `/api/auth/verify-register-otp` | Verifies registration OTP and creates user | Public |
-| `POST` | `/api/auth/magic-verify` | Handles 1-click email magic link | Public |
+| `POST` | `/api/auth/magic-verify` | Handles 1-click email magic link verification | Public |
 | `POST` | `/api/auth/send-reset-otp` | Sends password reset OTP | Public |
 | `POST` | `/api/auth/verify-reset-otp` | Verifies reset OTP and updates password | Public |
 | `POST` | `/api/auth/login` | Email/password login, returns JWT | Public |
 | `GET` | `/api/auth/me` | Current user profile | Bearer Token |
-| `GET` | `/api/auth/telemetry/email-stats` | Email delivery stats (Gmail vs Brevo) | Admin |
-| `GET` | `/api/app-config` | Client configuration for desktop apps | Public |
-| `POST` | `/api/admin/record-download` | Records download metrics from desktop app | Public |
-| `GET` | `/api/admin/stats` | System stats, active users, storage metrics | Admin |
-| `GET` | `/api/admin/users` | User list and subscription tiers | Admin |
+| `POST` | `/api/downloads/resolve` | Resolves video metadata & stream options | Public |
+| `GET/POST` | `/api/downloads/stream` | Prepares / streams media via signed URL | Quota Checked |
+| `GET` | `/api/app-config` | Client configuration for desktop & web | Public |
+| `GET` | `/api/admin/stats` | System metrics and telemetry | Admin |
 
 ### Local Desktop API (`SaveZonix-App`)
-
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/api/analyze` | Extracts stream URLs and formats for a given link |
-| `POST` | `/api/download` | Starts downloading a file or stream |
-| `POST` | `/api/playlist/analyze` | Parses playlist items and metadata |
-| `POST` | `/api/playlist/start-batch` | Starts batch download queue |
-| `GET` | `/api/playlist/status` | Current progress of active playlist job |
-| `POST` | `/api/playlist/cancel` | Cancels active batch job |
-| `GET` | `/api/active-jobs` | Returns all active downloads |
+| `POST` | `/api/analyze` | Extracts streams and closed caption tracks for a URL |
+| `POST` | `/api/download` | Starts single download (supports CC embedding & official upgrade) |
+| `POST` | `/api/playlist/load` | Loads playlist items and metadata |
+| `POST` | `/api/playlist/probe` | Probes real available stream resolutions per video |
+| `POST` | `/api/playlist/upgrade-4k` | Scans low-res tracks (`144p`–`1080p`) for official higher-res uploads |
+| `POST` | `/api/playlist/download-batch` | Queues batch playlist download |
+| `GET` | `/api/playlist/status/{jobId}` | Current progress of active playlist batch job |
+| `POST` | `/api/playlist/cancel/{jobId}` | Cancels active batch job |
+| `GET` | `/api/downloads/active-all` | Returns all active single & playlist downloads |
 | `GET` | `/api/system/health` | Health check and engine version |
 
 ---
 
-## Environment Variables
+## Changelog Highlights
 
-Create `.env` inside `SaveZonix-Web/server/`:
-
-```env
-PORT=5001
-MONGO_URI=mongodb+srv://<user>:<password>@cluster.mongodb.net/SaveZonixDb?retryWrites=true&w=majority
-JWT_SECRET=your_jwt_secret_here
-
-# Email Delivery (Gmail SMTP + Brevo Fallover)
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=your_email@gmail.com
-SMTP_PASS=your_gmail_app_password
-SMTP_FROM="SaveZonix <your_email@gmail.com>"
-BREVO_API_KEY=xkeysib-your_brevo_api_key
-
-# Security & Frontend
-OTP_SECRET=your_hmac_secret_pepper
-FRONTEND_URL=https://savezonix-pro.vercel.app
-```
-
----
-
-## Changelog
-
-### v2.6.0
-- **Core Architecture & Refactoring:** Eliminated ~1,800 lines of redundant and dead code across 10 files (-1,250 net LOC) while maintaining zero compile warnings and 100% test compatibility.
-- **Unified Media Utilities:** Centralized FFmpeg path resolution, zero-CPU stream copy muxing (`-c copy`), and audio extraction into `MediaHelper`.
-- **Media Validator Hardening:** Upgraded MP4 atom validation with `Stream.ReadExactly` to eliminate incomplete buffer reads and avoid corrupted file delivery.
-- **Endpoint Modularization:** Extracted route handlers into clean slice modules under `SaveZonix-App/Endpoints/`.
-- **Service Layer Deduplication:** Consolidated MongoDB telemetry updates and query pagination inside `IDownloadHistoryService`.
-
-### v2.5.2
-- **Email OTP Suite:** Added dual-channel dispatch (Gmail SMTP with Brevo HTTP API failover), HMAC-SHA256 token hashing, 10-minute MongoDB TTL persistence, and abuse limits (60s cooldown, 5-attempt lockout, disposable email filter).
-- **Verification UI:** Added 6-box auto-focus OTP input with clipboard paste support and 1-click magic link handler.
-- **Database Simplification:** Migrated local storage from SQL Server to embedded SQLite (`streamhelper.db`) with WAL mode.
-- **Admin Decoupling:** Moved administrative features to the web cloud portal; desktop app now functions as a clean client reporting telemetry via API.
-- **FFmpeg Resolution:** Improved fallback detection for bundled FFmpeg binaries across multiple directory paths.
+### v2.5.4 (Current)
+- **Playlist Studio Progressive Disclosure & `.sz-control-select`:** Decluttered toolbar into a minimal 2-tier Primary + collapsible `⚙ Advanced Settings` panel (`localStorage` persisted), unified `<select>` styling with `appearance: none` and clean Flexbox/Grid layout.
+- **All-Resolution Official Quality Upgrade:** Extended official same-channel upgrade lookup to support `144p`–`1080p` tracks upgrading to verified `1080p` / `2K` / `4K` / `8K` versions, backed by 7-day SQLite `QualityUpgradeCache` and `All Checked (N Upgraded)` scan tracking.
+- **Max-Bitrate 4K/8K & Soft CC Embedding:** Prioritized bitrate descending (`VP9` over lower-bitrate `AV1`), lossless `-c:v copy` MP4 muxing, and multi-language `-c:s mov_text` closed caption embedding.
+- **Web Portal & Extension Sync (`SaveZonix-Web`):** Fixed frosted sticky header/scroll offsets, dashboard plan skeleton, `/playlist-downloader` default tab, `MediaResolver` `4K`/`2K` bitrate selection, playlist title sanitization, and synced `SaveZonix-Extension.zip`.
 
 ---
 

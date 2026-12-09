@@ -215,32 +215,38 @@
                 </div>
                 <div class="filter-select-wrapper">
                     <label for="statusFilterSelect" class="filter-label">Status</label>
-                    <select id="statusFilterSelect" class="studio-select sm">
-                        <option value="all">All Videos</option>
-                        <option value="active" selected>Active Videos</option>
-                        <option value="available">Available Only</option>
-                        <option value="removed">Removed Videos</option>
-                    </select>
+                    <div class="sz-select-wrap sm">
+                        <select id="statusFilterSelect" class="sz-control-select">
+                            <option value="all">All Videos</option>
+                            <option value="active" selected>Active Videos</option>
+                            <option value="available">Available Only</option>
+                            <option value="removed">Removed Videos</option>
+                        </select>
+                        <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
                 </div>
                 <div class="filter-select-wrapper">
                     <label for="sortOrderSelect" class="filter-label">Order</label>
-                    <select id="sortOrderSelect" class="studio-select sm">
-                        <option value="original" selected>YouTube Order</option>
-                        <option value="reverse">Reverse Order</option>
-                        <option value="titleAsc">Title A–Z</option>
-                    </select>
+                    <div class="sz-select-wrap sm">
+                        <select id="sortOrderSelect" class="sz-control-select">
+                            <option value="original" selected>YouTube Order</option>
+                            <option value="reverse">Reverse Order</option>
+                            <option value="titleAsc">Title A–Z</option>
+                        </select>
+                        <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
                 </div>
             </div>
         </div>
 
         <div class="toolbar-divider"></div>
 
-        <div class="toolbar-row-bottom">
-            <!-- Format & Quality Controls -->
-            <div class="format-quality-group">
-                <div class="control-item">
-                    <label for="qualitySelect">Quality</label>
-                    <select id="qualitySelect" class="studio-select">
+        <!-- Tier 1: Clean Primary Action Bar -->
+        <div class="toolbar-primary-bar">
+            <div class="control-item sz-primary-quality">
+                <label for="qualitySelect">Quality</label>
+                <div class="sz-select-wrap">
+                    <select id="qualitySelect" class="sz-control-select">
                         <option value="Best" selected>Best Available (Highest)</option>
                         <option value="AudioOnly">Audio Only (320 kbps MP3 / AAC)</option>
                         <option value="4320p">8K Ultra HD (4320p)</option>
@@ -251,74 +257,90 @@
                         <option value="480p">480p</option>
                         <option value="360p">360p</option>
                     </select>
-                </div>
-
-                <div class="control-item">
-                    <label for="formatSelect">Format</label>
-                    <select id="formatSelect" class="studio-select">
-                        <option value="MP4" selected>MP4 Video (.mp4)</option>
-                        <option value="WebM">WebM Video (.webm)</option>
-                        <option value="MP3">MP3 Audio (.mp3 • 320k)</option>
-                        <option value="M4A">M4A Audio (.m4a • 256k)</option>
-                    </select>
-                </div>
-
-                <div class="control-item">
-                    <label for="concurrencySelect">Parallel Downloads</label>
-                    <select id="concurrencySelect" class="studio-select sm">
-                        <option value="2">2 concurrent streams</option>
-                        <option value="4">4 concurrent streams</option>
-                        <option value="6" selected>6 concurrent streams (Recommended)</option>
-                        <option value="8">8 concurrent streams (High speed)</option>
-                        <option value="10">10 concurrent streams (Maximum)</option>
-                    </select>
-                </div>
-
-                <div class="control-item">
-                    <label for="playlistSubtitleSelect">Subtitles / CC</label>
-                    <select id="playlistSubtitleSelect" class="studio-select sm">
-                        <option value="none" selected>None</option>
-                        <option value="en_hi">Embed English &amp; Hindi</option>
-                        <option value="all">Embed All Available</option>
-                    </select>
-                </div>
-
-                <div class="control-item checkbox-item">
-                    <label class="custom-checkbox">
-                        <input type="checkbox" id="chkNumberPrefix" />
-                        <span class="checkmark"></span>
-                        <span class="chk-text">Number filenames (01 – Title)</span>
-                    </label>
-                </div>
-
-                <div class="control-item checkbox-item">
-                    <label class="custom-checkbox" title="Save standalone .srt subtitle files beside each downloaded video">
-                        <input type="checkbox" id="chkPlaylistKeepSrt" disabled />
-                        <span class="checkmark"></span>
-                        <span class="chk-text">Keep .srt files</span>
-                    </label>
-                </div>
-
-                <div class="control-item checkbox-item">
-                    <label class="custom-checkbox" title="Automatically look up verified official 4K/8K versions on the same channel when a track maxes out below 4K">
-                        <input type="checkbox" id="chkPlaylistAutoUpgrade4K" checked />
-                        <span class="checkmark"></span>
-                        <span class="chk-text">Auto-upgrade 1080p to Official 4K/8K when available</span>
-                    </label>
+                    <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </div>
             </div>
 
-            <!-- Action Buttons -->
-            <div class="batch-action-buttons">
-                <button type="button" id="btnFindOfficial4k" class="btn-studio-cta-upgrade" style="display:none;" title="Scan &lt; 2160p tracks for verified Official 4K/8K versions on the same channel">
+            <div class="toolbar-primary-actions">
+                <button type="button" id="btnFindOfficial4k" class="btn-studio-cta-upgrade" style="display:none;" title="Find Higher Quality (Official 1080p / 4K / 8K) on the same channel">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
-                    <span id="txtFindOfficial4k">Find Official 4K/8K</span>
+                    <span id="txtFindOfficial4k">Find Higher Quality (Official 1080p / 4K / 8K)</span>
                     <span id="badgeUpgradeEligibleCount" class="upgrade-count-badge">0</span>
                 </button>
                 <button type="button" id="btnDownloadSelected" class="btn-studio-cta-primary">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                     <span id="txtDownloadSelected">Download Selected (0)</span>
                 </button>
+                <button type="button" id="btnToggleAdvancedSettings" class="btn-studio-cta-secondary sz-btn-advanced-toggle" aria-expanded="false" aria-controls="playlistAdvancedPanel" title="Show or hide format, concurrency, subtitles, and naming settings">
+                    <span>⚙ Advanced Settings</span>
+                    <svg id="advancedSettingsChevron" class="sz-adv-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Tier 2: Collapsible Advanced Settings Panel (Collapsed by Default) -->
+        <div id="playlistAdvancedPanel" class="sz-advanced-panel" style="display:none;">
+            <div class="sz-advanced-grid">
+                <div class="control-item">
+                    <label for="formatSelect">Format</label>
+                    <div class="sz-select-wrap">
+                        <select id="formatSelect" class="sz-control-select">
+                            <option value="MP4" selected>MP4 Video (.mp4)</option>
+                            <option value="WebM">WebM Video (.webm)</option>
+                            <option value="MP3">MP3 Audio (.mp3 • 320k)</option>
+                            <option value="M4A">M4A Audio (.m4a • 256k)</option>
+                        </select>
+                        <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
+                </div>
+
+                <div class="control-item">
+                    <label for="concurrencySelect">Parallel Downloads</label>
+                    <div class="sz-select-wrap">
+                        <select id="concurrencySelect" class="sz-control-select">
+                            <option value="1">1 stream (Sequential)</option>
+                            <option value="2">2 concurrent streams</option>
+                            <option value="4">4 concurrent streams</option>
+                            <option value="6" selected>6 concurrent streams (Recommended)</option>
+                            <option value="8">8 concurrent streams (High speed)</option>
+                            <option value="10">10 concurrent streams (Maximum)</option>
+                        </select>
+                        <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
+                </div>
+
+                <div class="control-item">
+                    <label for="playlistSubtitleSelect">Subtitles / CC</label>
+                    <div class="sz-select-wrap">
+                        <select id="playlistSubtitleSelect" class="sz-control-select">
+                            <option value="none" selected>None</option>
+                            <option value="en_hi">Embed English &amp; Hindi</option>
+                            <option value="all">Embed All Available</option>
+                        </select>
+                        <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sz-advanced-footer">
+                <div class="toolbar-checkboxes-group">
+                    <div class="control-item checkbox-item">
+                        <label class="custom-checkbox">
+                            <input type="checkbox" id="chkNumberPrefix" />
+                            <span class="checkmark"></span>
+                            <span class="chk-text">Number filenames (01 – Title)</span>
+                        </label>
+                    </div>
+
+                    <div class="control-item checkbox-item">
+                        <label class="custom-checkbox" title="Save standalone .srt subtitle files beside each downloaded video">
+                            <input type="checkbox" id="chkPlaylistKeepSrt" disabled />
+                            <span class="checkmark"></span>
+                            <span class="chk-text">Keep .srt files</span>
+                        </label>
+                    </div>
+                </div>
+
                 <button type="button" id="btnDownloadAll" class="btn-studio-cta-secondary">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
                     <span>Download All</span>
@@ -377,14 +399,17 @@
                 <span id="pageIndicatorText" style="font-size:13px; font-weight:700; color:#fff; padding:0 8px;">Page 1 of 1</span>
                 <button type="button" id="btnPageNext" class="btn-tool-sm" style="padding:6px 14px; cursor:pointer;">Next ▶</button>
             </div>
-            <div class="pagination-size-select" style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--pl-text-muted);">
+            <div class="pagination-size-select">
                 <label for="pageSizeSelect">Per page:</label>
-                <select id="pageSizeSelect" class="studio-select sm">
-                    <option value="25" selected>25</option>
-                    <option value="50">50</option>
-                    <option value="100">100</option>
-                    <option value="all">All</option>
-                </select>
+                <div class="sz-select-wrap sm">
+                    <select id="pageSizeSelect" class="sz-control-select">
+                        <option value="25" selected>25</option>
+                        <option value="50">50</option>
+                        <option value="100">100</option>
+                        <option value="all">All</option>
+                    </select>
+                    <svg class="sz-control-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </div>
             </div>
         </div>
 

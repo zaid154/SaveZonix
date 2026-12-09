@@ -211,7 +211,7 @@ public class PlaylistController : Controller
 
         if (req?.Tracks == null || req.Tracks.Count == 0)
         {
-            return BadRequest(new { success = false, message = "At least one track is required to scan for official 4K/8K versions." });
+            return BadRequest(new { success = false, message = "At least one track is required to scan for official higher-quality versions (1080p / 4K / 8K)." });
         }
 
         if (req.Tracks.Count > 50)

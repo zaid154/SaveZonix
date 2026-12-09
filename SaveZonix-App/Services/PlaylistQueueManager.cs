@@ -1083,12 +1083,12 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             .DefaultIfEmpty(0)
                             .Max();
 
+                        int maxCeiling = parsedTargetHeight ?? 2160;
                         if (job.AutoUpgradeOfficial4K &&
-                            (parsedTargetHeight == null || parsedTargetHeight >= 2160) &&
                             originalManifestMaxHeight > 0 &&
-                            originalManifestMaxHeight < 2160)
+                            originalManifestMaxHeight < maxCeiling)
                         {
-                            item.Status = "🔍 Checking for Official 4K/8K Version...";
+                            item.Status = "🔍 Checking for Official 1080p / 4K / 8K Version...";
                             try
                             {
                                 var origVideo = await GetVideoMetadataWithRetryAsync(item.VideoId, ct);
@@ -1099,7 +1099,8 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                     origVideo,
                                     originalManifestMaxHeight,
                                     upgradeHistorySvc,
-                                    ct);
+                                    ct,
+                                    targetMaxHeight: parsedTargetHeight ?? 4320);
 
                                 if (upgrade != null)
                                 {
@@ -1107,7 +1108,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                     allVideoStreams = manifest.GetVideoStreams().ToList();
                                     effectiveVideoId = upgrade.UpgradedVideo.Id.Value;
                                     wasUpgradedToOfficialHigherRes = true;
-                                    string tierLabel = upgrade.UpgradedMaxHeight >= 4320 ? "8K (4320p)" : "4K (2160p)";
+                                    string tierLabel = Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(upgrade.UpgradedMaxHeight);
                                     item.Status = $"✨ Upgraded to Official {tierLabel} • Preparing Streams...";
                                 }
                             }

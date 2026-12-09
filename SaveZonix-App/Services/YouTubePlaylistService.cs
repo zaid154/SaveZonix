@@ -585,6 +585,9 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             return new PlaylistUpgradeResponse { Success = true, ScannedCount = 0, UpgradedCount = 0 };
         }
 
+        int? requestedTargetH = Zonix.Core.Extractors.YouTubeExtractor.ParseRequestedVideoHeight(request?.TargetQuality);
+        int eligibilityCeilingH = requestedTargetH ?? 2160;
+
         // Constrain concurrent playlist upgrade lookups to at most 2 workers (alongside YouTubeExtractor's semaphore & jitter).
         using var scanGate = new SemaphoreSlim(2, 2);
         var tasks = tracks.Select(async track =>
@@ -607,7 +610,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     catch { }
                 }
 
-                if (origMaxH >= 2160)
+                if (origMaxH <= 0 || origMaxH >= eligibilityCeilingH)
                 {
                     return new PlaylistUpgradeTrackResult
                     {
@@ -630,8 +633,6 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     duration ??= origVideo.Duration;
                 }
 
-                if (origMaxH <= 0) origMaxH = 1080;
-
                 var upgrade = await Zonix.Core.Extractors.YouTubeExtractor.TryResolveOfficialUpgradeAsync(
                     _youtubeClient,
                     vid,
@@ -641,7 +642,8 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     duration,
                     origMaxH,
                     historyService,
-                    cancellationToken);
+                    cancellationToken,
+                    targetMaxHeight: 4320);
 
                 if (upgrade == null)
                 {
@@ -652,7 +654,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     };
                 }
 
-                string tier = upgrade.UpgradedMaxHeight >= 4320 ? "8K" : "4K";
+                string tier = Zonix.Core.Extractors.YouTubeExtractor.FormatResolutionTierLabel(upgrade.UpgradedMaxHeight);
                 var resolutions = upgrade.UpgradedManifest.GetVideoStreams()
                     .OrderByDescending(s => s.VideoQuality.MaxHeight)
                     .ThenByDescending(s => s.Bitrate)

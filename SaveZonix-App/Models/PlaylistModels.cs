@@ -195,6 +195,7 @@ public class PlaylistUpgradeTrackRequest
 public class PlaylistUpgradeRequest
 {
     public List<PlaylistUpgradeTrackRequest> Tracks { get; set; } = new();
+    public string? TargetQuality { get; set; }
 }
 
 public class PlaylistUpgradeTrackResult

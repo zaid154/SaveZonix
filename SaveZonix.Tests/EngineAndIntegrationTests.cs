@@ -405,7 +405,12 @@ public class EngineAndIntegrationTests
         Assert.Contains("href=\"/Account/Downloads\"", playlistHtml);
         Assert.Contains("id=\"playlistSubtitleSelect\"", playlistHtml);
         Assert.Contains("id=\"chkPlaylistKeepSrt\"", playlistHtml);
-        Assert.Contains("id=\"chkPlaylistAutoUpgrade4K\"", playlistHtml);
+        Assert.DoesNotContain("id=\"chkPlaylistAutoUpgrade4K\"", playlistHtml);
+        Assert.Contains("Find Higher Quality (Official 1080p / 4K / 8K)", playlistHtml);
+        Assert.Contains("class=\"sz-control-select\"", playlistHtml);
+        Assert.Contains("id=\"btnToggleAdvancedSettings\"", playlistHtml);
+        Assert.Contains("id=\"playlistAdvancedPanel\"", playlistHtml);
+        Assert.Contains("sz-advanced-grid", playlistHtml);
         Assert.Contains("id=\"btnFindOfficial4k\"", playlistHtml);
         Assert.Contains("id=\"badgeUpgradeEligibleCount\"", playlistHtml);
         Assert.Contains("id=\"upgrade4kSummaryBanner\"", playlistHtml);
@@ -427,6 +432,7 @@ public class EngineAndIntegrationTests
 
         var already4kUpgradeRes = await client.PostAsJsonAsync("/api/playlist/upgrade-4k", new
         {
+            targetQuality = "2160p",
             tracks = new[]
             {
                 new { videoId = "dQw4w9WgXcQ", title = "Sample 4K", channelId = "UCtest", channelTitle = "Test", durationSeconds = 212, originalMaxHeight = 2160 }
@@ -436,6 +442,19 @@ public class EngineAndIntegrationTests
         string already4kJson = await already4kUpgradeRes.Content.ReadAsStringAsync();
         Assert.Contains("\"upgradedCount\":0", already4kJson);
         Assert.Contains("\"scannedCount\":1", already4kJson);
+
+        var already1080UpgradeRes = await client.PostAsJsonAsync("/api/playlist/upgrade-4k", new
+        {
+            targetQuality = "1080p",
+            tracks = new[]
+            {
+                new { videoId = "dQw4w9WgXcQ", title = "Sample 1080p", channelId = "UCtest", channelTitle = "Test", durationSeconds = 212, originalMaxHeight = 1080 }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, already1080UpgradeRes.StatusCode);
+        string already1080Json = await already1080UpgradeRes.Content.ReadAsStringAsync();
+        Assert.Contains("\"upgradedCount\":0", already1080Json);
+        Assert.Contains("\"scannedCount\":1", already1080Json);
 
         var downloadsRes = await client.GetAsync("/Account/Downloads");
         Assert.Equal(HttpStatusCode.OK, downloadsRes.StatusCode);
