@@ -586,7 +586,7 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
                 <circle cx="12" cy="12" r="4.8" fill="#FFFFFF"/>
                 <circle cx="12" cy="12" r="3.8" fill="#1A73E8"/>
               </svg>
-              <span>Extension Guide</span>
+              <span>Add Extension</span>
             </button>
           )}
 
@@ -644,7 +644,7 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
               <circle cx="12" cy="12" r="4.8" fill="#FFFFFF"/>
               <circle cx="12" cy="12" r="3.8" fill="#1A73E8"/>
             </svg>
-            <span>Local Extension Guide</span>
+            <span>Add Chrome Extension</span>
           </button>
           {(!privateMode && !isUserVip(user)) && (
             <button

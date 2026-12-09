@@ -29,6 +29,10 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="10" r="1.5"></circle><circle cx="8" cy="14" r="1.5"></circle><circle cx="15" cy="15" r="1.5"></circle></svg>
                 <span>Cookie Vault</span>
             </button>
+            <button type="button" id="btnOpenExtensionGuide" class="btn-quick-tool" style="display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 6px; font-size: 12px; color: #34d399; font-weight: 600; cursor: pointer; transition: all 0.2s ease;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="4"></circle><line x1="21.17" y1="8" x2="12" y2="8"></line><line x1="3.95" y1="6.06" x2="8.54" y2="14"></line><line x1="10.88" y1="21.94" x2="15.46" y2="14"></line></svg>
+                <span>Chrome Extension Setup</span>
+            </button>
         </div>
 
         <!-- Core Downloader Card -->
@@ -575,6 +579,64 @@
                 <button type="button" id="btnRevealFromPlayer" style="padding: 7px 14px; background: #1f2937; border: 1px solid #374151; border-radius: 6px; color: #cbd5e1; font-size: 12px; font-weight: 600; cursor: pointer;">📁 Show in Folder</button>
                 <button type="button" id="btnShareFromPlayer" style="display: none; padding: 7px 14px; background: #0284c7; border: none; border-radius: 6px; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;">📤 Share / AirDrop</button>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Chrome / Edge Extension Setup Modal -->
+<div id="extensionGuideModal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.82); backdrop-filter: blur(8px); z-index: 99999; justify-content: center; align-items: center; padding: 20px;">
+    <div style="background: #111827; border: 1px solid #374151; border-radius: 16px; width: 100%; max-width: 650px; max-height: 90vh; overflow-y: auto; padding: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.75); position: relative;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; border-bottom: 1px solid #1f2937; padding-bottom: 12px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="4"></circle><line x1="21.17" y1="8" x2="12" y2="8"></line><line x1="3.95" y1="6.06" x2="8.54" y2="14"></line><line x1="10.88" y1="21.94" x2="15.46" y2="14"></line></svg>
+                <div>
+                    <h3 style="margin: 0; font-size: 17px; font-weight: 700; color: #f9fafb;">Add Chrome / Edge Extension</h3>
+                    <p style="margin: 2px 0 0 0; font-size: 12px; color: #9ca3af;">Post-install browser setup (takes 20 seconds &mdash; Extension is already bundled with app)</p>
+                </div>
+            </div>
+            <button type="button" id="btnCloseExtModal" style="background: transparent; border: none; color: #9ca3af; font-size: 24px; cursor: pointer; padding: 4px 8px; line-height: 1;">&times;</button>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px;">
+            <span id="extBridgeStatusBadge" style="font-size: 12.5px; color: #34d399; font-weight: 600;">Checking local extension folder...</span>
+            <span id="extVersionBadge" style="font-size: 11px; color: #94a3b8; background: rgba(15, 23, 42, 0.8); border: 1px solid #334155; padding: 2px 8px; border-radius: 999px;">Manifest V3</span>
+        </div>
+
+        <!-- Bundled Folder Box -->
+        <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; margin-bottom: 16px;">
+            <div style="font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 8px;">Your Bundled Extension Folder (no ZIP needed if desktop app is installed):</div>
+            <div style="display: flex; align-items: center; gap: 8px; background: #020617; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px;">
+                <code id="extFolderPathDisplay" style="flex: 1; font-family: monospace; font-size: 12px; color: #38bdf8; overflow-x: auto; white-space: nowrap;">%LocalAppData%\Programs\SaveZonix\Extension</code>
+                <button type="button" id="btnExtCopyPath" style="padding: 5px 10px; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; color: #38bdf8; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;">Copy Path</button>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" id="btnExtOpenFolder" style="padding: 7px 12px; background: #059669; border: none; border-radius: 7px; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;">Open Folder &amp; Copy Path</button>
+                <button type="button" id="btnExtSyncBridge" style="padding: 7px 12px; background: #0284c7; border: none; border-radius: 7px; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;">Sync Browser Bridge</button>
+                <a href="/api/extension/download-zip" style="padding: 7px 12px; background: #1e293b; border: 1px solid #334155; border-radius: 7px; color: #e2e8f0; font-size: 12px; font-weight: 600; text-decoration: none;">Download ZIP</a>
+            </div>
+            <div id="extModalFeedback" style="display: none; margin-top: 10px; font-size: 12px; border-radius: 6px; padding: 8px 10px;"></div>
+        </div>
+
+        <!-- Step-by-step instructions -->
+        <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px;">
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #cbd5e1;">
+                <strong style="color: #fff;">Step 1:</strong> Open a new browser tab and go to <code style="color: #38bdf8;">chrome://extensions</code> (or <code style="color: #38bdf8;">edge://extensions</code>).
+                <button type="button" id="btnExtCopyChromeUrl" style="margin-left: 8px; padding: 2px 8px; background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.35); border-radius: 5px; color: #38bdf8; font-size: 11px; font-weight: 600; cursor: pointer;">Copy chrome://extensions</button>
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #cbd5e1;">
+                <strong style="color: #fff;">Step 2:</strong> Turn <strong style="color: #34d399;">ON</strong> the <strong>Developer mode</strong> toggle in the top-right corner of Chrome Extensions.
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #cbd5e1;">
+                <strong style="color: #fff;">Step 3:</strong> Click <strong style="color: #38bdf8;">Load unpacked</strong> in the top-left, paste the copied path above into the folder address bar, press Enter, and click <strong>Select Folder</strong>.
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: #cbd5e1;">
+                <strong style="color: #fff;">Step 4:</strong> Click Chrome's puzzle icon &amp; <strong>Pin SaveZonix</strong> to your toolbar, then click <strong>Sync Browser Bridge</strong> above so native messaging binds to your Extension ID.
+            </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <a asp-controller="Home" asp-action="Download" style="font-size: 12.5px; color: #60a5fa; text-decoration: none;">Open Full Extension &amp; Download Hub &rarr;</a>
+            <button type="button" id="btnCloseExtModalFooter" style="padding: 8px 18px; background: #1f2937; border: 1px solid #374151; border-radius: 8px; color: #d1d5db; font-size: 13px; font-weight: 600; cursor: pointer;">Close</button>
         </div>
     </div>
 </div>

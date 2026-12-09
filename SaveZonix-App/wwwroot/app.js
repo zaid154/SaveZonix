@@ -1903,4 +1903,142 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+
+    // 9. Chrome Extension Post-Install Guide Modal
+    const btnOpenExtensionGuide = document.getElementById('btnOpenExtensionGuide');
+    const extensionGuideModal = document.getElementById('extensionGuideModal');
+    const btnCloseExtModal = document.getElementById('btnCloseExtModal');
+    const btnCloseExtModalFooter = document.getElementById('btnCloseExtModalFooter');
+    const extFolderPathDisplay = document.getElementById('extFolderPathDisplay');
+    const extBridgeStatusBadge = document.getElementById('extBridgeStatusBadge');
+    const extVersionBadge = document.getElementById('extVersionBadge');
+    const btnExtCopyPath = document.getElementById('btnExtCopyPath');
+    const btnExtOpenFolder = document.getElementById('btnExtOpenFolder');
+    const btnExtSyncBridge = document.getElementById('btnExtSyncBridge');
+    const btnExtCopyChromeUrl = document.getElementById('btnExtCopyChromeUrl');
+    const extModalFeedback = document.getElementById('extModalFeedback');
+
+    const showExtModalMessage = (message, ok = true) => {
+        if (!extModalFeedback) return;
+        extModalFeedback.style.display = 'block';
+        extModalFeedback.style.background = ok ? 'rgba(16, 185, 129, 0.14)' : 'rgba(239, 68, 68, 0.14)';
+        extModalFeedback.style.border = ok ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(239, 68, 68, 0.35)';
+        extModalFeedback.style.color = ok ? '#34d399' : '#f87171';
+        extModalFeedback.textContent = message;
+    };
+
+    const refreshExtensionInfo = async () => {
+        try {
+            const res = await fetch('/api/extension/info');
+            const data = await res.json();
+            if (!res.ok || !data?.success) return;
+            if (extFolderPathDisplay && data.extensionPath) {
+                extFolderPathDisplay.textContent = data.extensionPath;
+            }
+            if (extVersionBadge && data.version) {
+                extVersionBadge.textContent = `v${data.version} • Manifest V3`;
+            }
+            if (extBridgeStatusBadge) {
+                if (!data.exists) {
+                    extBridgeStatusBadge.textContent = 'Extension folder missing locally — use Download ZIP below.';
+                    extBridgeStatusBadge.style.color = '#fbbf24';
+                } else if (data.nativeHostConfigured && data.registeredOrigins > 0) {
+                    extBridgeStatusBadge.textContent = `Ready • ${data.registeredOrigins} browser extension ID(s) linked to native bridge`;
+                    extBridgeStatusBadge.style.color = '#34d399';
+                } else {
+                    extBridgeStatusBadge.textContent = 'Folder ready • Load unpacked in chrome://extensions, then click Sync Browser Bridge';
+                    extBridgeStatusBadge.style.color = '#38bdf8';
+                }
+            }
+        } catch { }
+    };
+
+    if (btnOpenExtensionGuide && extensionGuideModal) {
+        const closeExtModal = () => { extensionGuideModal.style.display = 'none'; };
+
+        btnOpenExtensionGuide.addEventListener('click', () => {
+            extensionGuideModal.style.display = 'flex';
+            if (extModalFeedback) extModalFeedback.style.display = 'none';
+            refreshExtensionInfo();
+        });
+
+        if (btnCloseExtModal) btnCloseExtModal.addEventListener('click', closeExtModal);
+        if (btnCloseExtModalFooter) btnCloseExtModalFooter.addEventListener('click', closeExtModal);
+        extensionGuideModal.addEventListener('click', (e) => {
+            if (e.target === extensionGuideModal) closeExtModal();
+        });
+
+        if (btnExtCopyPath) {
+            btnExtCopyPath.addEventListener('click', async () => {
+                const folderPath = extFolderPathDisplay?.textContent?.trim();
+                if (!folderPath || !navigator.clipboard) return;
+                try {
+                    await navigator.clipboard.writeText(folderPath);
+                    btnExtCopyPath.textContent = 'Copied!';
+                    showExtModalMessage('Extension folder path copied! Paste it when clicking "Load unpacked" in chrome://extensions.', true);
+                    setTimeout(() => { btnExtCopyPath.textContent = 'Copy Path'; }, 2000);
+                } catch {
+                    showExtModalMessage('Copy failed — please select and copy the path manually.', false);
+                }
+            });
+        }
+
+        if (btnExtCopyChromeUrl) {
+            btnExtCopyChromeUrl.addEventListener('click', async () => {
+                if (!navigator.clipboard) return;
+                try {
+                    await navigator.clipboard.writeText('chrome://extensions');
+                    btnExtCopyChromeUrl.textContent = 'Copied!';
+                    setTimeout(() => { btnExtCopyChromeUrl.textContent = 'Copy chrome://extensions'; }, 2000);
+                } catch { }
+            });
+        }
+
+        if (btnExtOpenFolder) {
+            btnExtOpenFolder.addEventListener('click', async () => {
+                btnExtOpenFolder.disabled = true;
+                const oldLabel = btnExtOpenFolder.textContent;
+                btnExtOpenFolder.textContent = 'Opening...';
+                try {
+                    const res = await fetch('/api/extension/open-folder', { method: 'POST' });
+                    const data = await res.json();
+                    if (res.ok && data?.success) {
+                        if (extFolderPathDisplay && data.path) extFolderPathDisplay.textContent = data.path;
+                        try { if (data.path && navigator.clipboard) await navigator.clipboard.writeText(data.path); } catch { }
+                        showExtModalMessage('Opened Extension folder in File Explorer and copied path to clipboard!', true);
+                    } else {
+                        showExtModalMessage(data?.message || 'Unable to open Extension folder.', false);
+                    }
+                } catch (err) {
+                    showExtModalMessage(err?.message || 'Unable to open Extension folder.', false);
+                } finally {
+                    btnExtOpenFolder.disabled = false;
+                    btnExtOpenFolder.textContent = oldLabel;
+                }
+            });
+        }
+
+        if (btnExtSyncBridge) {
+            btnExtSyncBridge.addEventListener('click', async () => {
+                btnExtSyncBridge.disabled = true;
+                const oldLabel = btnExtSyncBridge.textContent;
+                btnExtSyncBridge.textContent = 'Syncing...';
+                try {
+                    const res = await fetch('/api/extension/register-host', { method: 'POST' });
+                    const data = await res.json();
+                    if (res.ok && data?.success) {
+                        showExtModalMessage(data.message || 'Browser bridge synced successfully.', true);
+                        await refreshExtensionInfo();
+                    } else {
+                        showExtModalMessage(data?.message || 'Native bridge registration failed.', false);
+                    }
+                } catch (err) {
+                    showExtModalMessage(err?.message || 'Native bridge registration failed.', false);
+                } finally {
+                    btnExtSyncBridge.disabled = false;
+                    btnExtSyncBridge.textContent = oldLabel;
+                }
+            });
+        }
+    }
 });

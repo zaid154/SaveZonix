@@ -1,8 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Copy, Check, X, Shield, Zap, ExternalLink, Sparkles } from 'lucide-react';
+import { Download, Copy, Check, X, Shield, Zap, Sparkles, FolderOpen } from 'lucide-react';
+
+const BUNDLED_WIN_PATH = '%LocalAppData%\\Programs\\SaveZonix\\Extension';
 
 export default function ExtensionInstallModal({ isOpen, onClose }) {
-  const [copied, setCopied] = useState(false);
+  const [installMode, setInstallMode] = useState('installed'); // 'installed' | 'zip'
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [downloadTriggered, setDownloadTriggered] = useState(false);
 
   useEffect(() => {
@@ -21,10 +25,12 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
 
   if (!isOpen) return null;
 
-  const handleCopyUrl = () => {
-    navigator.clipboard.writeText('chrome://extensions');
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+  const handleCopyText = (text, setter) => {
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
+      setter(true);
+      setTimeout(() => setter(false), 2500);
+    }).catch(() => {});
   };
 
   return (
@@ -201,53 +207,176 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
           </div>
         </div>
 
-        {/* Step 1: Big Download Button */}
-        <div style={{ marginBottom: '20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-            <span style={{
-              width: '22px',
-              height: '22px',
-              borderRadius: '50%',
-              background: '#38bdf8',
-              color: '#030816',
-              fontSize: '12px',
-              fontWeight: 800,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}>1</span>
-            <span style={{ fontSize: '14px', fontWeight: 700, color: '#f8fafc' }}>
-              Download Extension Package
-            </span>
-          </div>
-
-          <a
-            href="/SaveZonix-Extension.zip"
-            download="SaveZonix-Extension.zip"
-            onClick={() => setDownloadTriggered(true)}
+        {/* Install Method Switcher */}
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(2, 1fr)',
+          gap: '8px',
+          background: 'rgba(15, 23, 42, 0.75)',
+          border: '1px solid rgba(255, 255, 255, 0.08)',
+          borderRadius: '12px',
+          padding: '5px',
+          marginBottom: '18px'
+        }}>
+          <button
+            type="button"
+            onClick={() => setInstallMode('installed')}
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '10px',
-              padding: '14px 20px',
-              background: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)',
-              color: '#030816',
-              borderRadius: '12px',
-              fontWeight: 800,
-              fontSize: '14.5px',
-              textDecoration: 'none',
-              boxShadow: '0 6px 20px rgba(56, 189, 248, 0.35)',
-              transition: 'transform 0.15s ease'
+              gap: '6px',
+              padding: '9px 10px',
+              borderRadius: '9px',
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              background: installMode === 'installed' ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)' : 'transparent',
+              color: installMode === 'installed' ? '#fff' : '#94a3b8'
             }}
           >
-            <Download size={18} strokeWidth={2.5} />
-            <span>{downloadTriggered ? '✓ Downloaded — Now follow steps below' : 'Download SaveZonix-Extension.zip'}</span>
-          </a>
-          <p style={{ fontSize: '11.5px', color: '#64748b', textAlign: 'center', margin: '6px 0 0 0' }}>
-            Safe, verified &amp; lightweight (~600 KB) • No installer required
-          </p>
+            <FolderOpen size={14} />
+            <span>Installed Windows App</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setInstallMode('zip')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '6px',
+              padding: '9px 10px',
+              borderRadius: '9px',
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              background: installMode === 'zip' ? 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)' : 'transparent',
+              color: installMode === 'zip' ? '#030816' : '#94a3b8'
+            }}
+          >
+            <Download size={14} />
+            <span>Download ZIP Only</span>
+          </button>
         </div>
+
+        {/* Step 1: Bundled Path (Installed App) OR Download ZIP */}
+        {installMode === 'installed' ? (
+          <div style={{
+            marginBottom: '18px',
+            background: 'rgba(16, 185, 129, 0.07)',
+            border: '1px solid rgba(16, 185, 129, 0.25)',
+            borderRadius: '14px',
+            padding: '14px'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+              <span style={{
+                width: '22px',
+                height: '22px',
+                borderRadius: '50%',
+                background: '#10b981',
+                color: '#030816',
+                fontSize: '12px',
+                fontWeight: 800,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}>1</span>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#f8fafc' }}>
+                Copy Bundled Extension Folder Path
+              </span>
+            </div>
+            <p style={{ fontSize: '12px', color: '#94a3b8', margin: '0 0 10px 0', lineHeight: '1.45' }}>
+              SaveZonix Setup already includes the Extension folder on your PC — no extra ZIP needed:
+            </p>
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              background: '#090d16',
+              border: '1px solid rgba(16, 185, 129, 0.3)',
+              borderRadius: '8px',
+              padding: '7px 10px'
+            }}>
+              <code style={{ fontSize: '12px', color: '#34d399', flex: 1, fontFamily: 'monospace', overflowX: 'auto', whiteSpace: 'nowrap' }}>
+                {BUNDLED_WIN_PATH}
+              </code>
+              <button
+                type="button"
+                onClick={() => handleCopyText(BUNDLED_WIN_PATH, setCopiedPath)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 10px',
+                  background: copiedPath ? 'rgba(16, 185, 129, 0.25)' : 'rgba(255, 255, 255, 0.08)',
+                  border: '1px solid ' + (copiedPath ? '#10b981' : 'rgba(255, 255, 255, 0.15)'),
+                  borderRadius: '6px',
+                  color: copiedPath ? '#34d399' : '#f8fafc',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                {copiedPath ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedPath ? 'Copied!' : 'Copy Path'}</span>
+              </button>
+            </div>
+            <p style={{ fontSize: '11.5px', color: '#64748b', margin: '8px 0 0 0' }}>
+              Tip: You can also open explorer directly from <strong style={{ color: '#cbd5e1' }}>localhost:50550</strong> via <em>Chrome Extension Setup</em> or <em>Get Extension</em>.
+            </p>
+          </div>
+        ) : (
+          <div style={{ marginBottom: '20px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+              <span style={{
+                width: '22px',
+                height: '22px',
+                borderRadius: '50%',
+                background: '#38bdf8',
+                color: '#030816',
+                fontSize: '12px',
+                fontWeight: 800,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}>1</span>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: '#f8fafc' }}>
+                Download &amp; Extract Extension Package
+              </span>
+            </div>
+
+            <a
+              href="/SaveZonix-Extension.zip"
+              download="SaveZonix-Extension.zip"
+              onClick={() => setDownloadTriggered(true)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '10px',
+                padding: '14px 20px',
+                background: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)',
+                color: '#030816',
+                borderRadius: '12px',
+                fontWeight: 800,
+                fontSize: '14.5px',
+                textDecoration: 'none',
+                boxShadow: '0 6px 20px rgba(56, 189, 248, 0.35)',
+                transition: 'transform 0.15s ease'
+              }}
+            >
+              <Download size={18} strokeWidth={2.5} />
+              <span>{downloadTriggered ? '✓ Downloaded — Extract ZIP then continue below' : 'Download SaveZonix-Extension.zip'}</span>
+            </a>
+            <p style={{ fontSize: '11.5px', color: '#64748b', textAlign: 'center', margin: '6px 0 0 0' }}>
+              Safe, verified &amp; lightweight (~600 KB) • Right-click ZIP &rarr; Extract All
+            </p>
+          </div>
+        )}
 
         {/* Steps Container */}
         <div style={{
@@ -259,7 +388,7 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
           flexDirection: 'column',
           gap: '14px'
         }}>
-          {/* Step 2: Unzip */}
+          {/* Step 2: Open Chrome Extensions */}
           <div style={{ display: 'flex', gap: '12px' }}>
             <span style={{
               width: '22px',
@@ -274,37 +403,12 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
               justifyContent: 'center',
               flexShrink: 0
             }}>2</span>
-            <div>
-              <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
-                Unzip the downloaded file
-              </div>
-              <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>
-                Right-click <code style={{ color: '#38bdf8', background: 'rgba(56,189,248,0.1)', padding: '1px 5px', borderRadius: '4px' }}>SaveZonix-Extension.zip</code> and click <strong>Extract All</strong> (or Extract Here).
-              </div>
-            </div>
-          </div>
-
-          {/* Step 3: Open Chrome Extensions */}
-          <div style={{ display: 'flex', gap: '12px' }}>
-            <span style={{
-              width: '22px',
-              height: '22px',
-              borderRadius: '50%',
-              background: 'rgba(56, 189, 248, 0.2)',
-              color: '#38bdf8',
-              fontSize: '12px',
-              fontWeight: 800,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0
-            }}>3</span>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
-                Open Extensions in Chrome
+                Open Extensions Page in Chrome / Edge / Brave
               </div>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>
-                Paste this into a new Chrome tab address bar:
+                Paste this into a new browser tab address bar:
               </div>
               <div style={{
                 display: 'flex',
@@ -321,29 +425,29 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
                 </code>
                 <button
                   type="button"
-                  onClick={handleCopyUrl}
+                  onClick={() => handleCopyText('chrome://extensions', setCopiedUrl)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '4px',
                     padding: '4px 10px',
-                    background: copied ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.08)',
-                    border: '1px solid ' + (copied ? '#10b981' : 'rgba(255, 255, 255, 0.15)'),
+                    background: copiedUrl ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255, 255, 255, 0.08)',
+                    border: '1px solid ' + (copiedUrl ? '#10b981' : 'rgba(255, 255, 255, 0.15)'),
                     borderRadius: '6px',
-                    color: copied ? '#34d399' : '#f8fafc',
+                    color: copiedUrl ? '#34d399' : '#f8fafc',
                     fontSize: '11.5px',
                     fontWeight: 600,
                     cursor: 'pointer'
                   }}
                 >
-                  {copied ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copied ? 'Copied!' : 'Copy URL'}</span>
+                  {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedUrl ? 'Copied!' : 'Copy URL'}</span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Step 4: Turn on Developer Mode & Load */}
+          {/* Step 3: Turn on Developer Mode & Load Unpacked */}
           <div style={{ display: 'flex', gap: '12px' }}>
             <span style={{
               width: '22px',
@@ -357,14 +461,39 @@ export default function ExtensionInstallModal({ isOpen, onClose }) {
               alignItems: 'center',
               justifyContent: 'center',
               flexShrink: 0
+            }}>3</span>
+            <div>
+              <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
+                Turn ON Developer Mode &amp; Click Load Unpacked
+              </div>
+              <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px', lineHeight: '1.5' }}>
+                1. Toggle <strong style={{ color: '#f8fafc' }}>Developer mode</strong> ON (top-right corner).<br />
+                2. Click <strong style={{ color: '#38bdf8' }}>Load unpacked</strong> (top-left), paste the {installMode === 'installed' ? 'copied folder path' : 'extracted folder path'} into the folder bar, press Enter, and click <strong style={{ color: '#f8fafc' }}>Select Folder</strong>.
+              </div>
+            </div>
+          </div>
+
+          {/* Step 4: Pin & Sync Bridge */}
+          <div style={{ display: 'flex', gap: '12px' }}>
+            <span style={{
+              width: '22px',
+              height: '22px',
+              borderRadius: '50%',
+              background: 'rgba(16, 185, 129, 0.2)',
+              color: '#34d399',
+              fontSize: '12px',
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0
             }}>4</span>
             <div>
               <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#f8fafc' }}>
-                Load Unpacked Folder
+                Pin to Toolbar &amp; Connect Desktop Bridge
               </div>
               <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px', lineHeight: '1.5' }}>
-                1. Turn ON the <strong style={{ color: '#f8fafc' }}>Developer mode</strong> toggle in the top-right corner.<br />
-                2. Click <strong style={{ color: '#38bdf8' }}>Load unpacked</strong> in the top-left and select the extracted folder!
+                Pin <strong style={{ color: '#f8fafc' }}>SaveZonix</strong> from Chrome&apos;s puzzle icon. If using the Windows desktop app (<code style={{ color: '#38bdf8' }}>localhost:50550</code>), click <strong style={{ color: '#34d399' }}>Chrome Extension Setup &rarr; Sync Browser Bridge</strong> once to bind your unpacked Extension ID.
               </div>
             </div>
           </div>

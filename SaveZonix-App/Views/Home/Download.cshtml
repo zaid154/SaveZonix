@@ -48,10 +48,23 @@
                 </ul>
 
                 <div style="margin-top: auto; display: flex; flex-direction: column; gap: 10px;">
-                    <div style="display: flex; gap: 8px;">
-                        <button id="btn1ClickInstall" class="btn btn-accent btn-lg" style="flex: 1; text-align: center; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;">
+                    <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 10px 12px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
+                            <span style="font-size: 0.78rem; font-weight: 700; color: #cbd5e1;">Extension Folder Path (Bundled with Windows App)</span>
+                            <span id="downloadBridgeBadge" style="font-size: 0.72rem; color: #38bdf8; font-weight: 600;">Checking bridge...</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(2, 6, 23, 0.75); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; padding: 6px 8px;">
+                            <code id="downloadExtPathCode" style="flex: 1; font-family: monospace; font-size: 0.76rem; color: #38bdf8; overflow-x: auto; white-space: nowrap;">%LocalAppData%\Programs\SaveZonix\Extension</code>
+                            <button type="button" id="btnCopyInstalledPath" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; border-radius: 4px; padding: 4px 10px; font-size: 0.74rem; cursor: pointer; font-weight: 600; white-space: nowrap;">Copy Path</button>
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                        <button id="btn1ClickInstall" class="btn btn-accent btn-lg" style="flex: 1; min-width: 180px; text-align: center; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                             <span>Open Extension Folder</span>
+                        </button>
+                        <button type="button" id="btnSyncBridgeDownload" class="btn btn-secondary btn-lg" style="text-align: center; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 14px;" title="Register newly loaded Chrome/Edge Extension ID with SaveZonixHost">
+                            <span>Sync Bridge</span>
                         </button>
                         <a href="/api/extension/download-zip" class="btn btn-secondary btn-lg" style="text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 16px; text-decoration: none;" title="Download Extension as ZIP archive">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -59,7 +72,7 @@
                         </a>
                     </div>
                     <div id="installFeedback" style="display: none; margin-top: 6px;"></div>
-                    <p style="font-size: 0.8rem; color: var(--text-muted); text-align: center; margin: 0;">One-time 20-second setup &bull; Permanent activation</p>
+                    <p style="font-size: 0.8rem; color: var(--text-muted); text-align: center; margin: 0;">One-time 20-second setup &bull; No ZIP needed if desktop app is already installed</p>
                 </div>
             </div>
 
@@ -101,42 +114,52 @@
         </div>
 
         <!-- Installation Guide -->
-        <div class="downloader-card" style="max-width: 920px; margin: 40px auto 0; padding: 24px; border-radius: 12px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.08);">
-            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
-                <h3 style="font-size: 1.25rem; font-weight: 700; color: #fff; margin: 0;">How to Add Extension to Chrome / Edge / Brave</h3>
+        <div class="downloader-card" style="max-width: 960px; margin: 40px auto 0; padding: 24px; border-radius: 12px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255, 255, 255, 0.08);">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+                <h3 style="font-size: 1.25rem; font-weight: 700; color: #fff; margin: 0;">How to Add Extension After Installing SaveZonix App</h3>
                 <span style="font-size: 0.8rem; background: rgba(14, 165, 233, 0.15); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.3); padding: 4px 10px; border-radius: 20px;">20-Second Quick Setup</span>
             </div>
             
-            <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.6; margin-bottom: 16px;">
-                Chrome security requires local extensions to be loaded once via Developer Mode. Follow these 3 simple steps:
+            <p style="color: var(--text-secondary); font-size: 0.94rem; line-height: 1.6; margin-bottom: 16px;">
+                Chrome does not auto-enable local non-Store extensions silently. Because the Windows installer already extracted the Extension files into <code style="color: #38bdf8;">%LocalAppData%\Programs\SaveZonix\Extension</code>, just load that folder once via Developer Mode:
             </p>
 
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;">
-                <div style="background: rgba(255, 255, 255, 0.03); padding: 18px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px;">
+                <div style="background: rgba(255, 255, 255, 0.03); padding: 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                         <span style="background: var(--primary); color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.8rem;">1</span>
-                        <strong style="color: #fff; font-size: 0.95rem;">Click "Open Folder" Above</strong>
+                        <strong style="color: #fff; font-size: 0.92rem;">Copy Folder Path</strong>
                     </div>
-                    <span style="color: var(--text-muted); font-size: 0.85rem; line-height: 1.5; display: block;">
-                        It opens the SaveZonix <code>Extension</code> directory in your computer and automatically copies the folder path to your clipboard.
+                    <span style="color: var(--text-muted); font-size: 0.84rem; line-height: 1.5; display: block;">
+                        Click <strong>"Copy Path"</strong> or <strong>"Open Extension Folder"</strong> above. Your Windows app already installed the <code>Extension</code> folder locally.
                     </span>
                 </div>
-                <div style="background: rgba(255, 255, 255, 0.03); padding: 18px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
+                <div style="background: rgba(255, 255, 255, 0.03); padding: 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                         <span style="background: var(--primary); color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.8rem;">2</span>
-                        <strong style="color: #fff; font-size: 0.95rem;">Open Extensions Page</strong>
+                        <strong style="color: #fff; font-size: 0.92rem;">Developer Mode ON</strong>
                     </div>
-                    <span style="color: var(--text-muted); font-size: 0.85rem; line-height: 1.5; display: block;">
-                        In Chrome or Edge, go to <code style="color: #38bdf8;">chrome://extensions</code> (or <code style="color: #38bdf8;">edge://extensions</code>) and turn <strong>ON</strong> the <strong>Developer mode</strong> toggle at top-right.
+                    <span style="color: var(--text-muted); font-size: 0.84rem; line-height: 1.5; display: block; margin-bottom: 8px;">
+                        Open <code style="color: #38bdf8;">chrome://extensions</code> (or <code style="color: #38bdf8;">edge://extensions</code>) and switch <strong>Developer mode</strong> ON (top-right).
                     </span>
+                    <button type="button" id="btnCopyChromeExtensionsUrl" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 5px; padding: 3px 9px; font-size: 0.75rem; font-weight: 600; cursor: pointer;">Copy chrome://extensions</button>
                 </div>
-                <div style="background: rgba(255, 255, 255, 0.03); padding: 18px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
+                <div style="background: rgba(255, 255, 255, 0.03); padding: 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
                         <span style="background: #10b981; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.8rem;">3</span>
-                        <strong style="color: #fff; font-size: 0.95rem;">Click "Load unpacked"</strong>
+                        <strong style="color: #fff; font-size: 0.92rem;">Load Unpacked</strong>
                     </div>
-                    <span style="color: var(--text-muted); font-size: 0.85rem; line-height: 1.5; display: block;">
-                        Click <strong>"Load unpacked"</strong> button in top-left, paste the copied path into the file dialog, and click <strong>Select Folder</strong>. Done!
+                    <span style="color: var(--text-muted); font-size: 0.84rem; line-height: 1.5; display: block;">
+                        Click <strong>"Load unpacked"</strong> (top-left), paste the Extension folder path, press Enter, and click <strong>Select Folder</strong>.
+                    </span>
+                </div>
+                <div style="background: rgba(255, 255, 255, 0.03); padding: 16px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.06);">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+                        <span style="background: #8b5cf6; color: #fff; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.8rem;">4</span>
+                        <strong style="color: #fff; font-size: 0.92rem;">Pin &amp; Sync Bridge</strong>
+                    </div>
+                    <span style="color: var(--text-muted); font-size: 0.84rem; line-height: 1.5; display: block;">
+                        Pin <strong>SaveZonix</strong> to Chrome's toolbar (puzzle icon), then click <strong>"Sync Bridge"</strong> above so native launch links to your Extension ID.
                     </span>
                 </div>
             </div>
@@ -148,6 +171,86 @@
 document.addEventListener('DOMContentLoaded', () => {
     const btn = document.getElementById('btn1ClickInstall');
     const feedback = document.getElementById('installFeedback');
+    const extPathCode = document.getElementById('downloadExtPathCode');
+    const bridgeBadge = document.getElementById('downloadBridgeBadge');
+    const btnCopyPath = document.getElementById('btnCopyInstalledPath');
+    const btnSyncBridge = document.getElementById('btnSyncBridgeDownload');
+    const btnCopyChromeUrl = document.getElementById('btnCopyChromeExtensionsUrl');
+
+    const renderNotice = (title, message, ok = true) => {
+        if (!feedback) return;
+        feedback.style.display = 'block';
+        feedback.innerHTML = '';
+        const box = document.createElement('div');
+        box.style.cssText = ok
+            ? 'background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 8px; padding: 10px 12px; color: #34d399; font-size: 0.84rem;'
+            : 'background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 8px; padding: 10px 12px; color: #f87171; font-size: 0.84rem;';
+        const strongEl = document.createElement('strong');
+        strongEl.textContent = title + ': ';
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = message;
+        box.append(strongEl, msgSpan);
+        feedback.appendChild(box);
+    };
+
+    const loadExtInfo = async () => {
+        try {
+            const res = await fetch('/api/extension/info');
+            const data = await res.json();
+            if (!res.ok || !data?.success) return;
+            if (extPathCode && data.extensionPath) extPathCode.textContent = data.extensionPath;
+            if (bridgeBadge) {
+                if (data.nativeHostConfigured && data.registeredOrigins > 0) {
+                    bridgeBadge.textContent = `Synced (${data.registeredOrigins} ID)`;
+                    bridgeBadge.style.color = '#34d399';
+                } else {
+                    bridgeBadge.textContent = data.exists ? 'Ready to Load' : 'Use ZIP fallback';
+                    bridgeBadge.style.color = '#38bdf8';
+                }
+            }
+        } catch { }
+    };
+    loadExtInfo();
+
+    if (btnCopyPath && extPathCode) {
+        btnCopyPath.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(extPathCode.textContent.trim());
+                btnCopyPath.textContent = 'Copied!';
+                setTimeout(() => { btnCopyPath.textContent = 'Copy Path'; }, 2000);
+            } catch { }
+        });
+    }
+
+    if (btnCopyChromeUrl) {
+        btnCopyChromeUrl.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText('chrome://extensions');
+                btnCopyChromeUrl.textContent = 'Copied!';
+                setTimeout(() => { btnCopyChromeUrl.textContent = 'Copy chrome://extensions'; }, 2000);
+            } catch { }
+        });
+    }
+
+    if (btnSyncBridge) {
+        btnSyncBridge.addEventListener('click', async () => {
+            btnSyncBridge.disabled = true;
+            const oldText = btnSyncBridge.textContent;
+            btnSyncBridge.textContent = 'Syncing...';
+            try {
+                const res = await fetch('/api/extension/register-host', { method: 'POST' });
+                const data = await res.json();
+                renderNotice(res.ok && data?.success ? 'Bridge Synced' : 'Notice', data?.message || 'Sync complete.', !!(res.ok && data?.success));
+                await loadExtInfo();
+            } catch (err) {
+                renderNotice('Notice', err?.message || 'Failed to sync browser bridge.', false);
+            } finally {
+                btnSyncBridge.disabled = false;
+                btnSyncBridge.textContent = oldText;
+            }
+        });
+    }
+
     if (!btn) return;
 
     btn.addEventListener('click', async () => {
@@ -159,7 +262,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const res = await fetch('/api/extension/open-folder', { method: 'POST' });
             const data = await res.json();
             if (data && data.success) {
-                // Copy path to clipboard
+                if (extPathCode && data.path) extPathCode.textContent = data.path;
                 if (data.path && navigator.clipboard) {
                     try {
                         await navigator.clipboard.writeText(data.path);
@@ -210,16 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error(data.message || 'Failed to open extension folder');
             }
         } catch (err) {
-            feedback.style.display = 'block';
-            feedback.innerHTML = '';
-            const errBox = document.createElement('div');
-            errBox.style.cssText = 'background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px; padding: 12px; color: #f87171; font-size: 0.85rem;';
-            const strongEl = document.createElement('strong');
-            strongEl.textContent = 'Notice: ';
-            const msgSpan = document.createElement('span');
-            msgSpan.textContent = err?.message || 'Unable to open extension folder';
-            errBox.append(strongEl, msgSpan);
-            feedback.appendChild(errBox);
+            renderNotice('Notice', err?.message || 'Unable to open extension folder', false);
         } finally {
             btn.disabled = false;
             btn.innerHTML = originalHtml;

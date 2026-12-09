@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Claims;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using SaveZonix.Core;
@@ -273,6 +277,164 @@ public static class ExtensionEndpoints
             }
         });
 
+        app.MapGet("/api/extension/info", () =>
+        {
+            string defaultInstallDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "SaveZonix", "Extension");
+            string? extensionPath = MediaHelper.GetExtensionDirectory();
+            bool exists = !string.IsNullOrEmpty(extensionPath) && Directory.Exists(extensionPath);
+            string extVersion = AppConstants.AppVersion;
+
+            if (exists)
+            {
+                try
+                {
+                    string manifestJsonPath = Path.Combine(extensionPath!, "manifest.json");
+                    if (File.Exists(manifestJsonPath))
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(manifestJsonPath));
+                        if (doc.RootElement.TryGetProperty("version", out var vEl) && !string.IsNullOrWhiteSpace(vEl.GetString()))
+                        {
+                            extVersion = vEl.GetString()!;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            string? hostExe = FindSaveZonixHostExecutable();
+            var (hostConfigured, originCount) = ReadNativeHostStatus();
+
+            return Results.Ok(new
+            {
+                success = true,
+                version = extVersion,
+                extensionPath = extensionPath ?? defaultInstallDir,
+                exists,
+                defaultInstalledPath = defaultInstallDir,
+                nativeHostAvailable = !string.IsNullOrEmpty(hostExe),
+                nativeHostConfigured = hostConfigured,
+                registeredOrigins = originCount
+            });
+        });
+
+        app.MapPost("/api/extension/register-host", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (!StreamSecurityHelper.IsTrustedLocalOrigin(ctx.Request.Headers.Origin, ctx.Request.Host.Value))
+                return Results.Forbid();
+
+            if (!OperatingSystem.IsWindows())
+            {
+                return Results.BadRequest(new { success = false, message = "Windows native host registration is only available on Windows." });
+            }
+
+            string? hostExe = FindSaveZonixHostExecutable();
+            if (string.IsNullOrEmpty(hostExe) || !File.Exists(hostExe))
+            {
+                return Results.NotFound(new
+                {
+                    success = false,
+                    message = "SaveZonixHost.exe not found yet. Run the Windows installer or publish SaveZonixHost to register the browser bridge."
+                });
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = hostExe,
+                    Arguments = "--register",
+                    WorkingDirectory = Path.GetDirectoryName(hostExe) ?? AppContext.BaseDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+
+                using var proc = Process.Start(psi);
+                if (proc == null)
+                {
+                    return Results.Problem(title: "Host Registration Failed", detail: "Could not start SaveZonixHost.exe");
+                }
+
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                Task<string> stdOutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+                Task<string> stdErrTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
+                await proc.WaitForExitAsync(timeoutCts.Token);
+
+                string stdOut = await stdOutTask;
+                string stdErr = await stdErrTask;
+                var (hostConfigured, originCount) = ReadNativeHostStatus();
+
+                return Results.Ok(new
+                {
+                    success = proc.ExitCode == 0,
+                    message = proc.ExitCode == 0
+                        ? $"Browser bridge synced! Registered {originCount} SaveZonix extension ID(s) for Chrome & Edge."
+                        : "Native host registration returned a non-zero exit code.",
+                    nativeHostConfigured = hostConfigured,
+                    registeredOrigins = originCount,
+                    details = string.IsNullOrWhiteSpace(stdOut) ? stdErr.Trim() : stdOut.Trim()
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.Problem(detail: ex.Message, title: "Failed to sync browser bridge");
+            }
+        });
+
         return app;
+    }
+
+    private static string? FindSaveZonixHostExecutable()
+    {
+        string[] directCandidates =
+        {
+            Path.Combine(AppContext.BaseDirectory, "SaveZonixHost.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SaveZonix", "SaveZonixHost.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "SaveZonix-App", "bin", "Release", "net10.0", "win-x64", "publish", "SaveZonixHost.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "SaveZonixHost", "bin", "Release", "net10.0-windows", "win-x64", "SaveZonixHost.exe"),
+            Path.Combine(Directory.GetCurrentDirectory(), "SaveZonixHost", "bin", "Debug", "net10.0-windows", "win-x64", "SaveZonixHost.exe"),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "SaveZonixHost", "bin", "Release", "net10.0-windows", "win-x64", "SaveZonixHost.exe"),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "SaveZonixHost", "bin", "Debug", "net10.0-windows", "win-x64", "SaveZonixHost.exe")
+        };
+
+        foreach (var raw in directCandidates)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string full = Path.GetFullPath(raw);
+                if (File.Exists(full)) return full;
+            }
+            catch { }
+        }
+
+        return null;
+    }
+
+    private static (bool Configured, int OriginCount) ReadNativeHostStatus()
+    {
+        try
+        {
+            string manifestFile = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SaveZonix", "com.savezonix.launcher.json");
+            if (!File.Exists(manifestFile)) return (false, 0);
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(manifestFile));
+            if (doc.RootElement.TryGetProperty("allowed_origins", out var origins) && origins.ValueKind == JsonValueKind.Array)
+            {
+                return (true, origins.GetArrayLength());
+            }
+            return (true, 0);
+        }
+        catch
+        {
+            return (false, 0);
+        }
     }
 }
