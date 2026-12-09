@@ -50,6 +50,7 @@ export default function PlaylistDownloaderPage({ user, appConfig, onOpenGatekeep
         <DownloadStudio
           user={user}
           appConfig={appConfig}
+          initialTab="playlist"
           onOpenGatekeeper={onOpenGatekeeper}
           onOpenExtensionModal={onOpenExtensionModal}
           onOpenVip={onOpenVip}

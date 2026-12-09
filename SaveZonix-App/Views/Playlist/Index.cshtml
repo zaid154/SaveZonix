@@ -274,6 +274,15 @@
                     </select>
                 </div>
 
+                <div class="control-item">
+                    <label for="playlistSubtitleSelect">Subtitles / CC</label>
+                    <select id="playlistSubtitleSelect" class="studio-select sm">
+                        <option value="none" selected>None</option>
+                        <option value="en_hi">Embed English &amp; Hindi</option>
+                        <option value="all">Embed All Available</option>
+                    </select>
+                </div>
+
                 <div class="control-item checkbox-item">
                     <label class="custom-checkbox">
                         <input type="checkbox" id="chkNumberPrefix" />
@@ -281,10 +290,31 @@
                         <span class="chk-text">Number filenames (01 – Title)</span>
                     </label>
                 </div>
+
+                <div class="control-item checkbox-item">
+                    <label class="custom-checkbox" title="Save standalone .srt subtitle files beside each downloaded video">
+                        <input type="checkbox" id="chkPlaylistKeepSrt" disabled />
+                        <span class="checkmark"></span>
+                        <span class="chk-text">Keep .srt files</span>
+                    </label>
+                </div>
+
+                <div class="control-item checkbox-item">
+                    <label class="custom-checkbox" title="Automatically look up verified official 4K/8K versions on the same channel when a track maxes out below 4K">
+                        <input type="checkbox" id="chkPlaylistAutoUpgrade4K" checked />
+                        <span class="checkmark"></span>
+                        <span class="chk-text">Auto-upgrade 1080p to Official 4K/8K when available</span>
+                    </label>
+                </div>
             </div>
 
             <!-- Action Buttons -->
             <div class="batch-action-buttons">
+                <button type="button" id="btnFindOfficial4k" class="btn-studio-cta-upgrade" style="display:none;" title="Scan &lt; 2160p tracks for verified Official 4K/8K versions on the same channel">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+                    <span id="txtFindOfficial4k">Find Official 4K/8K</span>
+                    <span id="badgeUpgradeEligibleCount" class="upgrade-count-badge">0</span>
+                </button>
                 <button type="button" id="btnDownloadSelected" class="btn-studio-cta-primary">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                     <span id="txtDownloadSelected">Download Selected (0)</span>
@@ -294,6 +324,12 @@
                     <span>Download All</span>
                 </button>
             </div>
+        </div>
+
+        <div id="upgrade4kSummaryBanner" class="upgrade-summary-banner" style="display:none;">
+            <span class="upgrade-summary-icon">✨</span>
+            <span id="upgrade4kSummaryText"></span>
+            <button type="button" id="btnDismissUpgradeSummary" class="upgrade-summary-close" aria-label="Dismiss">✕</button>
         </div>
     </div>
 

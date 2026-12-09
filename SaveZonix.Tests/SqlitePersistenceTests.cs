@@ -80,4 +80,62 @@ public class SqlitePersistenceTests
             try { if (File.Exists(testDbPath)) File.Delete(testDbPath); } catch { }
         }
     }
+
+    [Fact]
+    public async Task QualityUpgradeCache_PersistsEnforces7DayTtlAndAutoCreatesMissingTable()
+    {
+        string testDbPath = Path.Combine(Path.GetTempPath(), $"savezonix_upcache_{Guid.NewGuid():N}.db");
+
+        // Pre-create a legacy DB missing QualityUpgradeCache table to test migration guard
+        using (var rawConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={testDbPath}"))
+        {
+            await rawConn.OpenAsync();
+            using var cmd = rawConn.CreateCommand();
+            cmd.CommandText = @"CREATE TABLE ""Downloads"" (""Id"" TEXT PRIMARY KEY, ""OriginalUrl"" TEXT NOT NULL, ""Title"" TEXT NOT NULL, ""FileName"" TEXT NOT NULL);";
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var services = new ServiceCollection();
+        services.AddDbContext<SaveZonixDbContext>(options => options.UseSqlite($"Data Source={testDbPath}"));
+        services.AddScoped<SqliteDownloadHistoryService>();
+        await using var provider = services.BuildServiceProvider();
+
+        try
+        {
+            var service = new SqliteDownloadHistoryService(provider);
+
+            // Cache miss initially
+            Assert.Null(await service.GetQualityUpgradeCacheAsync("orig_1080"));
+
+            // Store positive upgrade
+            await service.SaveQualityUpgradeCacheAsync("orig_1080", "upgr_4k", 2160);
+            var hit = await service.GetQualityUpgradeCacheAsync("orig_1080");
+            Assert.NotNull(hit);
+            Assert.Equal("upgr_4k", hit.UpgradedVideoId);
+            Assert.Equal(2160, hit.UpgradedMaxHeight);
+
+            // Store negative lookup too (no upgrade found)
+            await service.SaveQualityUpgradeCacheAsync("orig_no4k", null, 0);
+            var negHit = await service.GetQualityUpgradeCacheAsync("orig_no4k");
+            Assert.NotNull(negHit);
+            Assert.Null(negHit.UpgradedVideoId);
+            Assert.Equal(0, negHit.UpgradedMaxHeight);
+
+            // Expire entry older than 7 days
+            using (var scope = provider.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+                var row = await db.QualityUpgradeCache.FirstAsync(e => e.OriginalVideoId == "orig_1080");
+                row.CheckedAtUtc = DateTime.UtcNow.AddDays(-8).ToString("O");
+                await db.SaveChangesAsync();
+            }
+
+            Assert.Null(await service.GetQualityUpgradeCacheAsync("orig_1080"));
+        }
+        finally
+        {
+            try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); } catch { }
+            try { if (File.Exists(testDbPath)) File.Delete(testDbPath); } catch { }
+        }
+    }
 }

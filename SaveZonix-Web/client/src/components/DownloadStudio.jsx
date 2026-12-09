@@ -32,8 +32,20 @@ function getLocalEngineOrigin() {
   return 'http://localhost:5001';
 }
 
-export default function DownloadStudio({ user, appConfig, privateMode = false, onOpenGatekeeper, onOpenExtensionModal, onOpenVip }) {
-  const [activeTab, setActiveTab] = useState('single'); // 'single' | 'playlist' | 'history'
+export default function DownloadStudio({ user, appConfig, privateMode = false, initialTab = '', onOpenGatekeeper, onOpenExtensionModal, onOpenVip }) {
+  const resolveInitialTab = () => {
+    if (initialTab === 'playlist' || initialTab === 'history' || initialTab === 'single') return initialTab;
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/playlist-downloader' || p === '/playlist') return 'playlist';
+    }
+    return 'single';
+  };
+  const [activeTab, setActiveTab] = useState(resolveInitialTab); // 'single' | 'playlist' | 'history'
+
+  useEffect(() => {
+    setActiveTab(resolveInitialTab());
+  }, [initialTab]);
   
   // Single Downloader State
   const [url, setUrl] = useState('');
@@ -75,6 +87,35 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const socketRef = useRef(null);
+  const analyzeAbortRef = useRef(null);
+  const analyzeRetryTimerRef = useRef(null);
+  const analyzeRequestIdRef = useRef(0);
+
+  const cancelPendingAnalysis = () => {
+    analyzeRequestIdRef.current += 1;
+    if (analyzeRetryTimerRef.current) {
+      clearTimeout(analyzeRetryTimerRef.current);
+      analyzeRetryTimerRef.current = null;
+    }
+    if (analyzeAbortRef.current) {
+      try { analyzeAbortRef.current.abort('user-cancelled'); } catch {}
+      analyzeAbortRef.current = null;
+    }
+    setIsResolving(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (analyzeRetryTimerRef.current) {
+        clearTimeout(analyzeRetryTimerRef.current);
+        analyzeRetryTimerRef.current = null;
+      }
+      if (analyzeAbortRef.current) {
+        try { analyzeAbortRef.current.abort('unmount'); } catch {}
+        analyzeAbortRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     // Check if SaveZonix Local Companion Engine is running on local port 5001
@@ -292,13 +333,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
   };
 
   // Fetch download history from MongoDB
-  const fetchHistory = async () => {
+  const fetchHistory = async (searchOverride = null) => {
+    const queryTerm = typeof searchOverride === 'string' ? searchOverride : historySearch;
     setLoadingHistory(true);
     const isLocalHost = typeof window !== 'undefined' && 
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     const base = (isLocalHost && localEngineActive) ? getLocalEngineOrigin() : '';
     try {
-      const res = await fetch(`${base}/api/downloads/history?search=${encodeURIComponent(historySearch)}`, {
+      const res = await fetch(`${base}/api/downloads/history?search=${encodeURIComponent(queryTerm)}`, {
         headers: getApiHeaders(),
         credentials: 'include'
       });
@@ -372,6 +414,18 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const cleanTarget = sanitized.url;
     if (!cleanTarget) return;
 
+    // Cancel any in-flight request or scheduled retry before starting a fresh analysis
+    cancelPendingAnalysis();
+    const requestId = analyzeRequestIdRef.current;
+    const controller = new AbortController();
+    analyzeAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      try { controller.abort('timeout'); } catch {}
+    }, 55000);
+    let scheduledRetry = false;
+
     const effectivePermissionConfirmed = confirmedOverride !== null ? Boolean(confirmedOverride) : Boolean(userPermittedConfirmed);
     setIsResolving(true);
     setErrorMsg('');
@@ -384,6 +438,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
     const localOrigin = getLocalEngineOrigin();
     let base = getApiBase(engineBase);
 
+    const isStaleOrCancelled = () =>
+      requestId !== analyzeRequestIdRef.current || (controller.signal.aborted && !timedOut);
+
     try {
       let res;
       try {
@@ -392,9 +449,10 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
           headers: getApiHeaders(),
           credentials: 'include',
           body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
-          signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(55000) : undefined
+          signal: controller.signal
         });
       } catch (cloudErr) {
+        if (isStaleOrCancelled()) return;
         if (isLocalHost) {
           try {
             res = await fetch(`${localOrigin}/api/downloads/resolve`, {
@@ -402,7 +460,7 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
               headers: getApiHeaders(),
               credentials: 'include',
               body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
-              signal: AbortSignal.timeout(5000)
+              signal: controller.signal
             });
             if (res.ok) {
               base = localOrigin;
@@ -410,10 +468,14 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
             }
           } catch {}
         }
+        if (isStaleOrCancelled()) return;
         if (!res) throw cloudErr;
       }
 
+      if (isStaleOrCancelled()) return;
       const data = await safeJsonParse(res);
+      if (isStaleOrCancelled()) return;
+
       if (data.success) {
         setPendingAutoDownload(false);
         setResolvedMedia(data);
@@ -423,7 +485,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         }
         if (autoStart) {
           setTimeout(() => {
-            handleStartDownload(cleanTarget, topQuality, base, 0, effectivePermissionConfirmed);
+            if (requestId === analyzeRequestIdRef.current) {
+              handleStartDownload(cleanTarget, topQuality, base, 0, effectivePermissionConfirmed);
+            }
           }, 350);
         }
       } else if (data.code === 'CONTENT_PERMISSION_REQUIRED') {
@@ -439,9 +503,11 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
               headers: getApiHeaders(),
               credentials: 'include',
               body: JSON.stringify({ url: cleanTarget, userPermittedConfirmed: effectivePermissionConfirmed }),
-              signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined
+              signal: controller.signal
             });
+            if (isStaleOrCancelled()) return;
             const localData = await safeJsonParse(localRes);
+            if (isStaleOrCancelled()) return;
             if (localData.success) {
               setPendingAutoDownload(false);
               setResolvedMedia(localData);
@@ -452,13 +518,16 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
               }
               if (autoStart) {
                 setTimeout(() => {
-                  handleStartDownload(cleanTarget, topQuality, localOrigin, 0, effectivePermissionConfirmed);
+                  if (requestId === analyzeRequestIdRef.current) {
+                    handleStartDownload(cleanTarget, topQuality, localOrigin, 0, effectivePermissionConfirmed);
+                  }
                 }, 350);
               }
               return;
             }
           } catch {}
         }
+        if (isStaleOrCancelled()) return;
 
         const msgLower = (data.message || '').toLowerCase();
         if (msgLower.includes('incomplete') || msgLower.includes('must be 11')) {
@@ -472,14 +541,19 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         }
       }
     } catch (err) {
+      if (isStaleOrCancelled()) return;
       const errLower = (err?.message || '').toLowerCase();
-      const isTimeout = err.name === 'AbortError' || errLower.includes('timeout') || errLower.includes('aborted');
+      const isTimeout = timedOut || (err.name === 'AbortError' && controller.signal.reason === 'timeout') || errLower.includes('timeout');
 
       // Auto-retry once if server was sleeping on Render
       if (isTimeout && retryCount < 1) {
+        scheduledRetry = true;
         setErrorMsg('⏳ Cloud server is waking up from sleep mode (Render free tier takes ~30s on first load). Retrying now...');
-        setTimeout(() => {
-          resolveSingleUrl(targetUrl, autoStart, engineBase, retryCount + 1);
+        analyzeRetryTimerRef.current = setTimeout(() => {
+          analyzeRetryTimerRef.current = null;
+          if (requestId === analyzeRequestIdRef.current) {
+            resolveSingleUrl(targetUrl, autoStart, engineBase, retryCount + 1, confirmedOverride);
+          }
         }, 2000);
         return;
       }
@@ -496,7 +570,13 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
         setErrorMsg('Unable to resolve media. Please check the URL and try again.');
       }
     } finally {
-      setIsResolving(false);
+      clearTimeout(timeoutId);
+      if (analyzeAbortRef.current === controller) {
+        analyzeAbortRef.current = null;
+      }
+      if (!scheduledRetry && requestId === analyzeRequestIdRef.current) {
+        setIsResolving(false);
+      }
     }
   };
 
@@ -1047,7 +1127,18 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                 type="text"
                 placeholder="Paste YouTube video or Shorts URL here..."
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  setUrl(nextUrl);
+                  if (isResolving || analyzeAbortRef.current || analyzeRetryTimerRef.current) {
+                    cancelPendingAnalysis();
+                  }
+                  if (resolvedMedia) setResolvedMedia(null);
+                  if (completedTask) setCompletedTask(null);
+                  if (errorMsg) setErrorMsg('');
+                  if (permissionBlocked) setPermissionBlocked(false);
+                  if (pendingAutoDownload) setPendingAutoDownload(false);
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && resolveSingleUrl()}
                 className="sz-clean-input"
               />
@@ -1064,7 +1155,15 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                 {url && (
                   <button
                     type="button"
-                    onClick={() => { setUrl(''); setErrorMsg(''); }}
+                    onClick={() => {
+                      cancelPendingAnalysis();
+                      setUrl('');
+                      setResolvedMedia(null);
+                      setCompletedTask(null);
+                      setErrorMsg('');
+                      setPermissionBlocked(false);
+                      setPendingAutoDownload(false);
+                    }}
                     className="sz-action-clear-btn"
                     title="Clear input"
                   >
@@ -1463,7 +1562,17 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                       style={{ width: '18px', height: '18px', cursor: 'pointer' }}
                     />
                     <span style={{ color: '#9ca3af', fontWeight: 600, width: '30px' }}>#{v.index}</span>
-                    <img src={v.thumbnailUrl} alt={v.title} style={{ width: '70px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} />
+                    <img
+                      src={v.thumbnailUrl || (v.videoId ? `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg` : '')}
+                      alt={v.title}
+                      onError={(e) => {
+                        if (v.videoId && !e.currentTarget.dataset.fallbackApplied) {
+                          e.currentTarget.dataset.fallbackApplied = '1';
+                          e.currentTarget.src = `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+                        }
+                      }}
+                      style={{ width: '70px', height: '40px', objectFit: 'cover', borderRadius: '4px' }}
+                    />
                     <div style={{ flex: 1 }}>
                       <h4 style={{ color: '#fff', fontSize: '0.95rem', fontWeight: 600 }}>{v.title}</h4>
                       <p style={{ color: '#9ca3af', fontSize: '0.8rem' }}>{v.author} • {v.formattedDuration}</p>
@@ -1522,8 +1631,9 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, o
                 placeholder="Search history..."
                 value={historySearch}
                 onChange={(e) => {
-                  setHistorySearch(e.target.value);
-                  fetchHistory();
+                  const nextSearch = e.target.value;
+                  setHistorySearch(nextSearch);
+                  fetchHistory(nextSearch);
                 }}
                 style={{
                   width: '100%',

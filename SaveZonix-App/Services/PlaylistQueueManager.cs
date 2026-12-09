@@ -600,6 +600,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             QueuedCount = histories.Count,
             Status = "Downloading",
             OutputFolder = retryFolder,
+            AutoUpgradeOfficial4K = Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality(first.Quality),
             Cts = new CancellationTokenSource(),
             Items = histories.Select((h, idx) =>
             {
@@ -725,6 +726,11 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             }
         }
 
+        var subtitlePref = MediaHelper.ParseSubtitleSelection(request.SubtitleMode);
+        string resolvedSubtitleMode = subtitlePref.Enabled ? request.SubtitleMode!.Trim() : "none";
+        bool autoUpgradeEnabled = request.AutoUpgradeOfficial4K &&
+            Zonix.Core.Extractors.YouTubeExtractor.IsAutoUpgradeEligibleQuality(request.Quality);
+
         var job = new PlaylistBatchJobState
         {
             JobId = jobId,
@@ -741,6 +747,9 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             FailedCount = 0,
             Status = "Downloading",
             OutputFolder = playlistFolder,
+            SubtitleMode = resolvedSubtitleMode,
+            KeepExternalSubtitles = request.KeepExternalSubtitles,
+            AutoUpgradeOfficial4K = autoUpgradeEnabled,
             Items = items,
             Cts = cts
         };
@@ -958,6 +967,10 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
                     int resolvedVideoHeight = 0;
                     string resolvedAudioCodecLabel = item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase) ? "AAC" : "MP3";
+                    var downloadedSubs = new List<MediaHelper.SubtitleTrackInput>();
+                    bool wasUpgradedToOfficialHigherRes = false;
+                    int originalManifestMaxHeight = 0;
+                    string effectiveVideoId = item.VideoId;
                     if (isAudioOnly)
                     {
                         bool isM4a = item.Format.Equals("M4A", StringComparison.OrdinalIgnoreCase);
@@ -1064,18 +1077,49 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                 .FirstOrDefault();
                         }
 
-                        int? parsedTargetHeight = item.Quality.Trim().ToUpperInvariant() switch
+                        int? parsedTargetHeight = Zonix.Core.Extractors.YouTubeExtractor.ParseRequestedVideoHeight(item.Quality);
+                        originalManifestMaxHeight = allVideoStreams
+                            .Select(s => s.VideoQuality.MaxHeight)
+                            .DefaultIfEmpty(0)
+                            .Max();
+
+                        if (job.AutoUpgradeOfficial4K &&
+                            (parsedTargetHeight == null || parsedTargetHeight >= 2160) &&
+                            originalManifestMaxHeight > 0 &&
+                            originalManifestMaxHeight < 2160)
                         {
-                            "BEST" or "HIGHEST" or "AUTO" => null,
-                            "8K" or "4320P" or "4320" => 4320,
-                            "4K" or "2160P" or "2160" => 2160,
-                            "2K" or "1440P" or "1440" => 1440,
-                            "1080P" or "1080" => 1080,
-                            "720P" or "720" => 720,
-                            "480P" or "480" => 480,
-                            "360P" or "360" => 360,
-                            _ => int.TryParse(System.Text.RegularExpressions.Regex.Match(item.Quality ?? "", @"\d+").Value, out var qh) ? qh : null
-                        };
+                            item.Status = "🔍 Checking for Official 4K/8K Version...";
+                            try
+                            {
+                                var origVideo = await GetVideoMetadataWithRetryAsync(item.VideoId, ct);
+                                using var upgradeScope = _scopeFactory.CreateScope();
+                                var upgradeHistorySvc = upgradeScope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
+                                var upgrade = await Zonix.Core.Extractors.YouTubeExtractor.TryResolveOfficialUpgradeAsync(
+                                    _youtubeClient,
+                                    origVideo,
+                                    originalManifestMaxHeight,
+                                    upgradeHistorySvc,
+                                    ct);
+
+                                if (upgrade != null)
+                                {
+                                    manifest = upgrade.UpgradedManifest;
+                                    allVideoStreams = manifest.GetVideoStreams().ToList();
+                                    effectiveVideoId = upgrade.UpgradedVideo.Id.Value;
+                                    wasUpgradedToOfficialHigherRes = true;
+                                    string tierLabel = upgrade.UpgradedMaxHeight >= 4320 ? "8K (4320p)" : "4K (2160p)";
+                                    item.Status = $"✨ Upgraded to Official {tierLabel} • Preparing Streams...";
+                                }
+                            }
+                            catch (OperationCanceledException) when (ct.IsCancellationRequested || batchToken.IsCancellationRequested || item.Cts?.IsCancellationRequested == true)
+                            {
+                                throw;
+                            }
+                            catch (Exception upgradeEx)
+                            {
+                                Console.WriteLine($"[Playlist Official Upgrade Notice] Skipped for {item.VideoId}: {upgradeEx.Message}");
+                            }
+                        }
 
                         IVideoStreamInfo? videoStream = SelectBestMatchingVideo(parsedTargetHeight)
                             ?? manifest.GetMuxedStreams().OrderByDescending(s => s.VideoQuality).ThenByDescending(s => s.Bitrate).FirstOrDefault();
@@ -1089,6 +1133,16 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                         item.ResolvedQuality = MediaHelper.FormatShortResolutionBadge(resolvedVideoHeight, videoStream.VideoQuality.Label);
                         item.ResolvedCodec = MediaHelper.NormalizeVideoCodecName(videoStream.VideoCodec);
                         resolvedAudioCodecLabel = preferWebM ? "Opus" : "AAC";
+
+                        var subPref = MediaHelper.ParseSubtitleSelection(job.SubtitleMode);
+                        var subtitleDownloadTask = subPref.Enabled
+                            ? Zonix.Core.Extractors.YouTubeExtractor.DownloadSubtitlesAsSrtAsync(
+                                _youtubeClient,
+                                effectiveVideoId,
+                                job.SubtitleMode,
+                                Path.Combine(tempDirectory, "subs"),
+                                ct)
+                            : Task.FromResult(new List<MediaHelper.SubtitleTrackInput>());
 
                         if (videoStream is MuxedStreamInfo muxed && (!preferWebM || muxed.Container == Container.WebM))
                         {
@@ -1123,7 +1177,26 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                 }
                             });
 
-                            await DownloadStreamParallelAsync(muxed, tempOutput, muxProgress, ct, turboChunks: 16);
+                            string tempMuxRaw = Path.Combine(tempDirectory, "muxed_raw" + ext);
+                            await Task.WhenAll(
+                                DownloadStreamParallelAsync(muxed, tempMuxRaw, muxProgress, ct, turboChunks: 16),
+                                subtitleDownloadTask);
+                            downloadedSubs = await subtitleDownloadTask;
+
+                            if (downloadedSubs.Count > 0 && !preferWebM)
+                            {
+                                item.Status = $"Embedding {downloadedSubs.Count} Subtitle(s)...";
+                                item.Percentage = 95;
+                                if (!await MediaHelper.EmbedSubtitlesAsync(tempMuxRaw, downloadedSubs, tempOutput, ct) ||
+                                    !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
+                                {
+                                    File.Move(tempMuxRaw, tempOutput, true);
+                                }
+                            }
+                            else
+                            {
+                                File.Move(tempMuxRaw, tempOutput, true);
+                            }
                         }
                         else
                         {
@@ -1196,17 +1269,30 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                 ? DownloadStreamParallelAsync(audioStream, tempAudioRaw, audioProgress, ct, turboChunks: 8)
                                 : Task.CompletedTask;
 
-                            await Task.WhenAll(videoTask, audioTask);
+                            await Task.WhenAll(videoTask, audioTask, subtitleDownloadTask);
+                            downloadedSubs = await subtitleDownloadTask;
 
                             if (audioStream != null && !(videoStream is MuxedStreamInfo))
                             {
-                                item.Status = "⚡ Combining Video + Audio (Instant Stream Copy)...";
+                                item.Status = downloadedSubs.Count > 0
+                                    ? $"⚡ Combining Video + Audio + {downloadedSubs.Count} Subtitle(s)..."
+                                    : "⚡ Combining Video + Audio (Instant Stream Copy)...";
                                 item.Percentage = 93;
 
-                                bool muxSuccess = await MuxVideoAndAudioAsync(tempVideoRaw, tempAudioRaw, tempOutput);
+                                bool muxSuccess = await MuxVideoAndAudioAsync(tempVideoRaw, tempAudioRaw, tempOutput, downloadedSubs, ct);
                                 if (!muxSuccess || !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
                                 {
                                     throw new InvalidOperationException("Muxing audio and video tracks failed.");
+                                }
+                            }
+                            else if (downloadedSubs.Count > 0 && !preferWebM)
+                            {
+                                item.Status = $"Embedding {downloadedSubs.Count} Subtitle(s)...";
+                                item.Percentage = 94;
+                                if (!await MediaHelper.EmbedSubtitlesAsync(tempVideoRaw, downloadedSubs, tempOutput, ct) ||
+                                    !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
+                                {
+                                    File.Move(tempVideoRaw, tempOutput, true);
                                 }
                             }
                             else
@@ -1226,6 +1312,11 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
                     string finalDestination = GetAvailableUniqueFilePath(targetFolder, outFileName);
                     File.Move(tempOutput, finalDestination, true);
+
+                    if (!isAudioOnly && downloadedSubs.Count > 0 && (job.KeepExternalSubtitles || item.Format.Equals("WebM", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        MediaHelper.SaveExternalSubtitlesAlongsideVideo(finalDestination, downloadedSubs);
+                    }
 
                     item.OutputPath = finalDestination;
                     item.Percentage = 100;
@@ -1279,15 +1370,21 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                 string resolvedDbCodec = !string.IsNullOrWhiteSpace(item.ResolvedCodec)
                                     ? (isAudioOnly ? item.ResolvedCodec : $"{item.ResolvedCodec} / {resolvedAudioCodecLabel}")
                                     : "H.264 / AAC";
-                                string avSummary = !string.IsNullOrWhiteSpace(resolvedDbQuality) && !string.IsNullOrWhiteSpace(resolvedDbCodec)
-                                    ? $"{item.SubId} • {resolvedDbQuality} • {resolvedDbCodec} • {item.Format}"
-                                    : $"{item.SubId} • {item.Quality} • {item.Format}";
+                                string upgradedTierLabel = resolvedVideoHeight >= 4320 ? "8K (4320p)" : "4K (2160p)";
+                                string avSummary = (!isAudioOnly && wasUpgradedToOfficialHigherRes)
+                                    ? $"Upgraded to Official {upgradedTierLabel} • {resolvedDbCodec}"
+                                    : (!string.IsNullOrWhiteSpace(resolvedDbQuality) && !string.IsNullOrWhiteSpace(resolvedDbCodec)
+                                        ? $"{item.SubId} • {resolvedDbQuality} • {resolvedDbCodec} • {item.Format}"
+                                        : $"{item.SubId} • {item.Quality} • {item.Format}");
+                                string validDetails = (!isAudioOnly && wasUpgradedToOfficialHigherRes)
+                                    ? $"{item.SubId} upgraded from {originalManifestMaxHeight}p ({item.VideoId}) to {effectiveVideoId} ({resolvedDbQuality}) and verified on disk"
+                                    : $"{item.SubId} saved and verified on disk";
                                 double probedDur = (probedMedia != null && probedMedia.ProbedDurationSeconds > 0)
                                     ? probedMedia.ProbedDurationSeconds
                                     : item.DurationSeconds;
                                 await historyService.MarkCompletedWithValidationAsync(
                                     item.TaskId, finalSize, avgSpeed, item.PeakSpeedMBps > 0 ? item.PeakSpeedMBps : avgSpeed, totalSeconds,
-                                    "Passed", $"{item.SubId} saved and verified on disk", probedDur, avSummary,
+                                    "Passed", validDetails, probedDur, avSummary,
                                     resolvedDbQuality, resolvedDbCodec);
                             }
                             catch { }
@@ -1739,8 +1836,13 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
     private static string GetFfmpegPath() => MediaHelper.GetFfmpegPath();
 
-    private static Task<bool> MuxVideoAndAudioAsync(string videoPath, string audioPath, string outputPath) =>
-        MediaHelper.MuxVideoAndAudioAsync(videoPath, audioPath, outputPath);
+    private static Task<bool> MuxVideoAndAudioAsync(
+        string videoPath,
+        string audioPath,
+        string outputPath,
+        IReadOnlyList<MediaHelper.SubtitleTrackInput>? subtitles = null,
+        CancellationToken ct = default) =>
+        MediaHelper.MuxVideoAndAudioAsync(videoPath, audioPath, outputPath, subtitles, ct);
 
     private static Task<bool> ExtractAudioAsync(string inputVideoPath, string outputAudioPath, string bitrate = "320k", string format = "mp3") =>
         MediaHelper.ExtractAudioAsync(inputVideoPath, outputAudioPath, bitrate, format);

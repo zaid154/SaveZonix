@@ -393,6 +393,9 @@ public class EngineAndIntegrationTests
         Assert.Contains("256-Thread Engine", homeHtml);
         Assert.Contains("engine-specs-grid", homeHtml);
         Assert.Contains("navActiveDownloadsBadge", homeHtml);
+        Assert.Contains("id=\"subtitleSelect\"", homeHtml);
+        Assert.Contains("id=\"chkKeepExternalSrt\"", homeHtml);
+        Assert.Contains("id=\"chkAutoUpgrade4K\"", homeHtml);
 
         var playlistRes = await client.GetAsync("/playlist");
         Assert.Equal(HttpStatusCode.OK, playlistRes.StatusCode);
@@ -400,6 +403,39 @@ public class EngineAndIntegrationTests
         Assert.Contains("8K Ultra HD (4320p)", playlistHtml);
         Assert.Contains("id=\"btnOpenGlobalFolder\"", playlistHtml);
         Assert.Contains("href=\"/Account/Downloads\"", playlistHtml);
+        Assert.Contains("id=\"playlistSubtitleSelect\"", playlistHtml);
+        Assert.Contains("id=\"chkPlaylistKeepSrt\"", playlistHtml);
+        Assert.Contains("id=\"chkPlaylistAutoUpgrade4K\"", playlistHtml);
+        Assert.Contains("id=\"btnFindOfficial4k\"", playlistHtml);
+        Assert.Contains("id=\"badgeUpgradeEligibleCount\"", playlistHtml);
+        Assert.Contains("id=\"upgrade4kSummaryBanner\"", playlistHtml);
+
+        var emptyUpgradeRes = await client.PostAsJsonAsync("/api/playlist/upgrade-4k", new { tracks = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.BadRequest, emptyUpgradeRes.StatusCode);
+
+        var overLimitTracks = Enumerable.Range(1, 51).Select(i => new { videoId = $"vid{i:D8}" }).ToArray();
+        var limitUpgradeRes = await client.PostAsJsonAsync("/api/playlist/upgrade-4k", new { tracks = overLimitTracks });
+        Assert.Equal(HttpStatusCode.BadRequest, limitUpgradeRes.StatusCode);
+
+        using var badOriginReq = new HttpRequestMessage(HttpMethod.Post, "/api/playlist/upgrade-4k")
+        {
+            Content = JsonContent.Create(new { tracks = new[] { new { videoId = "dQw4w9WgXcQ", originalMaxHeight = 2160 } } })
+        };
+        badOriginReq.Headers.Add("Origin", "https://attacker.example");
+        var badOriginRes = await client.SendAsync(badOriginReq);
+        Assert.Equal(HttpStatusCode.Forbidden, badOriginRes.StatusCode);
+
+        var already4kUpgradeRes = await client.PostAsJsonAsync("/api/playlist/upgrade-4k", new
+        {
+            tracks = new[]
+            {
+                new { videoId = "dQw4w9WgXcQ", title = "Sample 4K", channelId = "UCtest", channelTitle = "Test", durationSeconds = 212, originalMaxHeight = 2160 }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, already4kUpgradeRes.StatusCode);
+        string already4kJson = await already4kUpgradeRes.Content.ReadAsStringAsync();
+        Assert.Contains("\"upgradedCount\":0", already4kJson);
+        Assert.Contains("\"scannedCount\":1", already4kJson);
 
         var downloadsRes = await client.GetAsync("/Account/Downloads");
         Assert.Equal(HttpStatusCode.OK, downloadsRes.StatusCode);

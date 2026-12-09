@@ -27,50 +27,66 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
 
     private readonly IServiceProvider _serviceProvider;
     private static readonly Lock _initLock = new();
-    private static volatile bool _schemaInitialized;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _initializedDbs = new(StringComparer.OrdinalIgnoreCase);
 
     public SqliteDownloadHistoryService(IServiceProvider serviceProvider, IConfiguration? config = null)
     {
         _serviceProvider = serviceProvider;
     }
 
+    private static string GetDbCacheKey(SaveZonixDbContext db)
+    {
+        try
+        {
+            string? conn = db.Database.GetConnectionString();
+            if (!string.IsNullOrWhiteSpace(conn)) return conn.Trim();
+        }
+        catch { }
+        return "__default__";
+    }
+
     public static async Task InitializeDatabaseAsync(IServiceProvider serviceProvider)
     {
-        if (_schemaInitialized) return;
-
         using var scope = serviceProvider.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+        string dbKey = GetDbCacheKey(db);
+        if (_initializedDbs.ContainsKey(dbKey)) return;
+
         await db.Database.EnsureCreatedAsync();
         SaveZonixDbContext.ConfigureWalMode(db);
         EnsureLocalUsersTable(db);
+        EnsureQualityUpgradeCacheTable(db);
 
         if (!await db.Downloads.AnyAsync())
         {
             await MigrateLegacyJsonHistoryAsync(db);
         }
 
-        _schemaInitialized = true;
+        _initializedDbs[dbKey] = true;
     }
 
     private void EnsureInitializedSync()
     {
-        if (_schemaInitialized) return;
+        using var checkScope = _serviceProvider.CreateScope();
+        var checkDb = checkScope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+        string dbKey = GetDbCacheKey(checkDb);
+        if (_initializedDbs.ContainsKey(dbKey)) return;
+
         lock (_initLock)
         {
-            if (_schemaInitialized) return;
+            if (_initializedDbs.ContainsKey(dbKey)) return;
             try
             {
-                using var scope = _serviceProvider.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
-                db.Database.EnsureCreated();
-                SaveZonixDbContext.ConfigureWalMode(db);
-                EnsureLocalUsersTable(db);
+                checkDb.Database.EnsureCreated();
+                SaveZonixDbContext.ConfigureWalMode(checkDb);
+                EnsureLocalUsersTable(checkDb);
+                EnsureQualityUpgradeCacheTable(checkDb);
 
-                if (!db.Downloads.Any())
+                if (!checkDb.Downloads.Any())
                 {
-                    MigrateLegacyJsonHistoryAsync(db).GetAwaiter().GetResult();
+                    MigrateLegacyJsonHistoryAsync(checkDb).GetAwaiter().GetResult();
                 }
-                _schemaInitialized = true;
+                _initializedDbs[dbKey] = true;
             }
             catch (Exception ex)
             {
@@ -103,6 +119,22 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
                     ""UpdatedAt"" TEXT NOT NULL
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS ""IX_LocalUsers_Email"" ON ""LocalUsers"" (""Email"");
+            ");
+        }
+        catch { }
+    }
+
+    private static void EnsureQualityUpgradeCacheTable(SaveZonixDbContext db)
+    {
+        try
+        {
+            db.Database.ExecuteSqlRaw(@"
+                CREATE TABLE IF NOT EXISTS ""QualityUpgradeCache"" (
+                    ""OriginalVideoId"" TEXT NOT NULL CONSTRAINT ""PK_QualityUpgradeCache"" PRIMARY KEY,
+                    ""UpgradedVideoId"" TEXT NULL,
+                    ""UpgradedMaxHeight"" INTEGER NOT NULL DEFAULT 0,
+                    ""CheckedAtUtc"" TEXT NOT NULL
+                );
             ");
         }
         catch { }
@@ -616,4 +648,92 @@ public class SqliteDownloadHistoryService : IDownloadHistoryService
 
     private static string EscapeLike(string value) =>
         value.Replace("%", "\\%").Replace("_", "\\_");
+
+    public async Task<QualityUpgradeCacheEntry?> GetQualityUpgradeCacheAsync(string originalVideoId, TimeSpan? maxAge = null)
+    {
+        if (string.IsNullOrWhiteSpace(originalVideoId)) return null;
+        EnsureInitializedSync();
+
+        string key = originalVideoId.Trim();
+        TimeSpan ttl = maxAge ?? TimeSpan.FromDays(7);
+
+        try
+        {
+            using var scope = _serviceProvider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+            var entry = await db.QualityUpgradeCache
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.OriginalVideoId == key);
+
+            if (entry == null) return null;
+
+            if (!DateTime.TryParse(
+                    entry.CheckedAtUtc,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind,
+                    out var checkedAt))
+            {
+                return null;
+            }
+
+            if (DateTime.UtcNow - checkedAt.ToUniversalTime() > ttl)
+                return null;
+
+            return entry;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[QualityUpgradeCache Read Notice] {ex.Message}");
+            return null;
+        }
+    }
+
+    public async Task SaveQualityUpgradeCacheAsync(string originalVideoId, string? upgradedVideoId, int upgradedMaxHeight)
+    {
+        if (string.IsNullOrWhiteSpace(originalVideoId)) return;
+        EnsureInitializedSync();
+
+        string key = originalVideoId.Trim();
+        string? normalizedTarget = string.IsNullOrWhiteSpace(upgradedVideoId) ? null : upgradedVideoId.Trim();
+        string nowIso = DateTime.UtcNow.ToString("O");
+
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                using var scope = _serviceProvider.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+
+                var existing = await db.QualityUpgradeCache.FirstOrDefaultAsync(e => e.OriginalVideoId == key);
+                if (existing == null)
+                {
+                    db.QualityUpgradeCache.Add(new QualityUpgradeCacheEntry
+                    {
+                        OriginalVideoId = key,
+                        UpgradedVideoId = normalizedTarget,
+                        UpgradedMaxHeight = Math.Max(0, upgradedMaxHeight),
+                        CheckedAtUtc = nowIso
+                    });
+                }
+                else
+                {
+                    existing.UpgradedVideoId = normalizedTarget;
+                    existing.UpgradedMaxHeight = Math.Max(0, upgradedMaxHeight);
+                    existing.CheckedAtUtc = nowIso;
+                }
+
+                await SaveChangesWithRetryAsync(db);
+                return;
+            }
+            catch (DbUpdateException) when (attempt < 2)
+            {
+                await Task.Delay(35 * (attempt + 1));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[QualityUpgradeCache Write Notice] {ex.Message}");
+                return;
+            }
+        }
+    }
 }

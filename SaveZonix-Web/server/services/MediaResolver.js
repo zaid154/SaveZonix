@@ -777,11 +777,16 @@ class MediaResolver {
                 ? info.videoDetails.thumbnails[info.videoDetails.thumbnails.length - 1].url
                 : (vidId ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg` : '');
 
-            const pickBestAudio = () =>
-                formats.find(f => !f.hasVideo && f.hasAudio && f.mimeType?.includes('audio/mp4') && f.url)
-                || this._safeChooseFormat(formats, { quality: 'highestaudio' })
-                || formats.find(f => f.url && f.hasAudio)
-                || formats[0];
+            const pickBestAudio = () => {
+                const audioWithBitrate = formats
+                    .filter(f => f.url && f.hasAudio && !f.hasVideo)
+                    .sort((a, b) => (Number(b.audioBitrate) || 0) - (Number(a.audioBitrate) || 0));
+                return audioWithBitrate.find(f => f.mimeType?.includes('audio/mp4'))
+                    || audioWithBitrate[0]
+                    || this._safeChooseFormat(formats, { quality: 'highestaudio' })
+                    || formats.find(f => f.url && f.hasAudio)
+                    || formats[0];
+            };
 
             if (quality.toUpperCase() === 'MP3' || quality.toUpperCase() === 'AUDIO') {
                 const audio = pickBestAudio();
@@ -796,14 +801,35 @@ class MediaResolver {
                 };
             }
 
-            const targetLabel = quality.toLowerCase().replace('p', '');
+            const rawQuality = String(quality || '').toLowerCase().trim();
+            const qualityAliasMap = {
+                '8k': '4320',
+                '4k': '2160',
+                '2k': '1440',
+                'fhd': '1080',
+                'hd': '720'
+            };
+            const targetLabel = (qualityAliasMap[rawQuality] || rawQuality).replace('p', '');
+            const targetHeight = parseInt(targetLabel, 10) || 0;
+            const parseFormatHeight = (label) => {
+                const m = String(label || '').match(/(\d{3,4})p/i);
+                return m ? parseInt(m[1], 10) : 0;
+            };
+            const matchesTargetQuality = (label) => {
+                if (!label || !targetLabel) return false;
+                if (targetHeight > 0) return parseFormatHeight(label) === targetHeight;
+                return String(label).toLowerCase().trim().startsWith(targetLabel);
+            };
+            const byHeightAndBitrateDesc = (a, b) => {
+                const hDiff = parseFormatHeight(b.qualityLabel) - parseFormatHeight(a.qualityLabel);
+                if (hDiff !== 0) return hDiff;
+                return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
+            };
 
             // Priority 1: Combined format (video+audio in one stream) matching requested quality
-            const combinedFormat = formats.find(f =>
-                f.qualityLabel &&
-                f.qualityLabel.toLowerCase().includes(targetLabel) &&
-                f.hasAudio && f.hasVideo && f.url
-            );
+            const combinedFormat = formats
+                .filter(f => matchesTargetQuality(f.qualityLabel) && f.hasAudio && f.hasVideo && f.url)
+                .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
 
             if (combinedFormat) {
                 return {
@@ -818,13 +844,19 @@ class MediaResolver {
                 };
             }
 
-            // Priority 2: Separate video stream (prefer H.264/MP4 for instant muxing) + audio stream
-            const matchingByQuality = formats.filter(f => f.qualityLabel && f.qualityLabel.toLowerCase().includes(targetLabel) && f.url && f.hasVideo);
-            const video = matchingByQuality.find(f => f.mimeType?.includes('video/mp4') && f.mimeType?.includes('avc1'))
-                       || matchingByQuality.find(f => f.mimeType?.includes('video/mp4'))
-                       || matchingByQuality[0]
-                       || formats.find(f => f.url && f.hasVideo && f.mimeType?.includes('video/mp4'))
-                       || formats.find(f => f.url && f.hasVideo)
+            // Priority 2: Separate video stream ordered by bitrate descending (2K/4K/8K prefer highest bitrate e.g. VP9 over lower-bitrate AV1)
+            const matchingByQuality = formats
+                .filter(f => matchesTargetQuality(f.qualityLabel) && f.url && f.hasVideo)
+                .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+            const fallbackVideo = formats
+                .filter(f => f.url && f.hasVideo)
+                .sort(byHeightAndBitrateDesc)[0];
+            const video = (targetHeight >= 1440
+                ? matchingByQuality[0]
+                : (matchingByQuality.find(f => f.mimeType?.includes('video/mp4') && f.mimeType?.includes('avc1'))
+                    || matchingByQuality.find(f => f.mimeType?.includes('video/mp4'))
+                    || matchingByQuality[0]))
+                       || fallbackVideo
                        || this._safeChooseFormat(formats, { quality: 'highestvideo' })
                        || formats[0];
             const audio = video?.hasAudio ? null : pickBestAudio();

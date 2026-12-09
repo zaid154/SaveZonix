@@ -13,6 +13,7 @@ public class SaveZonixDbContext : DbContext
     public DbSet<AdminSetting> AdminSettings { get; set; } = null!;
     public DbSet<AuditLog> AuditLogs { get; set; } = null!;
     public DbSet<LocalUser> LocalUsers { get; set; } = null!;
+    public DbSet<QualityUpgradeCacheEntry> QualityUpgradeCache { get; set; } = null!;
 
     public SaveZonixDbContext(DbContextOptions<SaveZonixDbContext> options) : base(options)
     {
@@ -83,6 +84,12 @@ public class SaveZonixDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.Email).IsUnique();
+        });
+
+        modelBuilder.Entity<QualityUpgradeCacheEntry>(entity =>
+        {
+            entity.ToTable("QualityUpgradeCache");
+            entity.HasKey(e => e.OriginalVideoId);
         });
     }
 }

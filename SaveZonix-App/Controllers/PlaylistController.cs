@@ -10,6 +10,7 @@ using MongoDB.Driver;
 using SaveZonix.Core;
 using SaveZonix.Models;
 using SaveZonix.Services;
+using StreamHelper.Services;
 using Zonix.Core;
 
 namespace Zonix.Controllers;
@@ -19,12 +20,18 @@ public class PlaylistController : Controller
     private readonly IYouTubePlaylistService _playlistService;
     private readonly IPlaylistQueueManager _queueManager;
     private readonly IMongoCollection<BsonDocument>? _usersCollection;
+    private readonly IDownloadHistoryService? _historyService;
 
-    public PlaylistController(IYouTubePlaylistService playlistService, IPlaylistQueueManager queueManager, IMongoDatabase? mongoDb = null)
+    public PlaylistController(
+        IYouTubePlaylistService playlistService,
+        IPlaylistQueueManager queueManager,
+        IMongoDatabase? mongoDb = null,
+        IDownloadHistoryService? historyService = null)
     {
         _playlistService = playlistService;
         _queueManager = queueManager;
         _usersCollection = mongoDb?.GetCollection<BsonDocument>("users");
+        _historyService = historyService;
     }
 
     [HttpGet("/playlist")]
@@ -195,6 +202,25 @@ public class PlaylistController : Controller
         catch { }
 
         return Ok(new { success = true, videoId = req.VideoId, resolutions, formattedDuration, durationSeconds });
+    }
+
+    [HttpPost("/api/playlist/upgrade-4k")]
+    public async Task<IActionResult> UpgradeTracksToOfficial4K([FromBody] PlaylistUpgradeRequest? req, CancellationToken ct)
+    {
+        if (!IsTrustedOrigin()) return Forbid();
+
+        if (req?.Tracks == null || req.Tracks.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "At least one track is required to scan for official 4K/8K versions." });
+        }
+
+        if (req.Tracks.Count > 50)
+        {
+            return BadRequest(new { success = false, message = "Scan batches are limited to 50 tracks per request." });
+        }
+
+        var response = await _playlistService.UpgradeTracksToOfficial4KAsync(req, _historyService, ct);
+        return Ok(response);
     }
 
     [HttpPost("/api/playlist/download-batch")]

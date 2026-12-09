@@ -29,5 +29,7 @@ public interface IDownloadHistoryService
     Task<DownloadHistory?> GetDownloadByIdAsync(string id);
     Task<bool> DeleteDownloadAsync(string id, string? userId = null);
     Task<bool> ClearAllDownloadsAsync(string? userId = null);
+    Task<QualityUpgradeCacheEntry?> GetQualityUpgradeCacheAsync(string originalVideoId, TimeSpan? maxAge = null);
+    Task SaveQualityUpgradeCacheAsync(string originalVideoId, string? upgradedVideoId, int upgradedMaxHeight);
     string SanitizeUrl(string url);
 }

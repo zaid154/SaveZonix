@@ -94,6 +94,9 @@ public class DownloadRequest
     public int DurationSeconds { get; set; } = 0;
     public string? ExpectedResolution { get; set; }
     public string? DestinationFolder { get; set; }
+    public string? SubtitleMode { get; set; } = "none";
+    public bool KeepExternalSubtitles { get; set; } = false;
+    public bool AutoUpgradeOfficial4K { get; set; } = false;
     public string? UserEmail { get; set; }
     public string? UserId { get; set; }
     public string? TaskId { get; set; }

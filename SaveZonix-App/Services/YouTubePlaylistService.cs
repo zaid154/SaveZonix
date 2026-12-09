@@ -261,6 +261,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                         Index = 1,
                         Title = seedVid.Title,
                         Author = seedVid.Author?.ChannelTitle ?? "YouTube Creator",
+                        ChannelId = seedVid.Author?.ChannelId.Value ?? string.Empty,
                         DurationSeconds = seedSec,
                         FormattedDuration = seedDur,
                         ThumbnailUrl = seedVid.Thumbnails.GetWithHighestResolution()?.Url ?? $"https://i.ytimg.com/vi/{seedVid.Id}/hqdefault.jpg",
@@ -558,12 +559,150 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             Index = index,
             Title = video.Title ?? "Untitled Video",
             Author = video.Author?.ChannelTitle ?? "Unknown",
+            ChannelId = video.Author?.ChannelId.Value ?? string.Empty,
             DurationSeconds = durationSec,
             FormattedDuration = FormatDuration(video.Duration),
             ThumbnailUrl = thumb,
             IsAvailable = true,
             AvailableQualities = new List<string>(),
             AvailableFormats = new List<string> { "MP4", "WebM", "MP3", "M4A" }
+        };
+    }
+
+    public async Task<PlaylistUpgradeResponse> UpgradeTracksToOfficial4KAsync(
+        PlaylistUpgradeRequest request,
+        StreamHelper.Services.IDownloadHistoryService? historyService = null,
+        CancellationToken cancellationToken = default)
+    {
+        var tracks = (request?.Tracks ?? new List<PlaylistUpgradeTrackRequest>())
+            .Where(t => !string.IsNullOrWhiteSpace(t?.VideoId))
+            .GroupBy(t => t.VideoId.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        if (tracks.Count == 0)
+        {
+            return new PlaylistUpgradeResponse { Success = true, ScannedCount = 0, UpgradedCount = 0 };
+        }
+
+        // Constrain concurrent playlist upgrade lookups to at most 2 workers (alongside YouTubeExtractor's semaphore & jitter).
+        using var scanGate = new SemaphoreSlim(2, 2);
+        var tasks = tracks.Select(async track =>
+        {
+            string vid = track.VideoId.Trim();
+            await scanGate.WaitAsync(cancellationToken);
+            try
+            {
+                int origMaxH = track.OriginalMaxHeight;
+                if (origMaxH <= 0)
+                {
+                    try
+                    {
+                        var origManifest = await _youtubeClient.Videos.Streams.GetManifestAsync(vid, cancellationToken);
+                        origMaxH = origManifest.GetVideoStreams()
+                            .Select(s => s.VideoQuality.MaxHeight)
+                            .DefaultIfEmpty(0)
+                            .Max();
+                    }
+                    catch { }
+                }
+
+                if (origMaxH >= 2160)
+                {
+                    return new PlaylistUpgradeTrackResult
+                    {
+                        OriginalVideoId = vid,
+                        WasUpgraded = false
+                    };
+                }
+
+                string title = track.Title;
+                string channelId = track.ChannelId;
+                string channelTitle = track.ChannelTitle;
+                TimeSpan? duration = track.DurationSeconds > 0 ? TimeSpan.FromSeconds(track.DurationSeconds) : null;
+
+                if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(title) || !duration.HasValue)
+                {
+                    var origVideo = await _youtubeClient.Videos.GetAsync(vid, cancellationToken);
+                    if (string.IsNullOrWhiteSpace(title)) title = origVideo.Title;
+                    if (string.IsNullOrWhiteSpace(channelId)) channelId = origVideo.Author.ChannelId.Value;
+                    if (string.IsNullOrWhiteSpace(channelTitle)) channelTitle = origVideo.Author.ChannelTitle;
+                    duration ??= origVideo.Duration;
+                }
+
+                if (origMaxH <= 0) origMaxH = 1080;
+
+                var upgrade = await Zonix.Core.Extractors.YouTubeExtractor.TryResolveOfficialUpgradeAsync(
+                    _youtubeClient,
+                    vid,
+                    title,
+                    channelId,
+                    channelTitle,
+                    duration,
+                    origMaxH,
+                    historyService,
+                    cancellationToken);
+
+                if (upgrade == null)
+                {
+                    return new PlaylistUpgradeTrackResult
+                    {
+                        OriginalVideoId = vid,
+                        WasUpgraded = false
+                    };
+                }
+
+                string tier = upgrade.UpgradedMaxHeight >= 4320 ? "8K" : "4K";
+                var resolutions = upgrade.UpgradedManifest.GetVideoStreams()
+                    .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                    .ThenByDescending(s => s.Bitrate)
+                    .Select(s => s.VideoQuality.Label)
+                    .Distinct()
+                    .ToList();
+                resolutions.Add("Audio Only (HQ MP3 / M4A)");
+
+                string thumb = upgrade.UpgradedVideo.Thumbnails.GetWithHighestResolution()?.Url
+                    ?? $"https://i.ytimg.com/vi/{upgrade.UpgradedVideo.Id}/hqdefault.jpg";
+
+                return new PlaylistUpgradeTrackResult
+                {
+                    OriginalVideoId = vid,
+                    UpgradedVideoId = upgrade.UpgradedVideo.Id.Value,
+                    UpgradedMaxHeight = upgrade.UpgradedMaxHeight,
+                    UpgradedQualityLabel = tier,
+                    UpgradedBadgeText = $"Upgraded • Official {tier}",
+                    UpgradedThumbnailUrl = thumb,
+                    UpgradedResolutions = resolutions,
+                    WasUpgraded = true,
+                    WasCacheHit = upgrade.WasCacheHit
+                };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Playlist 4K Upgrade Notice] Track {vid} skipped: {ex.Message}");
+                return new PlaylistUpgradeTrackResult
+                {
+                    OriginalVideoId = vid,
+                    WasUpgraded = false
+                };
+            }
+            finally
+            {
+                scanGate.Release();
+            }
+        });
+
+        var results = (await Task.WhenAll(tasks)).ToList();
+        return new PlaylistUpgradeResponse
+        {
+            Success = true,
+            ScannedCount = results.Count,
+            UpgradedCount = results.Count(r => r.WasUpgraded),
+            Results = results
         };
     }
 }

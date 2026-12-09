@@ -21,7 +21,7 @@
 
 html, body {
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -54,16 +54,43 @@ body {
   -webkit-text-fill-color: transparent;
 }
 
+html {
+  scroll-padding-top: 104px;
+}
+
+#studio,
+#features,
+#how-it-works,
+#pricing,
+#faq {
+  scroll-margin-top: 104px;
+}
+
 /* Header & Nav */
 .site-header {
   position: sticky;
   top: 0;
-  z-index: 100;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  background: rgba(7, 9, 14, 0.85);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  z-index: 1000;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  background: rgba(11, 15, 25, 0.95);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   padding-top: env(safe-area-inset-top);
+}
+
+@keyframes szShimmerPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+.sz-skeleton {
+  background: rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  animation: szShimmerPulse 1.4s ease-in-out infinite;
 }
 
 .nav-container {
@@ -2391,9 +2418,10 @@ input:-webkit-autofill:active {
 
   /* Reduced Blur for GPU Battery on Mobile */
   .site-header {
-    backdrop-filter: blur(6px) !important;
-    -webkit-backdrop-filter: blur(6px) !important;
-    background: rgba(7, 9, 14, 0.96) !important;
+    backdrop-filter: blur(12px) !important;
+    -webkit-backdrop-filter: blur(12px) !important;
+    background: rgba(11, 15, 25, 0.96) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
   }
 
   /* Navbar */

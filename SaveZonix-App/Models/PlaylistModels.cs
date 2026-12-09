@@ -52,6 +52,7 @@ public class PlaylistVideoDto
     public int Index { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Author { get; set; } = string.Empty;
+    public string ChannelId { get; set; } = string.Empty;
     public int DurationSeconds { get; set; }
     public string FormattedDuration { get; set; } = "00:00";
     public string ThumbnailUrl { get; set; } = string.Empty;
@@ -79,6 +80,9 @@ public class PlaylistBatchDownloadRequest
     public string Quality { get; set; } = "Best"; // Best, 2160p, 1440p, 1080p, 720p, 480p, 360p, AudioOnly
     public string Format { get; set; } = "MP4"; // MP4, WebM, MP3, M4A
     public bool NumberPrefix { get; set; } = false;
+    public string? SubtitleMode { get; set; } = "none";
+    public bool KeepExternalSubtitles { get; set; } = false;
+    public bool AutoUpgradeOfficial4K { get; set; } = true;
     public int Concurrency { get; set; } = 6; // 1 to 12 parallel downloads
     public string? OutputFolder { get; set; }
     public string? JobId { get; set; }
@@ -145,6 +149,9 @@ public class PlaylistBatchJobState
     public DateTime? EndTime { get; set; }
     public string Status { get; set; } = "Queued"; // Queued, Downloading, Completed, Cancelled, HasErrors
     public string OutputFolder { get; set; } = string.Empty;
+    public string SubtitleMode { get; set; } = "none";
+    public bool KeepExternalSubtitles { get; set; } = false;
+    public bool AutoUpgradeOfficial4K { get; set; } = false;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public bool IsUserCancelled { get; set; } = false;
     public List<PlaylistItemDownloadState> Items { get; set; } = new();
@@ -173,4 +180,40 @@ public class CancelPlaylistItemRequest
 {
     public string JobId { get; set; } = string.Empty;
     public string VideoId { get; set; } = string.Empty;
+}
+
+public class PlaylistUpgradeTrackRequest
+{
+    public string VideoId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string ChannelId { get; set; } = string.Empty;
+    public string ChannelTitle { get; set; } = string.Empty;
+    public int DurationSeconds { get; set; }
+    public int OriginalMaxHeight { get; set; }
+}
+
+public class PlaylistUpgradeRequest
+{
+    public List<PlaylistUpgradeTrackRequest> Tracks { get; set; } = new();
+}
+
+public class PlaylistUpgradeTrackResult
+{
+    public string OriginalVideoId { get; set; } = string.Empty;
+    public string? UpgradedVideoId { get; set; }
+    public int UpgradedMaxHeight { get; set; }
+    public string? UpgradedQualityLabel { get; set; }
+    public string? UpgradedBadgeText { get; set; }
+    public string? UpgradedThumbnailUrl { get; set; }
+    public List<string> UpgradedResolutions { get; set; } = new();
+    public bool WasUpgraded { get; set; }
+    public bool WasCacheHit { get; set; }
+}
+
+public class PlaylistUpgradeResponse
+{
+    public bool Success { get; set; } = true;
+    public int ScannedCount { get; set; }
+    public int UpgradedCount { get; set; }
+    public List<PlaylistUpgradeTrackResult> Results { get; set; } = new();
 }

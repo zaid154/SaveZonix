@@ -35,8 +35,8 @@ export default function FAQ({ appConfig }) {
       a: 'SaveZonix runs in modern web browsers across Windows, macOS, Linux, Android, and iOS. The unpacked companion extension targets Chromium desktop browsers (Chrome, Edge, Brave).'
     },
     {
-      q: 'How do I add the Chrome Extension after installing the Windows desktop app?',
-      a: 'Because Chrome blocks silent side-loading of non-Store extensions, load it once in 20 seconds: open chrome://extensions, turn ON Developer mode (top-right), click Load unpacked (top-left), paste %LocalAppData%\\Programs\\SaveZonix\\Extension (already installed by Setup) and select the folder, then pin SaveZonix and click Chrome Extension Setup -> Sync Browser Bridge in the desktop app.'
+      q: 'How do I install the Unpacked Chromium Companion Extension?',
+      a: 'Click Add Extension in the top bar to download SaveZonix-Extension.zip and extract it to a permanent folder. Open chrome://extensions (or edge://extensions), enable Developer mode (top-right), click Load unpacked (top-left), select the extracted folder, and pin SaveZonix to your toolbar for local non-DRM stream detection alongside the Web Utility.'
     },
     {
       q: 'Does SaveZonix host videos or mux streams on the server?',

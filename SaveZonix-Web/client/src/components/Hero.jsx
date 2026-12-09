@@ -3,11 +3,18 @@ import React from 'react';
 export default function Hero({ appConfig, onOpenExtensionModal }) {
   const scrollToStudio = (e) => {
     e.preventDefault();
+    if (window.location.hash !== '#studio') {
+      window.history.replaceState({}, '', '/#studio');
+    }
     const studioEl = document.getElementById('studio');
     if (studioEl) {
-      studioEl.scrollIntoView({ behavior: 'smooth' });
+      studioEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
       const inputEl = studioEl.querySelector('input');
-      if (inputEl) inputEl.focus();
+      if (inputEl) {
+        try {
+          inputEl.focus({ preventScroll: true });
+        } catch {}
+      }
     }
   };
 
@@ -59,7 +66,7 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
 
           {/* Web Downloader CTA */}
           <a
-            href="#studio"
+            href="/#studio"
             onClick={scrollToStudio}
             className="btn-hero-secondary hero-btn-web"
             style={{

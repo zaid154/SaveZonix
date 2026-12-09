@@ -166,7 +166,7 @@ export default function Footer({ privateMode = true, user = null, onOpenAdmin, o
         {/* Bottom Sub-Footer */}
         <div className="footer-bottom-row" style={{ borderTop: '1px solid #1e293b', paddingTop: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px', fontSize: '12px', color: '#64748b' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <span>© 2026 SaveZonix. All rights reserved. Universal Video Stream Engine.</span>
+            <span>© 2026 SaveZonix. All rights reserved. YouTube Video &amp; Audio Utility.</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '2px 8px', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.3)', borderRadius: '12px', fontSize: '11px', color: '#38bdf8', fontWeight: '700', fontFamily: 'monospace' }}>
               <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#38bdf8', display: 'inline-block' }}></span>Web Cloud v2.5.4
             </span>

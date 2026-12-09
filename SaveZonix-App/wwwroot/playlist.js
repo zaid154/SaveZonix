@@ -69,10 +69,20 @@
     const qualitySelect = document.getElementById('qualitySelect');
     const formatSelect = document.getElementById('formatSelect');
     const concurrencySelect = document.getElementById('concurrencySelect');
+    const playlistSubtitleSelect = document.getElementById('playlistSubtitleSelect');
+    const chkPlaylistKeepSrt = document.getElementById('chkPlaylistKeepSrt');
+    const chkPlaylistAutoUpgrade4K = document.getElementById('chkPlaylistAutoUpgrade4K');
     const chkNumberPrefix = document.getElementById('chkNumberPrefix');
+    const btnFindOfficial4k = document.getElementById('btnFindOfficial4k');
+    const txtFindOfficial4k = document.getElementById('txtFindOfficial4k');
+    const badgeUpgradeEligibleCount = document.getElementById('badgeUpgradeEligibleCount');
+    const upgrade4kSummaryBanner = document.getElementById('upgrade4kSummaryBanner');
+    const upgrade4kSummaryText = document.getElementById('upgrade4kSummaryText');
+    const btnDismissUpgradeSummary = document.getElementById('btnDismissUpgradeSummary');
     const btnDownloadSelected = document.getElementById('btnDownloadSelected');
     const txtDownloadSelected = document.getElementById('txtDownloadSelected');
     const btnDownloadAll = document.getElementById('btnDownloadAll');
+    let isScanningOfficial4k = false;
 
     const videoListSection = document.getElementById('videoListSection');
     const videoTableBody = document.getElementById('videoTableBody');
@@ -588,7 +598,44 @@
                 }
             }
 
+            syncPlaylistSubtitleControls();
+            syncPlaylistAutoUpgradeControls(true);
             updateSelectionMetrics();
+        }
+
+        function syncPlaylistAutoUpgradeControls(resetDefault = false) {
+            if (!chkPlaylistAutoUpgrade4K) return;
+            const currentFmt = formatSelect ? formatSelect.value : 'MP4';
+            const currentQ = qualitySelect ? qualitySelect.value : 'Best';
+            const isAudio = currentFmt === 'MP3' || currentFmt === 'M4A' || currentQ === 'AudioOnly';
+            const isEligibleQuality = !isAudio && (currentQ === 'Best' || currentQ === '4320p' || currentQ === '2160p');
+
+            if (!isEligibleQuality) {
+                chkPlaylistAutoUpgrade4K.checked = false;
+                chkPlaylistAutoUpgrade4K.disabled = true;
+            } else {
+                const wasDisabled = chkPlaylistAutoUpgrade4K.disabled;
+                chkPlaylistAutoUpgrade4K.disabled = false;
+                if (resetDefault || wasDisabled) {
+                    chkPlaylistAutoUpgrade4K.checked = true;
+                }
+            }
+        }
+
+        function syncPlaylistSubtitleControls() {
+            const currentFmt = formatSelect ? formatSelect.value : 'MP4';
+            const currentQ = qualitySelect ? qualitySelect.value : 'Best';
+            const isAudio = currentFmt === 'MP3' || currentFmt === 'M4A' || currentQ === 'AudioOnly';
+            if (playlistSubtitleSelect) {
+                playlistSubtitleSelect.disabled = isAudio;
+            }
+            if (chkPlaylistKeepSrt) {
+                chkPlaylistKeepSrt.disabled = isAudio || !playlistSubtitleSelect || playlistSubtitleSelect.value === 'none';
+            }
+        }
+
+        if (playlistSubtitleSelect) {
+            playlistSubtitleSelect.addEventListener('change', syncPlaylistSubtitleControls);
         }
 
         if (formatSelect) {
@@ -599,6 +646,14 @@
         }
 
         // Download actions
+        if (btnFindOfficial4k) {
+            btnFindOfficial4k.addEventListener('click', scanAndUpgradeOfficial4k);
+        }
+        if (btnDismissUpgradeSummary && upgrade4kSummaryBanner) {
+            btnDismissUpgradeSummary.addEventListener('click', () => {
+                upgrade4kSummaryBanner.style.display = 'none';
+            });
+        }
         btnDownloadSelected.addEventListener('click', downloadSelectedVideos);
         btnDownloadAll.addEventListener('click', downloadAllVideos);
 
@@ -944,6 +999,9 @@
             currentPlaylist = data;
             selectedVideoIds.clear();
             removedVideoIds.clear();
+            isScanningOfficial4k = false;
+            if (upgrade4kSummaryBanner) upgrade4kSummaryBanner.style.display = 'none';
+            if (btnFindOfficial4k) btnFindOfficial4k.style.display = 'none';
 
             // Store immutable original index for each video
             loadedVideos = (data.videos || []).map((v, i) => {
@@ -1328,11 +1386,166 @@
     let activeQualityProbes = 0;
     const MAX_CONCURRENT_QUALITY_PROBES = 2;
 
-    function renderQualityChips(qualities, hasProbed = false) {
+    function getMaxHeightFromResolutions(qualities) {
+        const list = Array.isArray(qualities) ? qualities : [];
+        let maxH = 0;
+        for (const q of list) {
+            const s = String(q || '').toLowerCase();
+            if (s.includes('4320') || s.includes('8k')) maxH = Math.max(maxH, 4320);
+            else if (s.includes('2160') || s.includes('4k')) maxH = Math.max(maxH, 2160);
+            else if (s.includes('1440') || s.includes('2k')) maxH = Math.max(maxH, 1440);
+            else if (s.includes('1080')) maxH = Math.max(maxH, 1080);
+            else if (s.includes('720')) maxH = Math.max(maxH, 720);
+            else if (s.includes('480')) maxH = Math.max(maxH, 480);
+            else if (s.includes('360')) maxH = Math.max(maxH, 360);
+        }
+        return maxH;
+    }
+
+    function getEligibleSub4kTracks() {
+        return loadedVideos.filter(v => {
+            if (!v || !v.videoId || !v.isAvailable || removedVideoIds.has(v.videoId)) return false;
+            if (!v.hasProbedQuality || v.upgradedBadgeText) return false;
+            const maxH = getMaxHeightFromResolutions(probedVideoQualityCache.get(v.videoId) || v.availableQualities);
+            return maxH > 0 && maxH < 2160;
+        });
+    }
+
+    function refreshUpgrade4kButtonState() {
+        if (!btnFindOfficial4k) return;
+        if (isScanningOfficial4k) {
+            btnFindOfficial4k.style.display = 'inline-flex';
+            btnFindOfficial4k.disabled = true;
+            return;
+        }
+
+        const probingPending = activeQualityProbes > 0 || videoProbeQueue.length > 0;
+        const eligible = getEligibleSub4kTracks();
+        if (probingPending || eligible.length === 0) {
+            btnFindOfficial4k.style.display = 'none';
+            return;
+        }
+
+        btnFindOfficial4k.style.display = 'inline-flex';
+        btnFindOfficial4k.disabled = false;
+        if (txtFindOfficial4k) txtFindOfficial4k.textContent = 'Find Official 4K/8K';
+        if (badgeUpgradeEligibleCount) {
+            badgeUpgradeEligibleCount.textContent = `Upgrade ${eligible.length} Track${eligible.length === 1 ? '' : 's'} to 4K/8K`;
+        }
+    }
+
+    async function scanAndUpgradeOfficial4k() {
+        if (isScanningOfficial4k) return;
+        const targets = getEligibleSub4kTracks();
+        if (!targets.length) return;
+
+        isScanningOfficial4k = true;
+        if (upgrade4kSummaryBanner) upgrade4kSummaryBanner.style.display = 'none';
+        if (btnFindOfficial4k) {
+            btnFindOfficial4k.style.display = 'inline-flex';
+            btnFindOfficial4k.disabled = true;
+        }
+
+        const totalToScan = targets.length;
+        let scannedCount = 0;
+        let upgradedCount = 0;
+
+        const updateScanProgressLabel = () => {
+            if (txtFindOfficial4k) txtFindOfficial4k.textContent = `Scanning ${scannedCount} / ${totalToScan}...`;
+            if (badgeUpgradeEligibleCount) badgeUpgradeEligibleCount.textContent = `${upgradedCount} found`;
+        };
+        updateScanProgressLabel();
+
+        try {
+            const chunkSize = 2;
+            for (let i = 0; i < targets.length; i += chunkSize) {
+                const slice = targets.slice(i, i + chunkSize);
+                const payloadTracks = slice.map(v => ({
+                    videoId: v.videoId,
+                    title: v.title || '',
+                    channelId: v.channelId || '',
+                    channelTitle: v.author || '',
+                    durationSeconds: v.durationSeconds || 0,
+                    originalMaxHeight: getMaxHeightFromResolutions(probedVideoQualityCache.get(v.videoId) || v.availableQualities)
+                }));
+
+                const resp = await fetch('/api/playlist/upgrade-4k', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tracks: payloadTracks })
+                });
+
+                scannedCount += slice.length;
+                if (resp.ok) {
+                    const data = await resp.json();
+                    let batchChanged = false;
+                    if (data && Array.isArray(data.results)) {
+                        data.results.forEach(res => {
+                            if (!res || !res.wasUpgraded || !res.upgradedVideoId) return;
+                            const track = loadedVideos.find(v => v.videoId === res.originalVideoId);
+                            if (!track) return;
+
+                            const oldId = track.videoId;
+                            const newId = res.upgradedVideoId;
+
+                            if (selectedVideoIds.has(oldId)) {
+                                selectedVideoIds.delete(oldId);
+                                selectedVideoIds.add(newId);
+                            }
+
+                            track.originalVideoId = track.originalVideoId || oldId;
+                            track.videoId = newId;
+                            // Keep original playlist index and title completely intact
+                            if (res.upgradedThumbnailUrl) track.thumbnailUrl = res.upgradedThumbnailUrl;
+
+                            const upgradedQuals = Array.isArray(res.upgradedResolutions) && res.upgradedResolutions.length > 0
+                                ? res.upgradedResolutions
+                                : [res.upgradedQualityLabel === '8K' ? '4320p' : '2160p'];
+
+                            track.availableQualities = upgradedQuals;
+                            track.hasProbedQuality = true;
+                            track.upgradedTier = res.upgradedQualityLabel || (res.upgradedMaxHeight >= 4320 ? '8K' : '4K');
+                            track.upgradedBadgeText = res.upgradedBadgeText || `Upgraded • Official ${track.upgradedTier}`;
+                            probedVideoQualityCache.set(newId, upgradedQuals);
+
+                            upgradedCount++;
+                            batchChanged = true;
+                        });
+                    }
+
+                    if (batchChanged) {
+                        renderVideosTable();
+                        updateSelectionMetrics();
+                    }
+                }
+
+                updateScanProgressLabel();
+            }
+
+            if (upgrade4kSummaryBanner && upgrade4kSummaryText) {
+                upgrade4kSummaryBanner.classList.toggle('is-neutral', upgradedCount === 0);
+                upgrade4kSummaryText.textContent = upgradedCount > 0
+                    ? `Upgraded ${upgradedCount} of ${totalToScan} track${totalToScan === 1 ? '' : 's'} to Official 4K/8K`
+                    : `Scanned ${totalToScan} track${totalToScan === 1 ? '' : 's'} — no verified Official 4K/8K versions found on the same channel`;
+                upgrade4kSummaryBanner.style.display = 'flex';
+            }
+        } catch (err) {
+            showAlert('Official 4K Scan Notice', err.message || 'Unable to complete official 4K/8K lookup.');
+        } finally {
+            isScanningOfficial4k = false;
+            refreshUpgrade4kButtonState();
+        }
+    }
+
+    function renderQualityChips(qualities, hasProbed = false, upgradedBadgeText = '') {
         const list = Array.isArray(qualities) ? qualities : [];
         if (!hasProbed || list.length === 0) {
             return `<span class="q-chip q-chip-checking" title="Probing real available stream quality...">Checking...</span>`;
         }
+
+        const upgradedChip = upgradedBadgeText
+            ? ` <span class="q-chip q-chip-upgraded" title="${escapeHtml(upgradedBadgeText)}">${escapeHtml(upgradedBadgeText)}</span>`
+            : '';
 
         const has8k = list.some(q => {
             const s = String(q).toLowerCase();
@@ -1357,9 +1570,9 @@
         });
 
         // Once probed, render only the true maximum available tier for each track
-        if (has8k) return `<span class="q-chip q-chip-8k" title="Max Available: 8K Ultra HD (4320p)">8K</span>`;
-        if (has4k) return `<span class="q-chip q-chip-4k" title="Max Available: 4K Ultra HD (2160p)">4K</span>`;
-        if (has2k) return `<span class="q-chip q-chip-2k" title="Max Available: 2K Quad HD (1440p)">2K</span>`;
+        if (has8k) return `<span class="q-chip q-chip-8k" title="${escapeHtml(upgradedBadgeText || 'Max Available: 8K Ultra HD (4320p)')}">8K</span>${upgradedChip}`;
+        if (has4k) return `<span class="q-chip q-chip-4k" title="${escapeHtml(upgradedBadgeText || 'Max Available: 4K Ultra HD (2160p)')}">4K</span>${upgradedChip}`;
+        if (has2k) return `<span class="q-chip q-chip-2k" title="Max Available: 2K Quad HD (1440p)">2K</span>${upgradedChip}`;
         if (has1080) return `<span class="q-chip q-chip-1080p" title="Max Available: 1080p Full HD">1080p</span>`;
         if (has720) return `<span class="q-chip" title="Max Available: 720p HD">720p</span>`;
         if (has480) return `<span class="q-chip" title="Max Available: 480p">480p</span>`;
@@ -1374,7 +1587,8 @@
                 video.hasProbedQuality = true;
                 video.availableQualities = probedVideoQualityCache.get(video.videoId);
                 const container = document.getElementById(`qualityChips_${video.videoId}`);
-                if (container) container.innerHTML = renderQualityChips(video.availableQualities, true);
+                if (container) container.innerHTML = renderQualityChips(video.availableQualities, true, video.upgradedBadgeText || '');
+                refreshUpgrade4kButtonState();
             }
             return;
         }
@@ -1399,14 +1613,14 @@
                     probedVideoQualityCache.set(video.videoId, data.resolutions);
                     const container = document.getElementById(`qualityChips_${video.videoId}`);
                     if (container) {
-                        container.innerHTML = renderQualityChips(data.resolutions, true);
+                        container.innerHTML = renderQualityChips(data.resolutions, true, video.upgradedBadgeText || '');
                     }
                 } else {
                     video.hasProbedQuality = true;
                     video.availableQualities = ['Auto'];
                     const container = document.getElementById(`qualityChips_${video.videoId}`);
                     if (container) {
-                        container.innerHTML = renderQualityChips(['Auto'], true);
+                        container.innerHTML = renderQualityChips(['Auto'], true, video.upgradedBadgeText || '');
                     }
                 }
             })
@@ -1415,14 +1629,16 @@
                 video.availableQualities = ['Auto'];
                 const container = document.getElementById(`qualityChips_${video.videoId}`);
                 if (container) {
-                    container.innerHTML = renderQualityChips(['Auto'], true);
+                    container.innerHTML = renderQualityChips(['Auto'], true, video.upgradedBadgeText || '');
                 }
             })
             .finally(() => {
                 activeQualityProbes--;
                 processVideoProbeQueue();
+                refreshUpgrade4kButtonState();
             });
         }
+        refreshUpgrade4kButtonState();
     }
 
     function renderVideosTable() {
@@ -1473,7 +1689,7 @@
             const safeDur = escapeHtml(v.formattedDuration || '00:00');
             const isCachedProbed = Boolean(v.hasProbedQuality || probedVideoQualityCache.has(v.videoId));
             const effectiveQuals = probedVideoQualityCache.get(v.videoId) || v.availableQualities;
-            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${safeVidId}">` + renderQualityChips(effectiveQuals, isCachedProbed) + `</div>`;
+            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${safeVidId}">` + renderQualityChips(effectiveQuals, isCachedProbed, v.upgradedBadgeText || '') + `</div>`;
 
             let statusHtml = isRemoved
                 ? `<span class="status-indicator status-removed"><span class="status-dot"></span>REMOVED</span>`
@@ -1760,6 +1976,8 @@
         if (videoTableBody) {
             videoTableBody.classList.toggle('has-selection', selectedCount > 0);
         }
+
+        refreshUpgrade4kButtonState();
     }
 
     function filterVideos() {
@@ -1897,6 +2115,11 @@
 
         const concurrency = parseInt(concurrencySelect.value, 10) || 6;
         const numberPrefix = chkNumberPrefix.checked;
+        const subtitleMode = (format === 'MP3' || format === 'M4A' || quality === 'AudioOnly')
+            ? 'none'
+            : (playlistSubtitleSelect?.value || 'none');
+        const keepExternalSubtitles = subtitleMode !== 'none' && Boolean(chkPlaylistKeepSrt?.checked);
+        const autoUpgradeOfficial4K = Boolean(chkPlaylistAutoUpgrade4K && !chkPlaylistAutoUpgrade4K.disabled && chkPlaylistAutoUpgrade4K.checked);
         const playlistTitle = currentPlaylist ? currentPlaylist.title : 'YouTube Playlist';
 
         const videoObjects = videoList.map(v => ({
@@ -1924,6 +2147,9 @@
                     quality: quality,
                     format: format,
                     numberPrefix: numberPrefix,
+                    subtitleMode: subtitleMode,
+                    keepExternalSubtitles: keepExternalSubtitles,
+                    autoUpgradeOfficial4K: autoUpgradeOfficial4K,
                     concurrency: concurrency
                 })
             });

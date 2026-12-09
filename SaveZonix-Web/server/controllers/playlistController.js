@@ -26,6 +26,11 @@ function formatDuration(seconds) {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+function cleanMediaTitle(raw, fallback, maxLen = 300) {
+  const cleaned = String(raw || '').replace(/^(?:\(\d+\)\s*)+/, '').trim();
+  return (cleaned || fallback).slice(0, maxLen);
+}
+
 /**
  * POST /api/playlist/import-tab-queue
  * Called by Chrome Extension to sync live tab items
@@ -60,7 +65,7 @@ async function importTabQueue(req, res) {
       return {
         index: Number(it.index) || idx + 1,
         videoId,
-        title: String(it.title || `Track #${idx + 1}`).slice(0, 300),
+        title: cleanMediaTitle(it.title, `Track #${idx + 1}`, 300),
         author: String(it.author || author || 'YouTube').slice(0, 120),
         duration: typeof it.duration === 'number' ? formatDuration(it.duration) : String(it.duration || '00:00').slice(0, 20),
         durationSeconds: Math.max(0, parseInt(it.durationSeconds || '0', 10) || 0),
@@ -75,7 +80,7 @@ async function importTabQueue(req, res) {
       queueKey,
       userId: req.authMeta?.user?._id || null,
       url: sanitizeHttpUrl(url) || '',
-      title: String(title || 'YouTube Playlist').slice(0, 200),
+      title: cleanMediaTitle(title, 'YouTube Playlist', 200),
       author: String(author || 'YouTube').slice(0, 120),
       thumbnailUrl: formattedItems[0]?.thumbnailUrl || '',
       totalKnownVideos: isMix ? 400 : (formattedItems.length >= 25 ? formattedItems.length + 50 : formattedItems.length),

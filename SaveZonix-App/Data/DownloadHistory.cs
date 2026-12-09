@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace StreamHelper.Data;
 
@@ -125,4 +126,21 @@ public class DownloadHistory
                 : string.Format("{0:F1} MB", mb);
         }
     }
+}
+
+[Table("QualityUpgradeCache")]
+public class QualityUpgradeCacheEntry
+{
+    [Key]
+    [MaxLength(32)]
+    public string OriginalVideoId { get; set; } = string.Empty;
+
+    [MaxLength(32)]
+    public string? UpgradedVideoId { get; set; }
+
+    public int UpgradedMaxHeight { get; set; }
+
+    [Required]
+    [MaxLength(64)]
+    public string CheckedAtUtc { get; set; } = DateTime.UtcNow.ToString("O");
 }

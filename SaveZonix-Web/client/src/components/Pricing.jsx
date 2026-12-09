@@ -55,7 +55,7 @@ export default function Pricing({ appConfig, onSelectVip }) {
             <li>✓ Local Companion Extension</li>
           </ul>
 
-          <a href="#studio" className="btn-plan secondary">
+          <a href="/#studio" className="btn-plan secondary">
             Use Web Utility
           </a>
         </div>

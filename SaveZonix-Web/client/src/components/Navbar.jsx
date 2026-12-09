@@ -43,16 +43,16 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
   }, [dropdownOpen]);
 
   function handleNavClick(e, targetHash) {
-    e.preventDefault();
+    if (e) e.preventDefault();
+    const normalizedHash = targetHash.startsWith('#') ? targetHash : `#${targetHash}`;
     if (currentPath !== '/') {
-      onNavigate('/');
-      setTimeout(() => {
-        const el = document.querySelector(targetHash);
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
+      onNavigate(`/${normalizedHash}`);
     } else {
-      const el = document.querySelector(targetHash);
-      if (el) el.scrollIntoView({ behavior: 'smooth' });
+      if (window.location.hash !== normalizedHash) {
+        window.history.replaceState({}, '', `/${normalizedHash}`);
+      }
+      const el = document.querySelector(normalizedHash);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   }
 
@@ -101,13 +101,13 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
 
         {!isLockedGuest && (
           <nav className="nav-links">
-            <a href="#studio" onClick={(e) => handleNavClick(e, '#studio')}>Web Studio</a>
-            <a href="#features" onClick={(e) => handleNavClick(e, '#features')}>Features</a>
-            <a href="#how-it-works" onClick={(e) => handleNavClick(e, '#how-it-works')}>How It Works</a>
+            <a href="/#studio" onClick={(e) => handleNavClick(e, '#studio')}>Web Studio</a>
+            <a href="/#features" onClick={(e) => handleNavClick(e, '#features')}>Features</a>
+            <a href="/#how-it-works" onClick={(e) => handleNavClick(e, '#how-it-works')}>How It Works</a>
             {!privateMode && (
               <a href="/pricing" onClick={(e) => { e.preventDefault(); onNavigate('/pricing'); }}>Pricing</a>
             )}
-            <a href="#faq" onClick={(e) => handleNavClick(e, '#faq')}>FAQ</a>
+            <a href="/#faq" onClick={(e) => handleNavClick(e, '#faq')}>FAQ</a>
           </nav>
         )}
 
@@ -508,10 +508,7 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
               <button
                 type="button"
                 className="nav-trial-pill"
-                onClick={() => {
-                  const el = document.querySelector('#studio');
-                  if (el) el.scrollIntoView({ behavior: 'smooth' });
-                }}
+                onClick={(e) => handleNavClick(e, '#studio')}
                 title={`${remainingTrials} of ${maxLimit} daily downloads left`}
                 style={{
                   display: 'inline-flex',
@@ -621,13 +618,13 @@ export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth
       {/* Mobile Navigation Drawer */}
       {!isLockedGuest && mobileMenuOpen && (
         <div className="mobile-drawer">
-          <a href="#studio" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#studio'); }}>Web Studio</a>
-          <a href="#features" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#features'); }}>Features</a>
-          <a href="#how-it-works" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#how-it-works'); }}>How It Works</a>
+          <a href="/#studio" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#studio'); }}>Web Studio</a>
+          <a href="/#features" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#features'); }}>Features</a>
+          <a href="/#how-it-works" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#how-it-works'); }}>How It Works</a>
           {!privateMode && (
-            <a href="#pricing" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#pricing'); }}>Pricing</a>
+            <a href="/#pricing" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#pricing'); }}>Pricing</a>
           )}
-          <a href="#faq" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#faq'); }}>FAQ</a>
+          <a href="/#faq" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#faq'); }}>FAQ</a>
 
           <div style={{ height: '1px', background: 'rgba(255, 255, 255, 0.08)', margin: '6px 0' }} />
 

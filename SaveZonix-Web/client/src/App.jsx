@@ -136,10 +136,45 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  function scrollToHashSection(hash) {
+    if (!hash) return;
+    let attempts = 0;
+    const tryScroll = () => {
+      const target = document.querySelector(hash);
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      if (attempts < 12) {
+        attempts += 1;
+        requestAnimationFrame(tryScroll);
+      }
+    };
+    requestAnimationFrame(tryScroll);
+  }
+
+  // Handle cross-page hash scrolling on initial page load and browser navigation
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash && (currentPath === '/' || currentPath === '')) {
+      scrollToHashSection(hash);
+    }
+  }, [currentPath]);
+
   function navigate(path) {
-    window.history.pushState({}, '', path);
-    setCurrentPath(path);
-    window.scrollTo(0, 0);
+    const raw = path || '/';
+    const hashIdx = raw.indexOf('#');
+    const pathPart = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw) || '/';
+    const hashPart = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+
+    window.history.pushState({}, '', raw);
+    setCurrentPath(pathPart);
+
+    if (hashPart) {
+      scrollToHashSection(hashPart);
+    } else {
+      window.scrollTo(0, 0);
+    }
   }
 
   function handleLogout() {
@@ -377,11 +412,12 @@ export default function App() {
               appConfig={appConfig}
               onOpenExtensionModal={() => setIsExtensionModalOpen(true)}
             />
-            <div id="studio">
+            <div id="studio" style={{ scrollMarginTop: '104px' }}>
               <DownloadStudio
                 user={user}
                 appConfig={appConfig}
                 privateMode={privateMode}
+                initialTab={normalizedPath === '/playlist' ? 'playlist' : 'single'}
                 onOpenGatekeeper={() => setIsGatekeeperOpen(true)}
                 onOpenExtensionModal={() => setIsExtensionModalOpen(true)}
                 onOpenVip={() => setIsVipOpen(true)}

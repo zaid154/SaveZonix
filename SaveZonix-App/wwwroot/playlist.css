@@ -695,6 +695,78 @@
     border-color: var(--pl-card-border-light);
 }
 
+.btn-studio-cta-upgrade {
+    background: rgba(245, 158, 11, 0.14);
+    color: #fbbf24;
+    font-size: 13px;
+    font-weight: 600;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: var(--pl-radius-sm);
+    padding: 8px 14px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 36px;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+
+.btn-studio-cta-upgrade:hover:not(:disabled) {
+    background: rgba(245, 158, 11, 0.24);
+    border-color: rgba(245, 158, 11, 0.75);
+}
+
+.btn-studio-cta-upgrade:disabled {
+    opacity: 0.65;
+    cursor: wait;
+}
+
+.upgrade-count-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    white-space: nowrap;
+}
+
+.upgrade-summary-banner {
+    margin-top: 12px;
+    padding: 9px 14px;
+    border-radius: var(--pl-radius-sm);
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+    color: #6ee7b7;
+    font-size: 12.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.upgrade-summary-banner.is-neutral {
+    background: rgba(56, 189, 248, 0.08);
+    border-color: rgba(56, 189, 248, 0.25);
+    color: #7dd3fc;
+}
+
+.upgrade-summary-close {
+    margin-left: auto;
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    font-size: 13px;
+    opacity: 0.75;
+    padding: 2px 6px;
+}
+
+.upgrade-summary-close:hover {
+    opacity: 1;
+}
+
 /* ─────────────────────────────────────────────────────────────
    6. Video Selection Table
    ───────────────────────────────────────────────────────────── */
@@ -905,6 +977,13 @@
     background: rgba(14, 165, 233, 0.12);
     border-color: rgba(56, 189, 248, 0.35);
     color: var(--pl-cyan-light);
+    font-weight: 600;
+}
+
+.q-chip.q-chip-upgraded {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #34d399;
     font-weight: 600;
 }
 

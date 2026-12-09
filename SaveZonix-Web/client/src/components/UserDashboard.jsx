@@ -42,24 +42,29 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   const [deleteStatus, setDeleteStatus] = useState({ loading: false, success: null, error: null });
 
   const token = typeof window !== 'undefined' ? localStorage.getItem('savezonix_token') : null;
+  const [loadingHistory, setLoadingHistory] = useState(Boolean(token || user));
 
   useEffect(() => {
-    if (!token) {
+    if (!token && !user) {
       setLoading(false);
+      setLoadingHistory(false);
       return;
     }
 
+    setLoading(true);
+    setLoadingHistory(true);
     fetchProfile();
     fetchHistory();
     if (!privateMode) {
       fetchInvoices();
     }
-  }, [token, privateMode]);
+  }, [token, Boolean(user), privateMode]);
 
   async function fetchProfile() {
     try {
       const res = await fetch('/api/auth/profile', {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success) {
@@ -74,15 +79,20 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
   }
 
   async function fetchHistory() {
+    setLoadingHistory(true);
     try {
       const res = await fetch('/api/downloads/history?limit=30', {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success && Array.isArray(data.history)) {
         setHistoryItems(data.history);
       }
     } catch {}
+    finally {
+      setLoadingHistory(false);
+    }
   }
 
   async function fetchInvoices() {
@@ -300,6 +310,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
     );
   }
 
+  const isPlanLoading = loading && !profileData;
   const effectiveUser = profileData || user || {};
   const currentPlan = effectiveUser.plan || { name: 'Free', slug: 'free', maxVideoQuality: '720p', dailyDownloadLimit: 5 };
   const quota = effectiveUser.quota || { dailyLimit: 5, usedToday: 0, remainingToday: 5 };
@@ -339,27 +350,40 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
             <h1 style={{ fontSize: '28px', fontWeight: 800, color: '#f8fafc', margin: 0 }}>
               My Account &amp; Dashboard
             </h1>
-            <span style={{
-              background: currentPlan.slug === 'ultimate'
-                ? 'linear-gradient(135deg, #7928ca 0%, #ff0080 100%)'
-                : currentPlan.slug === 'pro'
-                ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
-                : currentPlan.slug === 'basic'
-                ? 'linear-gradient(135deg, #0284c7 0%, #38bdf8 100%)'
-                : 'rgba(255, 255, 255, 0.1)',
-              color: '#fff',
-              padding: '4px 12px',
-              borderRadius: '20px',
-              fontSize: '12px',
-              fontWeight: 700,
-              letterSpacing: '0.5px',
-              textTransform: 'uppercase'
-            }}>
-              {currentPlan.name} Plan
-            </span>
+            {isPlanLoading ? (
+              <span
+                className="sz-skeleton"
+                aria-label="Loading plan"
+                style={{
+                  display: 'inline-block',
+                  width: '112px',
+                  height: '26px',
+                  borderRadius: '20px'
+                }}
+              />
+            ) : (
+              <span style={{
+                background: currentPlan.slug === 'ultimate'
+                  ? 'linear-gradient(135deg, #7928ca 0%, #ff0080 100%)'
+                  : currentPlan.slug === 'pro'
+                  ? 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)'
+                  : currentPlan.slug === 'basic'
+                  ? 'linear-gradient(135deg, #0284c7 0%, #38bdf8 100%)'
+                  : 'rgba(255, 255, 255, 0.1)',
+                color: '#fff',
+                padding: '4px 12px',
+                borderRadius: '20px',
+                fontSize: '12px',
+                fontWeight: 700,
+                letterSpacing: '0.5px',
+                textTransform: 'uppercase'
+              }}>
+                {currentPlan.name} Plan
+              </span>
+            )}
           </div>
           <p style={{ color: '#94a3b8', fontSize: '14.5px', margin: 0 }}>
-            Logged in as <strong style={{ color: '#f1f5f9' }}>{effectiveUser.email}</strong>
+            Logged in as <strong style={{ color: '#f1f5f9' }}>{effectiveUser.email || '...'}</strong>
           </p>
         </div>
 
@@ -405,41 +429,54 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '12px' }}>
-            <span style={{ fontSize: '32px', fontWeight: 800, color: '#f8fafc' }}>
-              {quota.usedToday}
-            </span>
-            <span style={{ color: '#64748b', fontSize: '15px' }}>
-              / {isUnlimited ? '∞ Unlimited' : `${quota.dailyLimit} downloads`}
-            </span>
-          </div>
+          {isPlanLoading ? (
+            <>
+              <div className="sz-skeleton" style={{ width: '160px', height: '34px', marginBottom: '14px' }} />
+              <div className="sz-skeleton" style={{ width: '100%', height: '8px', borderRadius: '999px', marginBottom: '14px' }} />
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div className="sz-skeleton" style={{ width: '115px', height: '16px' }} />
+                <div className="sz-skeleton" style={{ width: '75px', height: '16px' }} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '12px' }}>
+                <span style={{ fontSize: '32px', fontWeight: 800, color: '#f8fafc' }}>
+                  {quota.usedToday}
+                </span>
+                <span style={{ color: '#64748b', fontSize: '15px' }}>
+                  / {isUnlimited ? '∞ Unlimited' : `${quota.dailyLimit} downloads`}
+                </span>
+              </div>
 
-          {/* Progress Bar */}
-          <div style={{
-            width: '100%',
-            height: '8px',
-            background: 'rgba(255, 255, 255, 0.06)',
-            borderRadius: '999px',
-            overflow: 'hidden',
-            marginBottom: '12px'
-          }}>
-            <div style={{
-              width: `${quotaPercentage}%`,
-              height: '100%',
-              background: isUnlimited
-                ? 'linear-gradient(90deg, #10b981, #059669)'
-                : quotaPercentage >= 100
-                ? '#ef4444'
-                : 'linear-gradient(90deg, #38bdf8, #6366f1)',
-              borderRadius: '999px',
-              transition: 'width 0.4s ease'
-            }} />
-          </div>
+              {/* Progress Bar */}
+              <div style={{
+                width: '100%',
+                height: '8px',
+                background: 'rgba(255, 255, 255, 0.06)',
+                borderRadius: '999px',
+                overflow: 'hidden',
+                marginBottom: '12px'
+              }}>
+                <div style={{
+                  width: `${quotaPercentage}%`,
+                  height: '100%',
+                  background: isUnlimited
+                    ? 'linear-gradient(90deg, #10b981, #059669)'
+                    : quotaPercentage >= 100
+                    ? '#ef4444'
+                    : 'linear-gradient(90deg, #38bdf8, #6366f1)',
+                  borderRadius: '999px',
+                  transition: 'width 0.4s ease'
+                }} />
+              </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: '#94a3b8' }}>
-            <span>{isUnlimited ? 'Unlimited downloads' : `${quota.remainingToday} left today`}</span>
-            <span style={{ color: '#38bdf8' }}>Max {currentPlan.maxVideoQuality}</span>
-          </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12.5px', color: '#94a3b8' }}>
+                <span>{isUnlimited ? 'Unlimited downloads' : `${quota.remainingToday} left today`}</span>
+                <span style={{ color: '#38bdf8' }}>Max {currentPlan.maxVideoQuality}</span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Card 2: Active Plan Perks */}
@@ -450,41 +487,59 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
           padding: '24px',
           backdropFilter: 'blur(16px)'
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-            <span style={{ color: '#94a3b8', fontSize: '13.5px', fontWeight: 600 }}>PLAN STATUS</span>
-            <span style={{
-              background: effectiveUser.vipExpiresAt ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
-              color: effectiveUser.vipExpiresAt ? '#fbbf24' : '#34d399',
-              fontSize: '11px',
-              fontWeight: 700,
-              padding: '3px 8px',
-              borderRadius: '8px'
-            }}>
-              {effectiveUser.vipExpiresAt ? 'Active Subscription' : 'Free Forever'}
-            </span>
-          </div>
+          {isPlanLoading ? (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                <span style={{ color: '#94a3b8', fontSize: '13.5px', fontWeight: 600 }}>PLAN STATUS</span>
+                <div className="sz-skeleton" style={{ width: '108px', height: '22px' }} />
+              </div>
+              <div className="sz-skeleton" style={{ width: '175px', height: '24px', marginBottom: '12px' }} />
+              <div className="sz-skeleton" style={{ width: '92%', height: '16px', marginBottom: '18px' }} />
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <div className="sz-skeleton" style={{ width: '80px', height: '24px' }} />
+                <div className="sz-skeleton" style={{ width: '92px', height: '24px' }} />
+                <div className="sz-skeleton" style={{ width: '76px', height: '24px' }} />
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                <span style={{ color: '#94a3b8', fontSize: '13.5px', fontWeight: 600 }}>PLAN STATUS</span>
+                <span style={{
+                  background: effectiveUser.vipExpiresAt ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                  color: effectiveUser.vipExpiresAt ? '#fbbf24' : '#34d399',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '3px 8px',
+                  borderRadius: '8px'
+                }}>
+                  {effectiveUser.vipExpiresAt ? 'Active Subscription' : 'Free Forever'}
+                </span>
+              </div>
 
-          <div style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', marginBottom: '8px' }}>
-            SaveZonix {currentPlan.name}
-          </div>
+              <div style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', marginBottom: '8px' }}>
+                SaveZonix {currentPlan.name}
+              </div>
 
-          <div style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
-            {effectiveUser.vipExpiresAt
-              ? `Expires on ${new Date(effectiveUser.vipExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} (One-time pass, no auto-renew)`
-              : 'Upgrade for up to 4K YouTube downloads, playlists & higher daily limits.'}
-          </div>
+              <div style={{ color: '#94a3b8', fontSize: '13.5px', marginBottom: '16px' }}>
+                {effectiveUser.vipExpiresAt
+                  ? `Expires on ${new Date(effectiveUser.vipExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} (One-time pass, no auto-renew)`
+                  : 'Upgrade for up to 4K YouTube downloads, playlists & higher daily limits.'}
+              </div>
 
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
-              ✓ {currentPlan.maxVideoQuality} Video
-            </span>
-            <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
-              ✓ {currentPlan.maxAudioQuality || 128}kbps MP3
-            </span>
-            <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
-              {currentPlan.playlistDownload ? '✓ Playlists' : '✗ No Playlists'}
-            </span>
-          </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
+                  ✓ {currentPlan.maxVideoQuality} Video
+                </span>
+                <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
+                  ✓ {currentPlan.maxAudioQuality || 128}kbps MP3
+                </span>
+                <span style={{ fontSize: '11.5px', background: 'rgba(255, 255, 255, 0.05)', padding: '4px 8px', borderRadius: '6px', color: '#cbd5e1' }}>
+                  {currentPlan.playlistDownload ? '✓ Playlists' : '✗ No Playlists'}
+                </span>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Card 3: Speed & Engine Priority */}
@@ -502,13 +557,22 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
             </span>
           </div>
 
-          <div style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', marginBottom: '8px' }}>
-            {currentPlan.speedPriority === 'ultra' ? 'Ultra 256-Thread Speed' : currentPlan.speedPriority === 'high' ? 'High Speed Turbo' : 'Standard Speed (64 Threads)'}
-          </div>
+          {isPlanLoading ? (
+            <>
+              <div className="sz-skeleton" style={{ width: '210px', height: '24px', marginBottom: '12px' }} />
+              <div className="sz-skeleton" style={{ width: '165px', height: '16px' }} />
+            </>
+          ) : (
+            <>
+              <div style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', marginBottom: '8px' }}>
+                {currentPlan.speedPriority === 'ultra' ? 'Ultra 256-Thread Speed' : currentPlan.speedPriority === 'high' ? 'High Speed Turbo' : 'Standard Speed (64 Threads)'}
+              </div>
 
-          <p style={{ color: '#94a3b8', fontSize: '13px', lineHeight: 1.5, margin: 0 }}>
-            {currentPlan.ads ? 'Standard web interface within free tier limits.' : 'Ad-free download interface.'}
-          </p>
+              <p style={{ color: '#94a3b8', fontSize: '13px', lineHeight: 1.5, margin: 0 }}>
+                {currentPlan.ads ? 'Standard web interface within free tier limits.' : 'Ad-free download interface.'}
+              </p>
+            </>
+          )}
         </div>
       </div>
 
@@ -535,7 +599,7 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
             gap: '8px'
           }}
         >
-          <Clock size={16} /> Download History ({historyItems.length})
+          <Clock size={16} /> Download History {loadingHistory ? '(...)' : `(${historyItems.length})`}
         </button>
 
         <button
@@ -618,7 +682,17 @@ export default function UserDashboard({ user, privateMode = false, onOpenAuth, o
             </button>
           </div>
 
-          {filteredHistory.length === 0 ? (
+          {loadingHistory ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {[0, 1, 2].map((skeletonIdx) => (
+                <div
+                  key={skeletonIdx}
+                  className="sz-skeleton"
+                  style={{ height: '68px', borderRadius: '12px' }}
+                />
+              ))}
+            </div>
+          ) : filteredHistory.length === 0 ? (
             <div style={{
               textAlign: 'center',
               padding: '48px 20px',
