@@ -47,7 +47,7 @@ if "%BROWSER_EXE%"=="" (
 )
 
 echo [OK] Launching Browser with SaveZonix Extension loaded...
-start "" "%BROWSER_EXE%" --load-extension="%EXT_DIR%" "http://localhost:5000"
+start "" "%BROWSER_EXE%" --load-extension="%EXT_DIR%" "http://localhost:50550"
 
 echo [SUCCESS] Done! SaveZonix Extension is now active in your browser.
 timeout /t 3 >nul

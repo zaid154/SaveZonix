@@ -4,7 +4,13 @@
 **/obj
 **/.vscode
 **/Downloads
+**/app_data
 ffmpeg.exe
+ffprobe.exe
+installer/
+*.exe
+*.db
 *.db-shm
 *.db-wal
+*.log
 app_dist/

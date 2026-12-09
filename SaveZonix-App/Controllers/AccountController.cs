@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -12,25 +13,43 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using SaveZonix.Core;
+using SaveZonix.Data;
+using SaveZonix.Endpoints;
 using SaveZonix.Models;
 using SaveZonix.Services;
 using StreamHelper.Data;
 using StreamHelper.Services;
 using StreamHelper.ViewModels;
+using Zonix.Core;
 
 namespace StreamHelper.Controllers;
 
 public class AccountController : Controller
 {
+    public const string ExternalAuthScheme = "ExternalCookie";
+
     private readonly IMongoCollection<BsonDocument>? _usersCollection;
     private readonly IEmailService _emailService;
     private readonly IDownloadHistoryService _downloadHistoryService;
     private readonly IAdminSettingsService _adminSettingsService;
     private readonly IDownloadAnalyticsService _analyticsService;
     private readonly IPlaylistQueueManager _queueManager;
+    private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IAuthenticationSchemeProvider? _schemeProvider;
+
+    private static readonly HttpClient _authClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(25)
+    };
 
     public AccountController(
         IMongoDatabase? mongoDb = null,
@@ -38,7 +57,9 @@ public class AccountController : Controller
         IDownloadHistoryService downloadHistoryService = null!,
         IAdminSettingsService adminSettingsService = null!,
         IDownloadAnalyticsService analyticsService = null!,
-        IPlaylistQueueManager queueManager = null!)
+        IPlaylistQueueManager queueManager = null!,
+        IServiceScopeFactory? scopeFactory = null,
+        IAuthenticationSchemeProvider? schemeProvider = null)
     {
         _usersCollection = mongoDb?.GetCollection<BsonDocument>("users");
         _emailService = emailService;
@@ -46,35 +67,14 @@ public class AccountController : Controller
         _adminSettingsService = adminSettingsService;
         _analyticsService = analyticsService;
         _queueManager = queueManager;
+        _scopeFactory = scopeFactory;
+        _schemeProvider = schemeProvider;
     }
 
     private static bool VerifyUserPassword(string password, string storedHash)
     {
-        if (string.IsNullOrEmpty(storedHash)) return false;
-
-        if (storedHash.StartsWith("$2a$") || storedHash.StartsWith("$2b$") || storedHash.StartsWith("$2y$"))
-        {
-            try
-            {
-                return BCrypt.Net.BCrypt.Verify(password, storedHash);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        // Fallback SHA-256
-        try
-        {
-            using var sha256 = System.Security.Cryptography.SHA256.Create();
-            var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + "SaveZonix_Salt_2026"));
-            var hash = Convert.ToBase64String(bytes);
-            if (hash == storedHash) return true;
-        }
-        catch { }
-
-        return password == storedHash;
+        if (string.IsNullOrEmpty(password) || string.IsNullOrEmpty(storedHash)) return false;
+        return MediaHelper.VerifyPassword(password, storedHash);
     }
 
     private async Task<BsonDocument?> FindUserByEmailAsync(string email)
@@ -92,58 +92,71 @@ public class AccountController : Controller
     {
         if (string.IsNullOrWhiteSpace(id) || _usersCollection == null) return null;
         var fb = Builders<BsonDocument>.Filter;
-        FilterDefinition<BsonDocument> filter;
-        if (ObjectId.TryParse(id, out var oid))
-        {
-            filter = fb.Or(fb.Eq("_id", oid), fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id));
-        }
-        else
-        {
-            filter = fb.Or(fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id));
-        }
+        FilterDefinition<BsonDocument> filter = ObjectId.TryParse(id, out var oid)
+            ? fb.Or(fb.Eq("_id", oid), fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id))
+            : fb.Or(fb.Eq("_id", id), fb.Eq("id", id), fb.Eq("Id", id));
         return await _usersCollection.Find(filter).FirstOrDefaultAsync();
+    }
+
+    private static string? GetBsonString(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var v) && v != null && !v.IsBsonNull)
+                return v.IsString ? v.AsString : v.ToString();
+        }
+        return null;
+    }
+
+    private static bool? GetBsonBool(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var v) && v != null && !v.IsBsonNull && v.IsBoolean)
+                return v.AsBoolean;
+        }
+        return null;
+    }
+
+    private static DateTime? GetBsonDateTime(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var v) && v != null && !v.IsBsonNull)
+            {
+                if (v.IsValidDateTime) return v.ToUniversalTime();
+                if (v.IsString && DateTime.TryParse(v.AsString, out var parsed)) return parsed.ToUniversalTime();
+            }
+        }
+        return null;
     }
 
     private async Task SignInUserAsync(BsonDocument userDoc, bool isPersistent)
     {
-        string id = userDoc.Contains("_id") ? userDoc["_id"].ToString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
-        string fullName = userDoc.Contains("FullName") && !userDoc["FullName"].IsBsonNull ? userDoc["FullName"].AsString :
-                         (userDoc.Contains("name") && !userDoc["name"].IsBsonNull ? userDoc["name"].AsString : "User");
-        string email = userDoc.Contains("email") && !userDoc["email"].IsBsonNull ? userDoc["email"].AsString :
-                      (userDoc.Contains("Email") && !userDoc["Email"].IsBsonNull ? userDoc["Email"].AsString : "");
-        string role = userDoc.Contains("role") && !userDoc["role"].IsBsonNull ? userDoc["role"].AsString :
-                     (userDoc.Contains("Role") && !userDoc["Role"].IsBsonNull ? userDoc["Role"].AsString : "User");
-        bool isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(email, "zaidm1323@gmail.com", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(email, "trendykart.app@gmail.com", StringComparison.OrdinalIgnoreCase);
+        string? rawId = userDoc.Contains("_id") && !userDoc["_id"].IsBsonNull ? userDoc["_id"].ToString() : null;
+        string id = string.IsNullOrWhiteSpace(rawId) ? Guid.NewGuid().ToString("N") : rawId;
+        string email = (GetBsonString(userDoc, "email", "Email") ?? "").Trim().ToLowerInvariant();
+        string fullName = GetBsonString(userDoc, "FullName", "name") ?? (string.IsNullOrEmpty(email) ? "User" : email.Split('@')[0]);
+        string role = GetBsonString(userDoc, "role", "Role") ?? "User";
+        bool isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase);
         if (isAdmin) role = "Admin";
 
         bool isVip = isAdmin;
-        if (!isVip)
+        if (!isVip && GetBsonBool(userDoc, "isVip", "IsVip") == true)
         {
-            bool hasVipFlag = (userDoc.Contains("isVip") && !userDoc["isVip"].IsBsonNull && userDoc["isVip"].ToBoolean()) ||
-                              (userDoc.Contains("IsVip") && !userDoc["IsVip"].IsBsonNull && userDoc["IsVip"].ToBoolean());
-            if (hasVipFlag)
-            {
-                if (userDoc.Contains("vipExpiresAt") && !userDoc["vipExpiresAt"].IsBsonNull)
-                {
-                    isVip = userDoc["vipExpiresAt"].ToUniversalTime() >= DateTime.UtcNow;
-                }
-                else if (userDoc.Contains("VipExpiresAt") && !userDoc["VipExpiresAt"].IsBsonNull)
-                {
-                    isVip = userDoc["VipExpiresAt"].ToUniversalTime() >= DateTime.UtcNow;
-                }
-                else
-                {
-                    isVip = true; // Lifetime VIP
-                }
-            }
+            DateTime? expiry = GetBsonDateTime(userDoc, "vipExpiresAt", "VipExpiresAt");
+            isVip = expiry == null || expiry >= DateTime.UtcNow;
         }
 
+        await SignInIdentityAsync(id, fullName, email, role, isVip, isPersistent);
+    }
+
+    private async Task SignInIdentityAsync(string id, string fullName, string email, string role, bool isVip, bool isPersistent)
+    {
         var claims = new List<Claim>
         {
-            new(ClaimTypes.NameIdentifier, id),
-            new(ClaimTypes.Name, fullName),
+            new(ClaimTypes.NameIdentifier, string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id),
+            new(ClaimTypes.Name, string.IsNullOrWhiteSpace(fullName) ? "User" : fullName),
             new(ClaimTypes.Email, email),
             new(ClaimTypes.Role, role),
             new("isVip", isVip ? "true" : "false")
@@ -173,8 +186,6 @@ public class AccountController : Controller
         return View(new LoginViewModel { ReturnUrl = returnUrl });
     }
 
-    private static readonly HttpClient _authClient = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-
     private async Task<(bool Success, string? ErrorMessage, BsonDocument? UserDoc)> TryCloudLoginAsync(string email, string password)
     {
         var cloudUrls = new[]
@@ -183,11 +194,8 @@ public class AccountController : Controller
             "https://savezonix.onrender.com/api/auth/login"
         };
 
-        var payload = JsonSerializer.Serialize(new
-        {
-            email = email.Trim().ToLowerInvariant(),
-            password = password
-        });
+        string cleanEmail = email.Trim().ToLowerInvariant();
+        var payload = JsonSerializer.Serialize(new { email = cleanEmail, password });
 
         foreach (var url in cloudUrls)
         {
@@ -195,7 +203,7 @@ public class AccountController : Controller
             {
                 using var content = new StringContent(payload, Encoding.UTF8, "application/json");
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                var resp = await _authClient.PostAsync(url, content, cts.Token);
+                using var resp = await _authClient.PostAsync(url, content, cts.Token);
                 var json = await resp.Content.ReadAsStringAsync(cts.Token);
 
                 using var doc = JsonDocument.Parse(json);
@@ -205,15 +213,21 @@ public class AccountController : Controller
                 {
                     if (root.TryGetProperty("user", out var u))
                     {
-                        string id = u.TryGetProperty("id", out var idProp) ? idProp.GetString() ?? "" : "";
-                        string name = u.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? "" : "";
-                        string uEmail = u.TryGetProperty("email", out var eProp) ? eProp.GetString() ?? "" : email;
+                        string? rawId = u.TryGetProperty("id", out var idProp) ? idProp.GetString() : null;
+                        string id = string.IsNullOrWhiteSpace(rawId) ? Guid.NewGuid().ToString("N") : rawId.Trim();
+                        string name = u.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? cleanEmail.Split('@')[0] : cleanEmail.Split('@')[0];
+                        string uEmail = (u.TryGetProperty("email", out var eProp) ? eProp.GetString() ?? cleanEmail : cleanEmail).Trim().ToLowerInvariant();
                         string role = u.TryGetProperty("role", out var rProp) ? rProp.GetString() ?? "User" : "User";
                         bool isVip = u.TryGetProperty("isVip", out var vProp) && vProp.GetBoolean();
+                        DateTime? vipExp = null;
+                        if (u.TryGetProperty("vipExpiresAt", out var veProp) && veProp.ValueKind == JsonValueKind.String && DateTime.TryParse(veProp.GetString(), out var parsedExp))
+                        {
+                            vipExp = parsedExp.ToUniversalTime();
+                        }
 
                         var userDoc = new BsonDocument
                         {
-                            { "_id", !string.IsNullOrEmpty(id) ? id : Guid.NewGuid().ToString("N") },
+                            { "_id", id },
                             { "name", name },
                             { "FullName", name },
                             { "email", uEmail },
@@ -221,37 +235,40 @@ public class AccountController : Controller
                             { "role", role },
                             { "Role", role },
                             { "isVip", isVip },
+                            { "vipExpiresAt", vipExp.HasValue ? vipExp.Value : BsonNull.Value },
                             { "isActive", true },
                             { "IsActive", true },
                             { "emailConfirmed", true }
                         };
 
-                        // Cache user locally for offline access
-                        try
+                        string localHash = MediaHelper.HashPassword(password);
+                        var cacheUser = new SaveZonixUser
                         {
-                            await _analyticsService.CreateOrUpdateUserAsync(new SaveZonixUser
-                            {
-                                Id = id,
-                                FullName = name,
-                                Email = uEmail,
-                                Role = role,
-                                IsVip = isVip,
-                                IsActive = true,
-                                PasswordHash = MediaHelper.HashPassword(password)
-                            });
-                        }
-                        catch { }
+                            Id = id,
+                            FullName = name,
+                            Email = uEmail,
+                            Role = role,
+                            IsVip = isVip,
+                            VipExpiresAt = vipExp,
+                            IsActive = true,
+                            PasswordHash = localHash
+                        };
+
+                        if (_scopeFactory != null)
+                            await AuthEndpoints.UpsertLocalSqliteUserAsync(_scopeFactory, cacheUser, emailConfirmed: true);
+
+                        try { await _analyticsService.CreateOrUpdateUserAsync(cacheUser); } catch { }
 
                         return (true, null, userDoc);
                     }
                 }
-                else if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                else if (resp.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
                 {
                     string errMsg = "Invalid email or password.";
-                    if (root.TryGetProperty("error", out var errProp))
-                    {
-                        errMsg = errProp.GetString() ?? errMsg;
-                    }
+                    if (root.TryGetProperty("error", out var errProp) && !string.IsNullOrWhiteSpace(errProp.GetString()))
+                        errMsg = errProp.GetString()!;
+                    else if (root.TryGetProperty("message", out var msgProp) && !string.IsNullOrWhiteSpace(msgProp.GetString()))
+                        errMsg = msgProp.GetString()!;
                     return (false, errMsg, null);
                 }
             }
@@ -271,18 +288,20 @@ public class AccountController : Controller
     {
         if (!ModelState.IsValid) return View(model);
 
-        var user = await FindUserByEmailAsync(model.Email);
-        if (user == null)
+        string cleanEmail = (model.Email ?? "").Trim().ToLowerInvariant();
+        var user = await FindUserByEmailAsync(cleanEmail);
+        LocalUser? localUser = user == null && _scopeFactory != null
+            ? await FindLocalSqliteUserEntityAsync(cleanEmail)
+            : null;
+
+        if (user == null && localUser == null)
         {
-            // Authenticate securely via Cloud API (Vercel / Render)
-            var (cloudOk, cloudError, cloudUser) = await TryCloudLoginAsync(model.Email, model.Password);
+            var (cloudOk, cloudError, cloudUser) = await TryCloudLoginAsync(cleanEmail, model.Password);
             if (cloudOk && cloudUser != null)
             {
                 await SignInUserAsync(cloudUser, model.RememberMe);
                 if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
-                {
                     return Redirect(model.ReturnUrl);
-                }
                 return RedirectToAction("Index", "Home");
             }
 
@@ -290,8 +309,10 @@ public class AccountController : Controller
             return View(model);
         }
 
-        bool isActive = user.Contains("isActive") && !user["isActive"].IsBsonNull ? user["isActive"].ToBoolean() :
-                       (user.Contains("IsActive") && !user["IsActive"].IsBsonNull ? user["IsActive"].ToBoolean() : true);
+        bool isActive = user != null
+            ? (GetBsonBool(user, "isActive", "IsActive") ?? true)
+            : localUser!.IsActive;
+
         if (!isActive)
         {
             ModelState.AddModelError(string.Empty, "Your account has been deactivated. Please contact support.");
@@ -299,27 +320,28 @@ public class AccountController : Controller
         }
 
         bool emailReq = await _adminSettingsService.GetSettingBoolAsync("EmailVerificationRequired", false);
-        bool emailConfirmed = user.Contains("emailConfirmed") && !user["emailConfirmed"].IsBsonNull ? user["emailConfirmed"].ToBoolean() : true;
+        bool emailConfirmed = user != null
+            ? (GetBsonBool(user, "emailConfirmed", "EmailConfirmed") ?? true)
+            : localUser!.EmailConfirmed;
+
         if (emailReq && !emailConfirmed)
         {
             ModelState.AddModelError(string.Empty, "Please verify your email address before logging in. Check your inbox for the verification link.");
             return View(model);
         }
 
-        string storedHash = user.Contains("password") && !user["password"].IsBsonNull ? user["password"].AsString :
-                           (user.Contains("PasswordHash") && !user["PasswordHash"].IsBsonNull ? user["PasswordHash"].AsString : "");
+        string storedHash = user != null
+            ? (GetBsonString(user, "password", "PasswordHash") ?? "")
+            : (localUser!.PasswordHash ?? "");
 
         if (!VerifyUserPassword(model.Password, storedHash))
         {
-            // Local check failed or hash updated on cloud: verify against Cloud API
-            var (cloudOk, cloudError, cloudUser) = await TryCloudLoginAsync(model.Email, model.Password);
+            var (cloudOk, cloudError, cloudUser) = await TryCloudLoginAsync(cleanEmail, model.Password);
             if (cloudOk && cloudUser != null)
             {
                 await SignInUserAsync(cloudUser, model.RememberMe);
                 if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
-                {
                     return Redirect(model.ReturnUrl);
-                }
                 return RedirectToAction("Index", "Home");
             }
 
@@ -327,8 +349,7 @@ public class AccountController : Controller
             return View(model);
         }
 
-        // Update last login in MongoDB if connected
-        if (_usersCollection != null)
+        if (_usersCollection != null && user != null)
         {
             try
             {
@@ -338,12 +359,19 @@ public class AccountController : Controller
             catch { }
         }
 
-        await SignInUserAsync(user, model.RememberMe);
+        if (user != null)
+        {
+            await SignInUserAsync(user, model.RememberMe);
+        }
+        else if (localUser != null)
+        {
+            bool isAdmin = string.Equals(localUser.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+            bool activeVip = isAdmin || (localUser.IsVip && (localUser.VipExpiresAt == null || localUser.VipExpiresAt >= DateTime.UtcNow));
+            await SignInIdentityAsync(localUser.Id, localUser.FullName, localUser.Email, isAdmin ? "Admin" : localUser.Role, activeVip, model.RememberMe);
+        }
 
         if (!string.IsNullOrEmpty(model.ReturnUrl) && Url.IsLocalUrl(model.ReturnUrl))
-        {
             return Redirect(model.ReturnUrl);
-        }
         return RedirectToAction("Index", "Home");
     }
 
@@ -352,9 +380,7 @@ public class AccountController : Controller
     public async Task<IActionResult> Register(string? returnUrl = null)
     {
         if (User.Identity?.IsAuthenticated == true)
-        {
             return RedirectToAction("Index", "Home");
-        }
 
         bool regEnabled = await _adminSettingsService.GetSettingBoolAsync("RegistrationEnabled", true);
         if (!regEnabled)
@@ -381,16 +407,20 @@ public class AccountController : Controller
             return View(model);
         }
 
-        var existingUser = await FindUserByEmailAsync(model.Email);
-        if (existingUser != null)
+        string normalizedEmail = model.Email.Trim().ToLowerInvariant();
+        if (await FindUserByEmailAsync(normalizedEmail) != null || await FindLocalSqliteUserEntityAsync(normalizedEmail) != null)
         {
             ModelState.AddModelError("Email", "An account with this email address already exists.");
             return View(model);
         }
 
-        string passwordHash = BCrypt.Net.BCrypt.HashPassword(model.Password);
-        string normalizedEmail = model.Email.Trim().ToLowerInvariant();
+        string passwordHash = MediaHelper.HashPassword(model.Password);
         string name = model.FullName.Trim();
+        bool emailReq = await _adminSettingsService.GetSettingBoolAsync("EmailVerificationRequired", false);
+        bool confirmedInitially = !emailReq;
+        string? rawToken = emailReq ? Convert.ToHexString(RandomNumberGenerator.GetBytes(32)) : null;
+        string? tokenHash = rawToken != null ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))) : null;
+        DateTime? tokenExpiry = emailReq ? DateTime.UtcNow.AddHours(24) : null;
 
         var newUserDoc = new BsonDocument
         {
@@ -405,7 +435,9 @@ public class AccountController : Controller
             { "isVip", false },
             { "isActive", true },
             { "IsActive", true },
-            { "emailConfirmed", true },
+            { "emailConfirmed", confirmedInitially },
+            { "emailVerificationTokenHash", tokenHash ?? (BsonValue)BsonNull.Value },
+            { "emailVerificationExpiresAt", tokenExpiry.HasValue ? tokenExpiry.Value : BsonNull.Value },
             { "createdAt", DateTime.UtcNow },
             { "updatedAt", DateTime.UtcNow }
         };
@@ -415,23 +447,31 @@ public class AccountController : Controller
             await _usersCollection.InsertOneAsync(newUserDoc);
         }
 
-        await _analyticsService.CreateOrUpdateUserAsync(new SaveZonixUser
+        var localUserObj = new SaveZonixUser
         {
+            Id = newUserDoc.Contains("_id") ? newUserDoc["_id"].ToString()! : Guid.NewGuid().ToString("N"),
             Email = normalizedEmail,
             FullName = name,
+            PasswordHash = passwordHash,
             Role = "User",
             AuthProvider = "Local",
             IsActive = true,
+            IsVip = false,
             CreatedAt = DateTime.UtcNow
-        });
+        };
 
-        bool emailReq = await _adminSettingsService.GetSettingBoolAsync("EmailVerificationRequired", false);
-        if (emailReq)
+        if (_scopeFactory != null)
         {
-            string confirmationLink = Url.Action("VerifyEmail", "Account", new { email = normalizedEmail }, Request.Scheme) ?? "";
+            await AuthEndpoints.UpsertLocalSqliteUserAsync(_scopeFactory, localUserObj, confirmedInitially, tokenHash, tokenExpiry);
+        }
+        await _analyticsService.CreateOrUpdateUserAsync(localUserObj);
+
+        if (emailReq && rawToken != null)
+        {
+            string confirmationLink = Url.Action("VerifyEmail", "Account", new { email = normalizedEmail, token = rawToken }, Request.Scheme) ?? "";
             if (!string.IsNullOrEmpty(confirmationLink))
             {
-                await _emailService.SendEmailConfirmationAsync(normalizedEmail, confirmationLink);
+                try { await _emailService.SendEmailConfirmationAsync(normalizedEmail, confirmationLink); } catch { }
             }
             return RedirectToAction("VerifyEmailSent", new { email = normalizedEmail });
         }
@@ -439,9 +479,7 @@ public class AccountController : Controller
         await SignInUserAsync(newUserDoc, isPersistent: true);
 
         if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl))
-        {
             return Redirect(returnUrl);
-        }
         return RedirectToAction("Index", "Home");
     }
 
@@ -455,26 +493,62 @@ public class AccountController : Controller
 
     [HttpGet]
     [AllowAnonymous]
-    public async Task<IActionResult> VerifyEmail(string email)
+    public async Task<IActionResult> VerifyEmail(string? email, string? token)
     {
-        if (string.IsNullOrEmpty(email))
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(token))
         {
             return View(new VerifyEmailViewModel { IsSuccess = false, Message = "Invalid email confirmation link." });
         }
 
-        var user = await FindUserByEmailAsync(email);
-        if (user == null)
+        string cleanEmail = email.Trim().ToLowerInvariant();
+        string providedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token.Trim())));
+
+        var mongoUser = await FindUserByEmailAsync(cleanEmail);
+        var localUser = await FindLocalSqliteUserEntityAsync(cleanEmail);
+        if (mongoUser == null && localUser == null)
         {
             return View(new VerifyEmailViewModel { IsSuccess = false, Message = "User account not found." });
         }
 
-        if (_usersCollection != null)
+        string? storedHash = mongoUser != null
+            ? GetBsonString(mongoUser, "emailVerificationTokenHash", "EmailVerificationTokenHash")
+            : localUser?.EmailVerificationTokenHash;
+        DateTime? expiresAt = mongoUser != null
+            ? GetBsonDateTime(mongoUser, "emailVerificationExpiresAt", "EmailVerificationExpiresAt")
+            : localUser?.EmailVerificationExpiresAt;
+
+        if (string.IsNullOrEmpty(storedHash) ||
+            !StreamSecurityHelper.ConstantTimeEquals(providedHash, storedHash) ||
+            (expiresAt.HasValue && DateTime.UtcNow > expiresAt.Value))
         {
-            var update = Builders<BsonDocument>.Update.Set("emailConfirmed", true);
-            await _usersCollection.UpdateOneAsync(Builders<BsonDocument>.Filter.Eq("_id", user["_id"]), update);
+            return View(new VerifyEmailViewModel { IsSuccess = false, Message = "Confirmation token is invalid or expired. Please request a new confirmation email." });
         }
 
-        return View(new VerifyEmailViewModel { IsSuccess = true, Message = "Your email has been confirmed successfully! You can now access all features." });
+        if (_usersCollection != null && mongoUser != null)
+        {
+            var update = Builders<BsonDocument>.Update
+                .Set("emailConfirmed", true)
+                .Unset("emailVerificationTokenHash")
+                .Unset("emailVerificationExpiresAt");
+            await _usersCollection.UpdateOneAsync(Builders<BsonDocument>.Filter.Eq("_id", mongoUser["_id"]), update);
+        }
+
+        if (_scopeFactory != null && localUser != null)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+            var dbUser = await db.LocalUsers.FirstOrDefaultAsync(u => u.Email == cleanEmail);
+            if (dbUser != null)
+            {
+                dbUser.EmailConfirmed = true;
+                dbUser.EmailVerificationTokenHash = null;
+                dbUser.EmailVerificationExpiresAt = null;
+                dbUser.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync();
+            }
+        }
+
+        return View(new VerifyEmailViewModel { IsSuccess = true, Message = "Your email has been confirmed successfully! You can now sign in and access all features." });
     }
 
     [HttpPost]
@@ -500,42 +574,51 @@ public class AccountController : Controller
         if (!ModelState.IsValid) return View(model);
 
         string cleanEmail = (model.Email ?? "").Trim().ToLowerInvariant();
+        bool sent = false;
+        string? lastError = null;
 
-        try
+        var cloudApiUrls = new[]
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            var cloudApiUrls = new[] { "https://savezonix.onrender.com/api/auth/send-reset-otp", "https://savezonix-pro.vercel.app/api/auth/send-reset-otp" };
+            "https://savezonix.onrender.com/api/auth/send-reset-otp",
+            "https://savezonix-pro.vercel.app/api/auth/send-reset-otp"
+        };
 
-            foreach (var url in cloudApiUrls)
+        foreach (var url in cloudApiUrls)
+        {
+            try
             {
+                var payload = JsonSerializer.Serialize(new { email = cleanEmail });
+                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var resp = await _authClient.PostAsync(url, content);
+                var respStr = await resp.Content.ReadAsStringAsync();
+
+                if (resp.IsSuccessStatusCode)
+                {
+                    sent = true;
+                    break;
+                }
+
                 try
                 {
-                    var payload = new { email = cleanEmail };
-                    var content = new StringContent(System.Text.Json.JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-                    var resp = await client.PostAsync(url, content);
-                    var respStr = await resp.Content.ReadAsStringAsync();
-
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        Console.WriteLine($"[ForgotPassword] Cloud OTP dispatched successfully to: {cleanEmail} via {url}");
-                        break;
-                    }
-                    else
-                    {
-                        Console.WriteLine($"[ForgotPassword] Cloud dispatch note ({url}): {respStr}");
-                    }
+                    using var doc = JsonDocument.Parse(respStr);
+                    if (doc.RootElement.TryGetProperty("error", out var e)) lastError = e.GetString();
+                    else if (doc.RootElement.TryGetProperty("message", out var m)) lastError = m.GetString();
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[ForgotPassword] Error calling {url}: {ex.Message}");
-                }
+                catch { }
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
             }
         }
-        catch (Exception ex)
+
+        if (!sent)
         {
-            Console.WriteLine($"[ForgotPassword] Request error: {ex.Message}");
+            ModelState.AddModelError(string.Empty, lastError ?? "Unable to send password reset code right now. Please try again shortly.");
+            return View(model);
         }
 
+        TempData["SuccessMessage"] = $"Reset verification code sent to {cleanEmail}.";
         return RedirectToAction("ResetPassword", new { email = cleanEmail });
     }
 
@@ -556,53 +639,42 @@ public class AccountController : Controller
         string cleanEmail = (model.Email ?? "").Trim().ToLowerInvariant();
         string cleanOtp = (model.Code ?? "").Trim();
 
-        // 1. Verify OTP with Cloud API (central verification)
         bool verified = false;
         string apiError = "Invalid or expired verification code. Please check the code in your email.";
 
-        try
+        var cloudApiUrls = new[]
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            var cloudApiUrls = new[] { "https://savezonix.onrender.com/api/auth/verify-reset-otp", "https://savezonix-pro.vercel.app/api/auth/verify-reset-otp" };
+            "https://savezonix.onrender.com/api/auth/verify-reset-otp",
+            "https://savezonix-pro.vercel.app/api/auth/verify-reset-otp"
+        };
 
-            foreach (var url in cloudApiUrls)
+        foreach (var url in cloudApiUrls)
+        {
+            try
             {
+                var payload = JsonSerializer.Serialize(new { email = cleanEmail, otp = cleanOtp, newPassword = model.Password });
+                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var resp = await _authClient.PostAsync(url, content);
+                var respStr = await resp.Content.ReadAsStringAsync();
+
+                if (resp.IsSuccessStatusCode)
+                {
+                    verified = true;
+                    break;
+                }
+
                 try
                 {
-                    var payload = new { email = cleanEmail, otp = cleanOtp, newPassword = model.Password };
-                    var content = new StringContent(System.Text.Json.JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-                    var resp = await client.PostAsync(url, content);
-                    var respStr = await resp.Content.ReadAsStringAsync();
-
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        verified = true;
-                        Console.WriteLine($"[ResetPassword] Verified and updated via Cloud API ({url}) for {cleanEmail}");
-                        break;
-                    }
-                    else
-                    {
-                        try
-                        {
-                            using var doc = System.Text.Json.JsonDocument.Parse(respStr);
-                            if (doc.RootElement.TryGetProperty("error", out var errProp))
-                            {
-                                apiError = errProp.GetString() ?? apiError;
-                            }
-                        }
-                        catch { }
-                    }
+                    using var doc = JsonDocument.Parse(respStr);
+                    if (doc.RootElement.TryGetProperty("error", out var errProp)) apiError = errProp.GetString() ?? apiError;
+                    else if (doc.RootElement.TryGetProperty("message", out var msgProp)) apiError = msgProp.GetString() ?? apiError;
                 }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[ResetPassword] Error reaching {url}: {ex.Message}");
-                }
+                catch { }
             }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[ResetPassword] Verification failed: {ex.Message}");
-            apiError = "Unable to connect to verification server. Please check your internet connection.";
+            catch (Exception ex)
+            {
+                apiError = $"Unable to connect to verification server: {ex.Message}";
+            }
         }
 
         if (!verified)
@@ -611,12 +683,11 @@ public class AccountController : Controller
             return View(model);
         }
 
-        // 2. Also sync local MongoDB if directly connected
-        try
+        string newHash = MediaHelper.HashPassword(model.Password);
+        if (_usersCollection != null)
         {
-            if (_usersCollection != null)
+            try
             {
-                string newHash = BCrypt.Net.BCrypt.HashPassword(model.Password);
                 var update = Builders<BsonDocument>.Update
                     .Set("password", newHash)
                     .Set("PasswordHash", newHash)
@@ -624,13 +695,21 @@ public class AccountController : Controller
                 await _usersCollection.UpdateOneAsync(
                     Builders<BsonDocument>.Filter.Or(
                         Builders<BsonDocument>.Filter.Eq("email", cleanEmail),
-                        Builders<BsonDocument>.Filter.Eq("Email", cleanEmail)
-                    ),
-                    update
-                );
+                        Builders<BsonDocument>.Filter.Eq("Email", cleanEmail)),
+                    update);
             }
+            catch { }
         }
-        catch { }
+
+        if (_scopeFactory != null)
+        {
+            await AuthEndpoints.UpsertLocalSqliteUserAsync(_scopeFactory, new SaveZonixUser
+            {
+                Email = cleanEmail,
+                PasswordHash = newHash,
+                IsActive = true
+            });
+        }
 
         TempData["SuccessMessage"] = "Your password has been reset successfully! Please sign in with your new password.";
         return RedirectToAction("Login");
@@ -639,11 +718,23 @@ public class AccountController : Controller
     [HttpPost]
     [AllowAnonymous]
     [ValidateAntiForgeryToken]
-    public IActionResult ExternalLogin(string provider, string? returnUrl = null)
+    public async Task<IActionResult> ExternalLogin(string provider, string? returnUrl = null)
     {
+        if (!string.Equals(provider, "Google", StringComparison.OrdinalIgnoreCase))
+        {
+            TempData["ErrorMessage"] = "Unsupported external login provider.";
+            return RedirectToAction("Login", new { returnUrl });
+        }
+
+        if (_schemeProvider != null && await _schemeProvider.GetSchemeAsync("Google") == null)
+        {
+            TempData["ErrorMessage"] = "Google Sign-In is not configured on this installation.";
+            return RedirectToAction("Login", new { returnUrl });
+        }
+
         var redirectUrl = Url.Action("ExternalLoginCallback", "Account", new { returnUrl });
         var properties = new AuthenticationProperties { RedirectUri = redirectUrl };
-        return Challenge(properties, provider);
+        return Challenge(properties, "Google");
     }
 
     [HttpGet]
@@ -652,62 +743,97 @@ public class AccountController : Controller
     {
         if (remoteError != null)
         {
+            await HttpContext.SignOutAsync(ExternalAuthScheme);
             TempData["ErrorMessage"] = $"Google Sign-In Error: {remoteError}";
             return RedirectToAction("Login", new { returnUrl });
         }
 
-        var authResult = await HttpContext.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-        var email = authResult.Principal?.FindFirstValue(ClaimTypes.Email) ?? User.FindFirstValue(ClaimTypes.Email);
-        var name = authResult.Principal?.FindFirstValue(ClaimTypes.Name) ?? User.FindFirstValue(ClaimTypes.Name) ?? email?.Split('@')[0] ?? "User";
+        var authResult = await HttpContext.AuthenticateAsync(ExternalAuthScheme);
+        var email = authResult.Principal?.FindFirstValue(ClaimTypes.Email)?.Trim().ToLowerInvariant();
+        var name = authResult.Principal?.FindFirstValue(ClaimTypes.Name) ?? email?.Split('@')[0] ?? "User";
+
+        await HttpContext.SignOutAsync(ExternalAuthScheme);
 
         if (!string.IsNullOrEmpty(email))
         {
             var user = await FindUserByEmailAsync(email);
+            var localUser = user == null ? await FindLocalSqliteUserEntityAsync(email) : null;
+
             if (user != null)
             {
+                if (GetBsonBool(user, "isActive", "IsActive") == false)
+                {
+                    ModelState.AddModelError(string.Empty, "Your account has been deactivated.");
+                    return View("Login", new LoginViewModel { ReturnUrl = returnUrl });
+                }
+
                 await SignInUserAsync(user, isPersistent: true);
                 if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
                 return RedirectToAction("Index", "Home");
             }
-            else
+
+            if (localUser != null)
             {
-                bool regEnabled = await _adminSettingsService.GetSettingBoolAsync("RegistrationEnabled", true);
-                if (!regEnabled)
+                if (!localUser.IsActive)
                 {
-                    ModelState.AddModelError(string.Empty, "New registrations are disabled.");
-                    return View("Login");
+                    ModelState.AddModelError(string.Empty, "Your account has been deactivated.");
+                    return View("Login", new LoginViewModel { ReturnUrl = returnUrl });
                 }
 
-                var newUser = new BsonDocument
-                {
-                    { "name", name },
-                    { "FullName", name },
-                    { "email", email.ToLowerInvariant() },
-                    { "Email", email.ToLowerInvariant() },
-                    { "role", "User" },
-                    { "Role", "User" },
-                    { "isVip", false },
-                    { "isActive", true },
-                    { "IsActive", true },
-                    { "emailConfirmed", true },
-                    { "authProvider", "Google" },
-                    { "createdAt", DateTime.UtcNow },
-                    { "updatedAt", DateTime.UtcNow }
-                };
-
-                if (_usersCollection != null)
-                {
-                    await _usersCollection.InsertOneAsync(newUser);
-                }
-
-                await SignInUserAsync(newUser, isPersistent: true);
+                bool isAdmin = string.Equals(localUser.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+                bool activeVip = isAdmin || (localUser.IsVip && (localUser.VipExpiresAt == null || localUser.VipExpiresAt >= DateTime.UtcNow));
+                await SignInIdentityAsync(localUser.Id, localUser.FullName, localUser.Email, isAdmin ? "Admin" : localUser.Role, activeVip, true);
                 if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
                 return RedirectToAction("Index", "Home");
             }
+
+            bool regEnabled = await _adminSettingsService.GetSettingBoolAsync("RegistrationEnabled", true);
+            if (!regEnabled)
+            {
+                ModelState.AddModelError(string.Empty, "New registrations are disabled.");
+                return View("Login", new LoginViewModel { ReturnUrl = returnUrl });
+            }
+
+            var newUser = new BsonDocument
+            {
+                { "name", name },
+                { "FullName", name },
+                { "email", email },
+                { "Email", email },
+                { "role", "User" },
+                { "Role", "User" },
+                { "isVip", false },
+                { "isActive", true },
+                { "IsActive", true },
+                { "emailConfirmed", true },
+                { "authProvider", "Google" },
+                { "createdAt", DateTime.UtcNow },
+                { "updatedAt", DateTime.UtcNow }
+            };
+
+            if (_usersCollection != null)
+                await _usersCollection.InsertOneAsync(newUser);
+
+            if (_scopeFactory != null)
+            {
+                await AuthEndpoints.UpsertLocalSqliteUserAsync(_scopeFactory, new SaveZonixUser
+                {
+                    Id = newUser.Contains("_id") ? newUser["_id"].ToString()! : Guid.NewGuid().ToString("N"),
+                    FullName = name,
+                    Email = email,
+                    Role = "User",
+                    AuthProvider = "Google",
+                    IsActive = true
+                }, emailConfirmed: true);
+            }
+
+            await SignInUserAsync(newUser, isPersistent: true);
+            if (!string.IsNullOrEmpty(returnUrl) && Url.IsLocalUrl(returnUrl)) return Redirect(returnUrl);
+            return RedirectToAction("Index", "Home");
         }
 
         ModelState.AddModelError(string.Empty, "Unable to sign in with Google.");
-        return View("Login");
+        return View("Login", new LoginViewModel { ReturnUrl = returnUrl });
     }
 
     [HttpGet]
@@ -718,71 +844,50 @@ public class AccountController : Controller
         string? userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
         BsonDocument? user = null;
-        if (!string.IsNullOrEmpty(email)) user = await FindUserByEmailAsync(email);
-        if (user == null && !string.IsNullOrEmpty(userId)) user = await FindUserByIdAsync(userId);
+        if (!string.IsNullOrWhiteSpace(email)) user = await FindUserByEmailAsync(email);
+        if (user == null && !string.IsNullOrWhiteSpace(userId)) user = await FindUserByIdAsync(userId);
 
-        string effectiveId = userId ?? (user?.Contains("_id") == true ? user["_id"].ToString() ?? "" : "");
-        string effectiveName = user != null && user.Contains("FullName") && !user["FullName"].IsBsonNull ? user["FullName"].AsString :
-                              (User.Identity?.Name ?? "User");
-        string effectiveEmail = email ?? (user != null && user.Contains("email") && !user["email"].IsBsonNull ? user["email"].AsString : "");
+        LocalUser? localUser = user == null && !string.IsNullOrWhiteSpace(email)
+            ? await FindLocalSqliteUserEntityAsync(email)
+            : null;
 
-        var (downloads, totalCount) = await _downloadHistoryService.GetUserDownloadsAsync(effectiveId, 1, 1000, null, null, null);
-        var completedCount = downloads.Count(d => d.Status == DownloadStatus.Completed);
-        var totalBytes = downloads.Where(d => d.Status == DownloadStatus.Completed).Sum(d => d.DownloadedBytes);
+        string effectiveId = !string.IsNullOrWhiteSpace(userId)
+            ? userId
+            : (user != null && user.Contains("_id") ? user["_id"].ToString() ?? "" : localUser?.Id ?? "");
+        string effectiveName = (user != null ? GetBsonString(user, "FullName", "name") : localUser?.FullName)
+            ?? User.Identity?.Name ?? "User";
+        string effectiveEmail = email
+            ?? (user != null ? GetBsonString(user, "email", "Email") : localUser?.Email)
+            ?? "";
 
-        // Role & VIP determination
-        string role = user != null && user.Contains("role") && !user["role"].IsBsonNull ? user["role"].AsString :
-                     (user != null && user.Contains("Role") && !user["Role"].IsBsonNull ? user["Role"].AsString : "User");
-        bool isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(effectiveEmail, "zaidm1323@gmail.com", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(effectiveEmail, "trendykart.app@gmail.com", StringComparison.OrdinalIgnoreCase);
+        var (totalCount, completedCount, totalBytes) = !string.IsNullOrWhiteSpace(effectiveId)
+            ? await _downloadHistoryService.GetUserAggregateStatsAsync(effectiveId)
+            : (0, 0, 0L);
+
+        string role = (user != null ? GetBsonString(user, "role", "Role") : localUser?.Role)
+            ?? User.FindFirstValue(ClaimTypes.Role)
+            ?? "User";
+        bool isAdmin = string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase);
         if (isAdmin) role = "Admin";
 
         bool isVip = isAdmin;
-        DateTime? vipExpiresAt = null;
-        string? vipPlan = null;
+        DateTime? vipExpiresAt = user != null ? GetBsonDateTime(user, "vipExpiresAt", "VipExpiresAt") : localUser?.VipExpiresAt;
+        string? vipPlan = user != null ? GetBsonString(user, "vipPlan", "VipPlan") : localUser?.VipPlan;
 
-        if (user != null)
+        if (!isVip)
         {
-            if (user.Contains("vipPlan") && !user["vipPlan"].IsBsonNull) vipPlan = user["vipPlan"].AsString;
-            else if (user.Contains("VipPlan") && !user["VipPlan"].IsBsonNull) vipPlan = user["VipPlan"].AsString;
-
-            if (user.Contains("vipExpiresAt") && !user["vipExpiresAt"].IsBsonNull)
+            bool hasVipFlag = user != null
+                ? (GetBsonBool(user, "isVip", "IsVip") == true)
+                : (localUser?.IsVip == true);
+            if (hasVipFlag)
             {
-                try { vipExpiresAt = user["vipExpiresAt"].ToUniversalTime(); } catch { }
-            }
-            else if (user.Contains("VipExpiresAt") && !user["VipExpiresAt"].IsBsonNull)
-            {
-                try { vipExpiresAt = user["VipExpiresAt"].ToUniversalTime(); } catch { }
-            }
-
-            if (!isVip)
-            {
-                bool hasVipFlag = (user.Contains("isVip") && !user["isVip"].IsBsonNull && user.GetValue("isVip").ToBoolean()) ||
-                                  (user.Contains("IsVip") && !user["IsVip"].IsBsonNull && user.GetValue("IsVip").ToBoolean());
-                if (hasVipFlag)
-                {
-                    isVip = vipExpiresAt == null || vipExpiresAt >= DateTime.UtcNow;
-                }
+                isVip = vipExpiresAt == null || vipExpiresAt >= DateTime.UtcNow;
             }
         }
 
-        if (!isVip && User.Claims.Any(c => c.Type == "isVip" && c.Value == "true"))
-        {
-            isVip = true;
-        }
-
-        DateTime? lastLoginAt = null;
-        if (user != null && user.Contains("lastLoginAt") && !user["lastLoginAt"].IsBsonNull)
-        {
-            try { lastLoginAt = user["lastLoginAt"].ToUniversalTime(); } catch { }
-        }
-
-        bool emailConfirmed = true;
-        if (user != null && user.Contains("emailConfirmed") && !user["emailConfirmed"].IsBsonNull)
-        {
-            try { emailConfirmed = user["emailConfirmed"].ToBoolean(); } catch { }
-        }
+        DateTime? lastLoginAt = user != null ? GetBsonDateTime(user, "lastLoginAt", "LastLoginAt") : localUser?.LastLoginAt;
+        bool emailConfirmed = user != null ? (GetBsonBool(user, "emailConfirmed", "EmailConfirmed") ?? true) : (localUser?.EmailConfirmed ?? true);
+        DateTime createdAt = (user != null ? GetBsonDateTime(user, "createdAt", "CreatedAt") : localUser?.CreatedAt) ?? DateTime.UtcNow;
 
         var model = new ProfileViewModel
         {
@@ -790,7 +895,7 @@ public class AccountController : Controller
             FullName = effectiveName,
             Email = effectiveEmail,
             EmailConfirmed = emailConfirmed,
-            CreatedAt = user != null && user.Contains("createdAt") && !user["createdAt"].IsBsonNull ? user["createdAt"].ToUniversalTime() : DateTime.UtcNow,
+            CreatedAt = createdAt,
             LastLoginAt = lastLoginAt,
             TotalDownloads = totalCount,
             CompletedDownloads = completedCount,
@@ -810,9 +915,16 @@ public class AccountController : Controller
     public async Task<IActionResult> UpdateProfile(string fullName)
     {
         string? email = User.FindFirstValue(ClaimTypes.Email);
-        if (!string.IsNullOrWhiteSpace(fullName) && !string.IsNullOrEmpty(email) && _usersCollection != null)
+        string? cleanName = fullName?.Trim();
+        if (string.IsNullOrWhiteSpace(cleanName) || cleanName.Length < 2 || cleanName.Length > 100 || string.IsNullOrEmpty(email))
         {
-            string cleanName = fullName.Trim();
+            TempData["ErrorMessage"] = "Name must be between 2 and 100 characters.";
+            return RedirectToAction("Profile");
+        }
+
+        bool updated = false;
+        if (_usersCollection != null)
+        {
             var update = Builders<BsonDocument>.Update
                 .Set("name", cleanName)
                 .Set("FullName", cleanName)
@@ -821,20 +933,39 @@ public class AccountController : Controller
             await _usersCollection.UpdateOneAsync(
                 Builders<BsonDocument>.Filter.Or(
                     Builders<BsonDocument>.Filter.Eq("email", email.ToLowerInvariant()),
-                    Builders<BsonDocument>.Filter.Eq("Email", email.ToLowerInvariant())
-                ),
-                update
-            );
+                    Builders<BsonDocument>.Filter.Eq("Email", email.ToLowerInvariant())),
+                update);
 
             var user = await FindUserByEmailAsync(email);
             if (user != null)
             {
                 await SignInUserAsync(user, isPersistent: true);
+                updated = true;
             }
-
-            TempData["SuccessMessage"] = "Profile updated successfully!";
         }
 
+        if (_scopeFactory != null)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+            var norm = email.Trim().ToLowerInvariant();
+            var local = await db.LocalUsers.FirstOrDefaultAsync(u => u.Email == norm);
+            if (local != null)
+            {
+                local.FullName = cleanName;
+                local.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync();
+                if (!updated)
+                {
+                    bool isAdmin = string.Equals(local.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+                    bool activeVip = isAdmin || (local.IsVip && (local.VipExpiresAt == null || local.VipExpiresAt >= DateTime.UtcNow));
+                    await SignInIdentityAsync(local.Id, local.FullName, local.Email, isAdmin ? "Admin" : local.Role, activeVip, true);
+                }
+                updated = true;
+            }
+        }
+
+        if (updated) TempData["SuccessMessage"] = "Profile updated successfully!";
         return RedirectToAction("Profile");
     }
 
@@ -853,11 +984,15 @@ public class AccountController : Controller
         if (!ModelState.IsValid) return View("Settings", model);
 
         string? email = User.FindFirstValue(ClaimTypes.Email);
-        var user = !string.IsNullOrEmpty(email) ? await FindUserByEmailAsync(email) : null;
-        if (user == null) return NotFound();
+        if (string.IsNullOrWhiteSpace(email)) return Unauthorized();
 
-        string storedHash = user.Contains("password") && !user["password"].IsBsonNull ? user["password"].AsString :
-                           (user.Contains("PasswordHash") && !user["PasswordHash"].IsBsonNull ? user["PasswordHash"].AsString : "");
+        var mongoUser = await FindUserByEmailAsync(email);
+        var localUser = mongoUser == null ? await FindLocalSqliteUserEntityAsync(email) : null;
+        if (mongoUser == null && localUser == null) return NotFound();
+
+        string storedHash = mongoUser != null
+            ? (GetBsonString(mongoUser, "password", "PasswordHash") ?? "")
+            : (localUser?.PasswordHash ?? "");
 
         if (!VerifyUserPassword(model.CurrentPassword, storedHash))
         {
@@ -865,14 +1000,24 @@ public class AccountController : Controller
             return View("Settings", model);
         }
 
-        string newHash = BCrypt.Net.BCrypt.HashPassword(model.NewPassword);
-        if (_usersCollection != null)
+        string newHash = MediaHelper.HashPassword(model.NewPassword);
+        if (_usersCollection != null && mongoUser != null)
         {
             var update = Builders<BsonDocument>.Update
                 .Set("password", newHash)
                 .Set("PasswordHash", newHash)
                 .Set("updatedAt", DateTime.UtcNow);
-            await _usersCollection.UpdateOneAsync(Builders<BsonDocument>.Filter.Eq("_id", user["_id"]), update);
+            await _usersCollection.UpdateOneAsync(Builders<BsonDocument>.Filter.Eq("_id", mongoUser["_id"]), update);
+        }
+
+        if (_scopeFactory != null)
+        {
+            await AuthEndpoints.UpsertLocalSqliteUserAsync(_scopeFactory, new SaveZonixUser
+            {
+                Email = email.Trim().ToLowerInvariant(),
+                PasswordHash = newHash,
+                IsActive = true
+            });
         }
 
         TempData["SuccessMessage"] = "Password changed successfully!";
@@ -883,16 +1028,18 @@ public class AccountController : Controller
     [AllowAnonymous]
     public async Task<IActionResult> Downloads(string? search, string? status, string? platform, int page = 1)
     {
-        string? userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        string? userEmail = User.FindFirstValue(ClaimTypes.Email);
+        int safePage = Math.Max(1, page);
+        string? userId = User.Identity?.IsAuthenticated == true
+            ? User.FindFirstValue(ClaimTypes.NameIdentifier)
+            : null;
 
         int pageSize = 8;
-        List<StreamHelper.Data.DownloadHistory> rawItems = new();
+        List<DownloadHistory> rawItems;
 
         var activeJobs = _queueManager.GetActiveJobs();
         try
         {
-            var activeTaskIds = SaveZonix.Core.DownloadTaskManager.GetActiveTaskIds();
+            var activeTaskIds = DownloadTaskManager.GetActiveTaskIds().ToHashSet();
             if (activeJobs != null)
             {
                 foreach (var job in activeJobs)
@@ -901,10 +1048,7 @@ public class AccountController : Controller
                     {
                         foreach (var it in job.Items)
                         {
-                            if (!string.IsNullOrEmpty(it.TaskId))
-                            {
-                                activeTaskIds.Add(it.TaskId);
-                            }
+                            if (!string.IsNullOrEmpty(it.TaskId)) activeTaskIds.Add(it.TaskId);
                         }
                     }
                 }
@@ -913,20 +1057,23 @@ public class AccountController : Controller
         }
         catch { }
 
-        if (!string.IsNullOrEmpty(userId))
+        if (!string.IsNullOrWhiteSpace(userId))
         {
             var res = await _downloadHistoryService.GetUserDownloadsAsync(userId, 1, 500, search, status, platform);
             rawItems = res.Items;
         }
         else
         {
-            var res = await _downloadHistoryService.GetAllDownloadsAsync(1, 500, search, status, platform, null);
+            // Privacy isolation: unauthenticated callers only see unclaimed guest downloads, never another user's rows
+            var res = await _downloadHistoryService.GetGuestDownloadsAsync(1, 500, search, status, platform);
             rawItems = res.Items;
         }
 
         var allGrouped = GroupDownloads(rawItems, activeJobs);
         int totalGroups = allGrouped.Count;
-        var pagedGroups = allGrouped.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        int totalPages = Math.Max(1, (int)Math.Ceiling(totalGroups / (double)pageSize));
+        safePage = Math.Min(safePage, totalPages);
+        var pagedGroups = allGrouped.Skip((safePage - 1) * pageSize).Take(pageSize).ToList();
 
         var model = new UserDownloadsViewModel
         {
@@ -935,16 +1082,16 @@ public class AccountController : Controller
             SearchTerm = search,
             StatusFilter = status,
             PlatformFilter = platform,
-            CurrentPage = page,
+            CurrentPage = safePage,
             TotalCount = totalGroups,
-            TotalPages = Math.Max(1, (int)Math.Ceiling(totalGroups / (double)pageSize)),
+            TotalPages = totalPages,
             PageSize = pageSize
         };
 
         return View(model);
     }
 
-    private static List<HistoryItemEntry> GroupDownloads(List<StreamHelper.Data.DownloadHistory> allDownloads, List<SaveZonix.Models.PlaylistBatchJobState>? activeJobs = null)
+    private static List<HistoryItemEntry> GroupDownloads(List<DownloadHistory> allDownloads, List<PlaylistBatchJobState>? activeJobs = null)
     {
         var finalEntries = new List<HistoryItemEntry>();
         var playlistBuckets = new Dictionary<string, HistoryItemEntry>(StringComparer.OrdinalIgnoreCase);
@@ -973,13 +1120,11 @@ public class AccountController : Controller
                     var parts = strategy["Playlist:".Length..].Split('•');
                     playlistCode = parts[0].Trim();
                     playlistTitle = parts.Length > 1 ? parts[1].Trim() : (!string.IsNullOrEmpty(seriesName) ? seriesName : "YouTube Playlist");
-                    string cleanTitleSlug = Regex.Replace(playlistTitle, @"[^a-zA-Z0-9]", "_").Trim('_');
-                    groupKey = $"PL_{cleanTitleSlug}";
+                    groupKey = $"PL_{MakeUnicodeSafeSlug(playlistTitle)}";
                 }
                 else if (!string.IsNullOrEmpty(seriesName))
                 {
-                    string cleanSlug = Regex.Replace(seriesName, @"[^a-zA-Z0-9_]", "_").Trim('_');
-                    groupKey = $"PL_{cleanSlug}";
+                    groupKey = $"PL_{MakeUnicodeSafeSlug(seriesName)}";
                     playlistCode = "PL-SERIES";
                     playlistTitle = seriesName;
                 }
@@ -1005,7 +1150,7 @@ public class AccountController : Controller
                         Platform = d.Platform,
                         ThumbnailUrl = d.ThumbnailUrl,
                         CreatedAt = d.CreatedAt,
-                        SubItems = new List<StreamHelper.Data.DownloadHistory>()
+                        SubItems = new List<DownloadHistory>()
                     };
                     playlistBuckets[groupKey] = group;
                 }
@@ -1014,11 +1159,10 @@ public class AccountController : Controller
                     group.JobId = matchingJobId;
                 }
 
-                // Deduplicate sub-items: prefer Completed state over Failed/Cancelled
-                string subItemKey = !string.IsNullOrWhiteSpace(d.FileName) ? d.FileName.Trim() : d.Title.Trim();
+                bool hasDistinctUrl = !string.IsNullOrWhiteSpace(d.OriginalUrl);
                 var existingSub = group.SubItems.FirstOrDefault(s =>
-                    string.Equals(!string.IsNullOrWhiteSpace(s.FileName) ? s.FileName.Trim() : s.Title.Trim(), subItemKey, StringComparison.OrdinalIgnoreCase) ||
-                    (!string.IsNullOrWhiteSpace(s.OriginalUrl) && !string.IsNullOrWhiteSpace(d.OriginalUrl) && string.Equals(s.OriginalUrl, d.OriginalUrl, StringComparison.OrdinalIgnoreCase)));
+                    string.Equals(s.Id, d.Id, StringComparison.OrdinalIgnoreCase) ||
+                    (hasDistinctUrl && !string.IsNullOrWhiteSpace(s.OriginalUrl) && string.Equals(s.OriginalUrl, d.OriginalUrl, StringComparison.OrdinalIgnoreCase)));
 
                 if (existingSub == null)
                 {
@@ -1026,15 +1170,13 @@ public class AccountController : Controller
                 }
                 else
                 {
-                    if (existingSub.Status != StreamHelper.Data.DownloadStatus.Completed && d.Status == StreamHelper.Data.DownloadStatus.Completed)
+                    if (existingSub.Status != DownloadStatus.Completed && d.Status == DownloadStatus.Completed)
                     {
-                        int idx = group.SubItems.IndexOf(existingSub);
-                        group.SubItems[idx] = d;
+                        group.SubItems[group.SubItems.IndexOf(existingSub)] = d;
                     }
                     else if (d.UpdatedAt > existingSub.UpdatedAt && d.Status == existingSub.Status)
                     {
-                        int idx = group.SubItems.IndexOf(existingSub);
-                        group.SubItems[idx] = d;
+                        group.SubItems[group.SubItems.IndexOf(existingSub)] = d;
                     }
                 }
 
@@ -1053,8 +1195,8 @@ public class AccountController : Controller
                     CreatedAt = d.CreatedAt,
                     TotalBytes = d.FileSize > 0 ? d.FileSize : d.DownloadedBytes,
                     TotalVideos = 1,
-                    CompletedCount = d.Status == StreamHelper.Data.DownloadStatus.Completed ? 1 : 0,
-                    FailedCount = d.Status is StreamHelper.Data.DownloadStatus.Failed or StreamHelper.Data.DownloadStatus.Cancelled ? 1 : 0,
+                    CompletedCount = d.Status == DownloadStatus.Completed ? 1 : 0,
+                    FailedCount = d.Status is DownloadStatus.Failed or DownloadStatus.Cancelled ? 1 : 0,
                     SingleItem = d
                 });
             }
@@ -1062,31 +1204,34 @@ public class AccountController : Controller
 
         foreach (var group in playlistBuckets.Values)
         {
-            if (group.TotalVideos <= 1 && group.SubItems.Count == 1)
+            if (group.SubItems.Count <= 1)
             {
-                var single = group.SubItems[0];
-                finalEntries.Add(new HistoryItemEntry
+                if (group.SubItems.Count == 1)
                 {
-                    IsPlaylistGroup = false,
-                    GroupKey = single.Id,
-                    Title = single.Title,
-                    Platform = single.Platform,
-                    ThumbnailUrl = single.ThumbnailUrl,
-                    CreatedAt = single.CreatedAt,
-                    TotalBytes = single.FileSize > 0 ? single.FileSize : single.DownloadedBytes,
-                    TotalVideos = 1,
-                    CompletedCount = single.Status == StreamHelper.Data.DownloadStatus.Completed ? 1 : 0,
-                    FailedCount = single.Status is StreamHelper.Data.DownloadStatus.Failed or StreamHelper.Data.DownloadStatus.Cancelled ? 1 : 0,
-                    SingleItem = single
-                });
+                    var single = group.SubItems[0];
+                    finalEntries.Add(new HistoryItemEntry
+                    {
+                        IsPlaylistGroup = false,
+                        GroupKey = single.Id,
+                        Title = single.Title,
+                        Platform = single.Platform,
+                        ThumbnailUrl = single.ThumbnailUrl,
+                        CreatedAt = single.CreatedAt,
+                        TotalBytes = single.FileSize > 0 ? single.FileSize : single.DownloadedBytes,
+                        TotalVideos = 1,
+                        CompletedCount = single.Status == DownloadStatus.Completed ? 1 : 0,
+                        FailedCount = single.Status is DownloadStatus.Failed or DownloadStatus.Cancelled ? 1 : 0,
+                        SingleItem = single
+                    });
+                }
             }
             else
             {
                 group.SubItems = group.SubItems.OrderBy(ExtractIndexNumber).ThenBy(s => s.CreatedAt).ToList();
                 group.TotalVideos = group.SubItems.Count;
                 group.TotalBytes = group.SubItems.Sum(s => s.FileSize > 0 ? s.FileSize : s.DownloadedBytes);
-                group.CompletedCount = group.SubItems.Count(s => s.Status == StreamHelper.Data.DownloadStatus.Completed);
-                group.FailedCount = group.SubItems.Count(s => s.Status is StreamHelper.Data.DownloadStatus.Failed or StreamHelper.Data.DownloadStatus.Cancelled);
+                group.CompletedCount = group.SubItems.Count(s => s.Status == DownloadStatus.Completed);
+                group.FailedCount = group.SubItems.Count(s => s.Status is DownloadStatus.Failed or DownloadStatus.Cancelled);
 
                 var validThumb = group.SubItems.FirstOrDefault(s => !string.IsNullOrEmpty(s.ThumbnailUrl))?.ThumbnailUrl;
                 if (!string.IsNullOrEmpty(validThumb) && (string.IsNullOrEmpty(group.ThumbnailUrl) || group.ThumbnailUrl.Contains("placeholder")))
@@ -1118,7 +1263,14 @@ public class AccountController : Controller
         return sortedEntries;
     }
 
-    private static int ExtractIndexNumber(StreamHelper.Data.DownloadHistory item)
+    private static string MakeUnicodeSafeSlug(string title)
+    {
+        string slug = Regex.Replace(title, @"[^\p{L}\p{N}]+", "_").Trim('_');
+        if (!string.IsNullOrEmpty(slug)) return slug;
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(title)))[..12];
+    }
+
+    private static int ExtractIndexNumber(DownloadHistory item)
     {
         string check = $"{item.ValidationDetails} {item.AudioVideoDetails}";
         int hashIdx = check.IndexOf('#');
@@ -1161,20 +1313,22 @@ public class AccountController : Controller
     private static string? ExtractYouTubeVideoId(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
-        var match = Regex.Match(url, @"(?:youtu\.be\/|v=|\/embed\/|\/v\/|\/shorts\/)([a-zA-Z0-9_-]{11})");
+        var match = Regex.Match(url, @"(?:youtu\.be\/|v=|\/embed\/|\/v\/|\/shorts\/|\/live\/)([a-zA-Z0-9_-]{11})");
         return match.Success ? match.Groups[1].Value : null;
     }
 
     [HttpPost]
+    [Authorize]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> CancelDownload(string id)
     {
         string? currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId)) return Unauthorized();
 
         var download = await _downloadHistoryService.GetDownloadByIdAsync(id);
-        if (download != null && (currentUserId == null || download.UserId == currentUserId || string.IsNullOrEmpty(download.UserId)))
+        if (download != null && (string.Equals(download.UserId, currentUserId, StringComparison.Ordinal) || User.IsInRole("Admin")))
         {
-            SaveZonix.Program.CancelTask(id);
+            DownloadTaskManager.CancelTask(id);
             _queueManager.CancelPlaylistItemByTaskId(id);
             await _downloadHistoryService.MarkCancelledAsync(id);
             TempData["SuccessMessage"] = "Download cancelled.";
@@ -1183,16 +1337,42 @@ public class AccountController : Controller
     }
 
     [HttpPost]
+    [Authorize]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> DeleteDownload(string id)
     {
         string? currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId)) return Unauthorized();
 
-        bool success = await _downloadHistoryService.DeleteDownloadAsync(id, currentUserId);
+        var download = await _downloadHistoryService.GetDownloadByIdAsync(id);
+        if (download != null && !string.IsNullOrWhiteSpace(download.UserId) &&
+            !string.Equals(download.UserId, currentUserId, StringComparison.Ordinal) &&
+            !User.IsInRole("Admin"))
+        {
+            return Forbid();
+        }
+
+        bool success = await _downloadHistoryService.DeleteDownloadAsync(id, User.IsInRole("Admin") ? null : currentUserId);
         if (success)
         {
             TempData["SuccessMessage"] = "Download record removed from history.";
         }
         return RedirectToAction("Downloads");
+    }
+
+    private async Task<LocalUser?> FindLocalSqliteUserEntityAsync(string email)
+    {
+        if (_scopeFactory == null || string.IsNullOrWhiteSpace(email)) return null;
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<SaveZonixDbContext>();
+            string norm = email.Trim().ToLowerInvariant();
+            return await db.LocalUsers.AsNoTracking().FirstOrDefaultAsync(u => u.Email == norm);
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

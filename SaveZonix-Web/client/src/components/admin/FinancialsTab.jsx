@@ -49,10 +49,10 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
   async function fetchFinancialData() {
     setLoading(true);
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/financials', {
+        credentials: 'include',
         headers: {
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         }
       });
@@ -77,12 +77,12 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
     setActionLoading(true);
     setFeedback('');
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/refund', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ paymentId, orderId })
@@ -101,12 +101,12 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
   async function handleGenerateKey() {
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const res = await fetch('/api/admin/generate-license-key', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({ plan: keyPlan })
@@ -126,14 +126,13 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
     const cleanId = rzpKeyId.trim();
     const cleanSecret = rzpKeySecret.trim();
+    const clearingAll = !cleanId && !cleanSecret;
 
-    // If clearing both to fallback to environment
-    if (!cleanId && !cleanSecret) {
+    if (clearingAll) {
       if (!window.confirm('Clearing both fields will revert to server environment variables. Continue?')) {
         return;
       }
     } else {
-      // Strict Key ID validation
       if (!cleanId.startsWith('rzp_test_') && !cleanId.startsWith('rzp_live_')) {
         alert('Validation Error: Key ID must start with "rzp_test_" or "rzp_live_". You cannot enter an email or arbitrary string.');
         return;
@@ -143,13 +142,15 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
         return;
       }
 
-      // Strict Key Secret validation
-      if (!cleanSecret || cleanSecret.length < 14) {
+      if (!settings?.razorpayKeySecretConfigured && (!cleanSecret || cleanSecret.length < 14)) {
         alert('Validation Error: Key Secret is required and must be at least 14 characters.');
         return;
       }
+      if (cleanSecret && cleanSecret.length < 14) {
+        alert('Validation Error: New Key Secret must be at least 14 characters.');
+        return;
+      }
 
-      // Explicit Confirmation
       const mode = cleanId.startsWith('rzp_live_') ? 'LIVE PRODUCTION' : 'TEST SANDBOX';
       const ok = window.confirm(
         `Confirm updating Razorpay credentials?\n\nGateway Mode: ${mode}\nKey ID: ${cleanId}\n\nAll client checkout requests will process through this gateway.`
@@ -159,23 +160,32 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
 
     setSavingKeys(true);
     try {
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_admin_token') || '';
-      const updated = {
+      const token = localStorage.getItem('savezonix_token') || '';
+      const payload = {
         ...settings,
         razorpayKeyId: cleanId,
-        razorpayKeySecret: cleanSecret
+        clearPaymentKeys: clearingAll
       };
+      if (cleanSecret) {
+        payload.razorpayKeySecret = cleanSecret;
+      } else {
+        delete payload.razorpayKeySecret;
+      }
       const res = await fetch('/api/admin/settings', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-key': 'savezonix_admin_2026',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
-        body: JSON.stringify(updated)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
-        setSettings(updated);
+        const resJson = await res.json().catch(() => ({}));
+        if (resJson.config) {
+          setSettings(resJson.config);
+        }
+        setRzpKeySecret('');
         setIsEditingKeys(false);
         setShowSecret(false);
         setFeedback('Razorpay credentials validated, saved, and locked successfully.');
@@ -277,6 +287,99 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
         </div>
       </div>
 
+      {/* Live VIP Pricing & Free Web Quota Controls */}
+      <div style={{ padding: '20px', background: '#0d131f', border: '1px solid #1a2333', borderRadius: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#f8fafc', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <IconCreditCard size={18} color="#fbbf24" /> VIP Pricing & Free Web Quota Controls
+            </h3>
+            <p style={{ color: '#64748b', fontSize: '12px', margin: '4px 0 0 0' }}>
+              Changes saved here take effect immediately across all landing pages, mobile browsers, and desktop apps.
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px' }}>
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#94a3b8', marginBottom: '6px' }}>
+              Free Web Trial Limit (Downloads)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={settings?.freeDailyLimit ?? 3}
+              onChange={(e) => setSettings && setSettings({ ...settings, freeDailyLimit: Number(e.target.value) })}
+              style={{ width: '100%', padding: '9px 12px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '8px', color: '#34d399', fontSize: '13px', fontWeight: 700 }}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#94a3b8', marginBottom: '6px' }}>
+              VIP Monthly Plan (INR ₹)
+            </label>
+            <input
+              type="number"
+              min={9}
+              value={settings?.vipMonthlyPriceINR ?? 99}
+              onChange={(e) => setSettings && setSettings({ ...settings, vipMonthlyPriceINR: Number(e.target.value) })}
+              style={{ width: '100%', padding: '9px 12px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '8px', color: '#fbbf24', fontSize: '13px', fontWeight: 700 }}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#94a3b8', marginBottom: '6px' }}>
+              VIP Annual Plan (INR ₹)
+            </label>
+            <input
+              type="number"
+              min={99}
+              value={settings?.vipAnnualPriceINR ?? 799}
+              onChange={(e) => setSettings && setSettings({ ...settings, vipAnnualPriceINR: Number(e.target.value) })}
+              style={{ width: '100%', padding: '9px 12px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '8px', color: '#fbbf24', fontSize: '13px', fontWeight: 700 }}
+            />
+          </div>
+
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#94a3b8', marginBottom: '6px' }}>
+              4K / Cinema VIP Lock
+            </label>
+            <select
+              value={settings?.lock4KForVip !== false ? 'true' : 'false'}
+              onChange={(e) => setSettings && setSettings({ ...settings, lock4KForVip: e.target.value === 'true' })}
+              style={{ width: '100%', padding: '9px 12px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '8px', color: '#f8fafc', fontSize: '13px' }}
+            >
+              <option value="true">Locked for VIP Only (Recommended)</option>
+              <option value="false">Open for All Users</option>
+            </select>
+          </div>
+        </div>
+
+        <div style={{ marginTop: '16px', display: 'flex', justifyContent: 'flex-end' }}>
+          <button
+            type="button"
+            onClick={onSaveSettings}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '9px 20px',
+              background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+              color: '#fff',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              border: 'none',
+              borderRadius: '8px',
+              cursor: 'pointer',
+              boxShadow: '0 4px 12px rgba(2, 132, 199, 0.3)'
+            }}
+          >
+            <IconCheck size={14} /> Save Pricing &amp; Quota Changes
+          </button>
+        </div>
+      </div>
+
       {/* Gateway Configuration & License Generator Split */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
         {/* Razorpay Gateway Credentials Container */}
@@ -362,9 +465,11 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
                 readOnly={!isEditingKeys}
                 disabled={!isEditingKeys}
                 autoComplete="off"
-                value={isEditingKeys ? rzpKeySecret : (settings?.razorpayKeySecret ? '••••••••••••••••' : '')}
+                value={isEditingKeys ? rzpKeySecret : (settings?.razorpayKeySecretConfigured || settings?.razorpayKeySecret ? (settings?.razorpayKeySecretPreview || '••••••••••••••••') : '')}
                 onChange={(e) => setRzpKeySecret(e.target.value)}
-                placeholder={isEditingKeys ? 'e.g. vUvYJ7aPC4v2igWG2Hx5elDL' : '(Not Configured - Using Default .env)'}
+                placeholder={isEditingKeys
+                  ? (settings?.razorpayKeySecretConfigured ? 'Leave blank to keep existing secret' : 'e.g. vUvYJ7aPC4v2igWG2Hx5elDL')
+                  : '(Not Configured - Using Default .env)'}
                 style={{
                   width: '100%',
                   padding: '8px 10px',

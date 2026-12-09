@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using SaveZonix.Services;
 using StreamHelper.Data;
@@ -29,8 +30,12 @@ public class AdminSettingsService : IAdminSettingsService
 {
     private readonly IMongoCollection<AdminSetting>? _collection;
     private readonly IRedisCacheService? _redis;
+    private readonly ILogger<AdminSettingsService>? _logger;
     private const string CacheKeyAll = "savezonix:settings:all";
     private const string CachePrefix = "savezonix:settings:";
+    private static readonly TimeSpan HydrationTtl = TimeSpan.FromMinutes(2);
+    private static DateTime _lastHydratedUtc = DateTime.MinValue;
+    private static bool IsHydrated => (DateTime.UtcNow - _lastHydratedUtc) < HydrationTtl;
 
     /// <summary>
     /// Default system configuration settings ensuring high-speed multi-threaded downloads,
@@ -46,20 +51,22 @@ public class AdminSettingsService : IAdminSettingsService
         { "StrictCdnMaxThreads", "24" },
         { "ShieldEnabledByDefault", "true" },
         { "MaintenanceMode", "false" },
-        { "DatabaseProvider", "MongoDB" },
+        { "DatabaseProvider", "Local" },
         { "MaxConcurrentDownloadsPerUser", "5" }
     };
 
     private static readonly ConcurrentDictionary<string, string> _memoryCache = new(SystemDefaults, StringComparer.OrdinalIgnoreCase);
 
-    public AdminSettingsService(IMongoDatabase? mongoDb = null, IRedisCacheService? redis = null)
+    public AdminSettingsService(IMongoDatabase? mongoDb = null, IRedisCacheService? redis = null, ILogger<AdminSettingsService>? logger = null)
     {
+        _logger = logger;
         try
         {
             _collection = mongoDb?.GetCollection<AdminSetting>("adminsettings");
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.LogWarning(ex, "Unable to initialize adminsettings Mongo collection.");
             _collection = null;
         }
         _redis = redis;
@@ -106,7 +113,7 @@ public class AdminSettingsService : IAdminSettingsService
     {
         try
         {
-            if (_memoryCache.TryGetValue(key, out var memVal) && !string.IsNullOrEmpty(memVal))
+            if (IsHydrated && _memoryCache.TryGetValue(key, out var memVal) && !string.IsNullOrEmpty(memVal))
                 return memVal;
 
             var all = await GetAllSettingsAsync();
@@ -127,9 +134,9 @@ public class AdminSettingsService : IAdminSettingsService
                         return setting.Value;
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // MongoDB offline or unreachable
+                    _logger?.LogWarning(ex, "MongoDB lookup failed for setting {Key}.", key);
                 }
             }
 
@@ -191,10 +198,12 @@ public class AdminSettingsService : IAdminSettingsService
     {
         var dict = new Dictionary<string, string>(SystemDefaults, StringComparer.OrdinalIgnoreCase);
 
-        // Preload any current in-memory cached entries
-        foreach (var kvp in _memoryCache)
+        if (_lastHydratedUtc != DateTime.MinValue || (_collection == null && _redis == null))
         {
-            dict[kvp.Key] = kvp.Value;
+            foreach (var kvp in _memoryCache)
+            {
+                dict[kvp.Key] = kvp.Value;
+            }
         }
 
         // 1. Try Redis cache first
@@ -210,12 +219,13 @@ public class AdminSettingsService : IAdminSettingsService
                         dict[kvp.Key] = kvp.Value;
                         _memoryCache[kvp.Key] = kvp.Value;
                     }
+                    _lastHydratedUtc = DateTime.UtcNow;
                     return dict;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Redis offline or unreachable, fall back gracefully
+                _logger?.LogWarning(ex, "Redis settings lookup failed.");
             }
         }
 
@@ -231,11 +241,13 @@ public class AdminSettingsService : IAdminSettingsService
                     _memoryCache[item.Key] = item.Value;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // MongoDB offline or unreachable, fall back gracefully to memory + defaults
+                _logger?.LogWarning(ex, "MongoDB GetAllSettingsAsync failed; falling back to defaults/memory.");
             }
         }
+
+        _lastHydratedUtc = DateTime.UtcNow;
 
         // 3. Write refreshed cache to Redis if available
         if (_redis != null && dict.Count > 0)
@@ -244,9 +256,9 @@ public class AdminSettingsService : IAdminSettingsService
             {
                 await _redis.SetAsync(CacheKeyAll, dict, TimeSpan.FromHours(2));
             }
-            catch
+            catch (Exception ex)
             {
-                // Redis offline or unreachable
+                _logger?.LogWarning(ex, "Redis settings cache write failed.");
             }
         }
 
@@ -256,6 +268,7 @@ public class AdminSettingsService : IAdminSettingsService
     public async Task UpdateSettingAsync(string key, string value, string? description = null, string? category = null)
     {
         _memoryCache[key] = value;
+        _lastHydratedUtc = DateTime.UtcNow;
 
         if (_collection != null)
         {
@@ -273,9 +286,9 @@ public class AdminSettingsService : IAdminSettingsService
                 var options = new ReplaceOptions { IsUpsert = true };
                 await _collection.ReplaceOneAsync(s => s.Key == key, setting, options);
             }
-            catch
+            catch (Exception ex)
             {
-                // MongoDB offline or unreachable; memory cache remains authoritative
+                _logger?.LogWarning(ex, "MongoDB UpdateSettingAsync failed for {Key}.", key);
             }
         }
 
@@ -285,18 +298,47 @@ public class AdminSettingsService : IAdminSettingsService
             {
                 await _redis.RemoveByPrefixAsync(CachePrefix);
             }
-            catch
+            catch (Exception ex)
             {
-                // Redis offline or unreachable
+                _logger?.LogWarning(ex, "Redis invalidation failed for {Key}.", key);
             }
         }
     }
 
     public async Task UpdateSettingsAsync(Dictionary<string, string> settings)
     {
+        if (settings == null || settings.Count == 0) return;
+
+        var writes = new List<WriteModel<AdminSetting>>(settings.Count);
+        var now = DateTime.UtcNow;
         foreach (var kvp in settings)
         {
-            await UpdateSettingAsync(kvp.Key, kvp.Value);
+            _memoryCache[kvp.Key] = kvp.Value;
+            if (_collection != null)
+            {
+                var doc = new AdminSetting
+                {
+                    Key = kvp.Key,
+                    Value = kvp.Value,
+                    Category = "General",
+                    UpdatedAt = now
+                };
+                var filter = Builders<AdminSetting>.Filter.Eq(s => s.Key, kvp.Key);
+                writes.Add(new ReplaceOneModel<AdminSetting>(filter, doc) { IsUpsert = true });
+            }
+        }
+        _lastHydratedUtc = now;
+
+        if (_collection != null && writes.Count > 0)
+        {
+            try
+            {
+                await _collection.BulkWriteAsync(writes);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "MongoDB BulkWriteAsync failed during UpdateSettingsAsync.");
+            }
         }
 
         if (_redis != null)
@@ -305,9 +347,9 @@ public class AdminSettingsService : IAdminSettingsService
             {
                 await _redis.RemoveByPrefixAsync(CachePrefix);
             }
-            catch
+            catch (Exception ex)
             {
-                // Redis offline or unreachable
+                _logger?.LogWarning(ex, "Redis invalidation failed during UpdateSettingsAsync.");
             }
         }
     }

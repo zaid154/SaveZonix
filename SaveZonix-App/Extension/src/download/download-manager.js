@@ -68,7 +68,7 @@
 
         async startDownload(video, selectedQualityUrl, selectedQualityLabel, onProgress, tabId, requestedThreads = 4) {
             const finalFileName = (root.FilenameGenerator && root.FilenameGenerator.generate(video, selectedQualityLabel)) || (video.title + '.mp4');
-            const threadCount = Math.max(1, Math.min(8, parseInt(requestedThreads || 4, 10)));
+            const threadCount = Math.max(1, Math.min(256, parseInt(requestedThreads || 4, 10)));
 
             console.log(`[StreamHelper] ð¬ [DOWNLOAD PIPELINE INITIATED] (${threadCount} threads)`);
             console.log(`[StreamHelper] ð¬ [FILE TARGET] "${finalFileName}"`);
@@ -233,6 +233,9 @@
                     }
 
                     delete this.activeProcessors[video.id];
+                    setTimeout(() => {
+                        try { URL.revokeObjectURL(blobUrl); } catch { }
+                    }, 60000);
                     resolve({ success: true, downloadId: dlId, filename: finalFileName });
                 });
             });

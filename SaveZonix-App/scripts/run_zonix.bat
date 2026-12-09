@@ -4,7 +4,7 @@ color 0B
 echo ---------------------------------------------------------
 echo   ZONIX - Ultra High-Speed Video Downloader Web Server
 echo ---------------------------------------------------------
-echo Starting web server at http://localhost:5000 ...
+echo Starting web server at http://localhost:50550 ...
 cd /d "%~dp0\.."
 dotnet run
-pause
+if not "%1"=="--no-pause" pause

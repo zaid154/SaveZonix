@@ -4,9 +4,11 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using SaveZonix.Core;
 using StreamHelper.Services;
 
 namespace SaveZonix.Services;
@@ -15,72 +17,139 @@ public class CloudSettingsSyncWorker : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<CloudSettingsSyncWorker> _logger;
-    private static readonly HttpClient _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-    private const string CloudConfigUrl = "https://savezonix.onrender.com/api/app-config";
+    private readonly string _cloudConfigUrl;
+    private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+        ConnectTimeout = TimeSpan.FromSeconds(10)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(10)
+    };
 
-    public CloudSettingsSyncWorker(IServiceProvider serviceProvider, ILogger<CloudSettingsSyncWorker> logger)
+    public CloudSettingsSyncWorker(
+        IServiceProvider serviceProvider,
+        ILogger<CloudSettingsSyncWorker> logger,
+        IConfiguration? config = null)
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        string baseUrl = config?["CloudApi:BaseUrl"]?.TrimEnd('/') ?? "https://savezonix.onrender.com";
+        _cloudConfigUrl = $"{baseUrl}/api/app-config";
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("[CloudSyncWorker] Starting periodic Cloud Configuration sync...");
+        _logger.LogInformation("[CloudSyncWorker] Starting periodic Cloud Configuration sync ({Url})...", _cloudConfigUrl);
 
-        // Initial delay on startup
         await Task.Delay(5000, stoppingToken);
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var response = await _httpClient.GetAsync(CloudConfigUrl, stoppingToken);
+                using var response = await _httpClient.GetAsync(_cloudConfigUrl, stoppingToken);
                 if (response.IsSuccessStatusCode)
                 {
                     var json = await response.Content.ReadAsStringAsync(stoppingToken);
                     using var doc = JsonDocument.Parse(json);
                     var root = doc.RootElement;
 
-                    using var scope = _serviceProvider.CreateScope();
-                    var adminSettings = scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
-
-                    var updates = new Dictionary<string, string>();
-
-                    if (root.TryGetProperty("latestAppVersion", out var lv))
-                        updates["LatestAppVersion"] = lv.GetString() ?? "2.5.1";
-
-                    if (root.TryGetProperty("minAllowedVersion", out var mv))
-                        updates["MinAllowedVersion"] = mv.GetString() ?? "2.0.0";
-
-                    if (root.TryGetProperty("forceUpdate", out var fu))
-                        updates["ForceUpdate"] = fu.GetBoolean().ToString().ToLowerInvariant();
-
-                    if (root.TryGetProperty("appDownloadUrl", out var du) && !string.IsNullOrWhiteSpace(du.GetString()))
-                        updates["DownloadUrl"] = du.GetString()!;
-
-                    if (root.TryGetProperty("freeDailyLimit", out var fdl))
-                        updates["FreeDailyDownloadLimit"] = fdl.GetInt32().ToString();
-
-                    if (root.TryGetProperty("lock4KForVip", out var l4k))
-                        updates["Lock4KForVIP"] = l4k.GetBoolean().ToString().ToLowerInvariant();
-
-                    if (root.TryGetProperty("announcementMessage", out var am))
-                        updates["AnnouncementMessage"] = am.GetString() ?? "";
-
-                    if (updates.Count > 0)
+                    if (root.ValueKind == JsonValueKind.Object)
                     {
-                        await adminSettings.UpdateSettingsAsync(updates);
+                        using var scope = _serviceProvider.CreateScope();
+                        var adminSettings = scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
+                        var existing = await adminSettings.GetAllSettingsAsync();
+                        var updates = BuildChangedSettings(root, existing);
+
+                        if (updates.Count > 0)
+                        {
+                            await adminSettings.UpdateSettingsAsync(updates);
+                        }
                     }
                 }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
             }
             catch (Exception ex)
             {
                 _logger.LogDebug("[CloudSyncWorker] Notice: {Message}", ex.Message);
             }
 
-            // Sync every 30 seconds
             await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
         }
+    }
+
+    internal static Dictionary<string, string> BuildChangedSettings(JsonElement root, IReadOnlyDictionary<string, string>? current)
+    {
+        var desired = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (TryGetString(root, "latestAppVersion", out var lv))
+            desired["LatestAppVersion"] = lv;
+        if (TryGetString(root, "minAllowedVersion", out var mv))
+            desired["MinAllowedVersion"] = mv;
+        if (TryGetBool(root, "forceUpdate", out var fu))
+            desired["ForceUpdate"] = fu ? "true" : "false";
+        if (TryGetString(root, "appDownloadUrl", out var du))
+            desired["DownloadUrl"] = du;
+        if (TryGetInt(root, "freeDailyLimit", out var fdl))
+            desired["FreeDailyDownloadLimit"] = fdl.ToString();
+        if (TryGetBool(root, "lock4KForVip", out var l4k))
+            desired["Lock4KForVIP"] = l4k ? "true" : "false";
+        if (TryGetString(root, "announcementMessage", out var am, allowEmpty: true))
+            desired["AnnouncementMessage"] = am;
+        if (TryGetBool(root, "registrationEnabled", out var reg))
+            desired["RegistrationEnabled"] = reg ? "true" : "false";
+        if (TryGetBool(root, "emailVerificationRequired", out var evr))
+            desired["EmailVerificationRequired"] = evr ? "true" : "false";
+        if (TryGetBool(root, "maintenanceMode", out var mm))
+            desired["MaintenanceMode"] = mm ? "true" : "false";
+        if (TryGetInt(root, "defaultThreads", out var dt) && dt >= 1)
+            desired["DefaultThreads"] = Math.Clamp(dt, 1, 256).ToString();
+        if (TryGetInt(root, "maxThreads", out var mt) && mt >= 1)
+            desired["MaxThreads"] = Math.Clamp(mt, 1, 256).ToString();
+        if (TryGetInt(root, "strictCdnMaxThreads", out var st) && st >= 1)
+            desired["StrictCdnMaxThreads"] = Math.Clamp(st, 1, 128).ToString();
+
+        var delta = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in desired)
+        {
+            if (current == null || !current.TryGetValue(kv.Key, out var prev) || !string.Equals(prev, kv.Value, StringComparison.Ordinal))
+            {
+                delta[kv.Key] = kv.Value;
+            }
+        }
+        return delta;
+    }
+
+    private static bool TryGetString(JsonElement root, string prop, out string value, bool allowEmpty = false)
+    {
+        value = string.Empty;
+        if (!root.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.String) return false;
+        var s = el.GetString();
+        if (!allowEmpty && string.IsNullOrWhiteSpace(s)) return false;
+        value = s ?? string.Empty;
+        return true;
+    }
+
+    private static bool TryGetBool(JsonElement root, string prop, out bool value)
+    {
+        value = false;
+        if (!root.TryGetProperty(prop, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.True) { value = true; return true; }
+        if (el.ValueKind == JsonValueKind.False) { value = false; return true; }
+        if (el.ValueKind == JsonValueKind.String && bool.TryParse(el.GetString(), out var b)) { value = b; return true; }
+        return false;
+    }
+
+    private static bool TryGetInt(JsonElement root, string prop, out int value)
+    {
+        value = 0;
+        if (!root.TryGetProperty(prop, out var el)) return false;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out value)) return true;
+        if (el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), out value)) return true;
+        return false;
     }
 }

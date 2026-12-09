@@ -1,7 +1,10 @@
 {
-  "name": "savezonix-web",
-  "version": "1.0.0",
-  "description": "SaveZonix Central Web & API Portal",
+  "name": "savezonix",
+  "version": "2.0.0",
+  "description": "SaveZonix — Universal High-Performance Media Downloader Suite (MERN Stack)",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "workspaces": [
     "server",
     "client"
@@ -12,8 +15,10 @@
     "server": "npm run start --workspace=server",
     "server:dev": "npm run dev --workspace=server",
     "client": "npm run dev --workspace=client",
-    "client:build": "npm run build --workspace=client",
-    "build": "npm run build --workspace=client",
+    "client:build": "npm run build --prefix client",
+    "build:extension": "node scripts/build-protected-extension.js",
+    "build:exe": "node scripts/build-exe.js",
+    "build": "npm run build --prefix client",
     "start": "concurrently -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server\" \"npm run client\"",
     "dev": "concurrently -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server:dev\" \"npm run client\""
   },

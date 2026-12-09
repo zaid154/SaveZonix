@@ -1,15 +1,44 @@
 using System.Diagnostics;
 using System.Net;
+using Zonix.Core.Engines;
 
 namespace Zonix.Core;
 
-public class ParallelDownloader
+public class ParallelDownloader : IDisposable
 {
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
 
     public ParallelDownloader(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? SaveZonix.Core.MediaHelper.CreateConfiguredHttpClient();
+        if (httpClient != null)
+        {
+            _httpClient = httpClient;
+            _ownsHttpClient = false;
+        }
+        else
+        {
+            _httpClient = StreamSecurityHelper.CreatePublicHttpClient(TimeSpan.FromMinutes(10));
+            _ownsHttpClient = true;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+    }
+
+    private static void AttachVaultCookie(HttpRequestMessage req, Uri uri)
+    {
+        if (!req.Headers.Contains("Cookie"))
+        {
+            string? cookie = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(uri);
+            if (!string.IsNullOrEmpty(cookie))
+                req.Headers.TryAddWithoutValidation("Cookie", cookie);
+        }
     }
 
     public async Task<List<SegmentItem>> DownloadSegmentsAsync(
@@ -58,113 +87,106 @@ public class ParallelDownloader
         double smoothedSpeedBytesPerSec = 0.0;
 
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+        using var progressCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var progressTask = Task.Run(async () =>
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken))
+            try
             {
-                if (cancellationToken.IsCancellationRequested || downloadedCount >= totalSegments) break;
-
-                long nowTicks = Stopwatch.GetTimestamp();
-                long currentBytes = Interlocked.Read(ref totalBytes);
-                int currentDownloaded = Interlocked.CompareExchange(ref downloadedCount, 0, 0);
-
-                sampleQueue.Enqueue((nowTicks, currentBytes));
-
-                long maxAgeTicks = (long)(3.0 * Stopwatch.Frequency);
-                while (sampleQueue.Count > 3 && (nowTicks - sampleQueue.Peek().Ticks) > maxAgeTicks)
+                while (await timer.WaitForNextTickAsync(progressCts.Token))
                 {
-                    sampleQueue.Dequeue();
-                }
+                    if (progressCts.Token.IsCancellationRequested || Volatile.Read(ref downloadedCount) >= totalSegments) break;
 
-                double currentSpeedMBps = 0.0;
-                TimeSpan eta = TimeSpan.FromSeconds(-1);
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    long currentBytes = Interlocked.Read(ref totalBytes);
+                    int currentDownloaded = Volatile.Read(ref downloadedCount);
 
-                if (sampleQueue.Count >= 2)
-                {
-                    var oldest = sampleQueue.Peek();
-                    double windowSeconds = (double)(nowTicks - oldest.Ticks) / Stopwatch.Frequency;
-                    long deltaBytes = currentBytes - oldest.Bytes;
+                    sampleQueue.Enqueue((nowTicks, currentBytes));
 
-                    if (windowSeconds >= 0.3 && deltaBytes >= 0)
+                    long maxAgeTicks = (long)(3.0 * Stopwatch.Frequency);
+                    while (sampleQueue.Count > 3 && (nowTicks - sampleQueue.Peek().Ticks) > maxAgeTicks)
                     {
-                        double rawInstantSpeed = deltaBytes / windowSeconds;
-
-                        smoothedSpeedBytesPerSec = (smoothedSpeedBytesPerSec <= 0) 
-                            ? rawInstantSpeed 
-                            : (0.35 * rawInstantSpeed + 0.65 * smoothedSpeedBytesPerSec);
-
-                        currentSpeedMBps = smoothedSpeedBytesPerSec / (1024.0 * 1024.0);
-                        if (currentSpeedMBps > peakSpeedMBps) peakSpeedMBps = currentSpeedMBps;
+                        sampleQueue.Dequeue();
                     }
-                }
 
-                // Calculate Rock-Solid Genuine ETA & Accurate Total Size
-                long estTotal = initialEstimatedBytes > 0 ? initialEstimatedBytes : 0;
-                double elapsedSecs = Math.Max(0.5, stopwatch.Elapsed.TotalSeconds);
-                double overallAverageSpeed = (double)currentBytes / elapsedSecs;
+                    double currentSpeedMBps = 0.0;
+                    TimeSpan eta = TimeSpan.FromSeconds(-1);
 
-                // Dynamically refine estimate based on actual completed media segments (ignoring tiny init segments < 20KB)
-                var completedMediaSegs = segments.Where(s => s.IsDownloaded && s.SizeBytes > 20480).ToList();
-                if (completedMediaSegs.Count >= 2)
-                {
-                    double avgSeg = (double)completedMediaSegs.Sum(s => s.SizeBytes) / completedMediaSegs.Count;
-                    long liveMeasuredTotal = (long)(avgSeg * totalSegments);
-
-                    if (initialEstimatedBytes > 0)
+                    if (sampleQueue.Count >= 2)
                     {
-                        // Weighted blend: 30% initial estimate + 70% actual measured segments
-                        estTotal = (long)(initialEstimatedBytes * 0.30 + liveMeasuredTotal * 0.70);
+                        var oldest = sampleQueue.Peek();
+                        double windowSeconds = (double)(nowTicks - oldest.Ticks) / Stopwatch.Frequency;
+                        long deltaBytes = currentBytes - oldest.Bytes;
+
+                        if (windowSeconds >= 0.3 && deltaBytes >= 0)
+                        {
+                            double rawInstantSpeed = deltaBytes / windowSeconds;
+
+                            smoothedSpeedBytesPerSec = (smoothedSpeedBytesPerSec <= 0)
+                                ? rawInstantSpeed
+                                : (0.35 * rawInstantSpeed + 0.65 * smoothedSpeedBytesPerSec);
+
+                            currentSpeedMBps = smoothedSpeedBytesPerSec / (1024.0 * 1024.0);
+                            if (currentSpeedMBps > peakSpeedMBps) peakSpeedMBps = currentSpeedMBps;
+                        }
+                    }
+
+                    long estTotal = initialEstimatedBytes > 0 ? initialEstimatedBytes : 0;
+                    double elapsedSecs = Math.Max(0.5, stopwatch.Elapsed.TotalSeconds);
+                    double overallAverageSpeed = (double)currentBytes / elapsedSecs;
+
+                    var completedMediaSegs = segments.Where(s => s.IsDownloaded && s.SizeBytes > 20480).ToList();
+                    if (completedMediaSegs.Count >= 2)
+                    {
+                        double avgSeg = (double)completedMediaSegs.Sum(s => s.SizeBytes) / completedMediaSegs.Count;
+                        long liveMeasuredTotal = (long)(avgSeg * totalSegments);
+                        estTotal = initialEstimatedBytes > 0
+                            ? (long)(initialEstimatedBytes * 0.30 + liveMeasuredTotal * 0.70)
+                            : liveMeasuredTotal;
+                    }
+                    else if (initialEstimatedBytes > 0)
+                    {
+                        estTotal = initialEstimatedBytes;
+                    }
+                    else if (currentBytes > 102400)
+                    {
+                        estTotal = (long)(currentBytes * (totalSegments / Math.Max(1.0, (double)currentDownloaded + 0.5)));
+                    }
+
+                    long remainingBytes = Math.Max(0, estTotal - currentBytes);
+                    if (remainingBytes <= 0 || currentDownloaded >= totalSegments)
+                    {
+                        eta = TimeSpan.Zero;
                     }
                     else
                     {
-                        estTotal = liveMeasuredTotal;
+                        double reliableSpeed = Math.Max(
+                            smoothedSpeedBytesPerSec * 0.65 + overallAverageSpeed * 0.35,
+                            overallAverageSpeed * 0.6);
+
+                        if (reliableSpeed > 10240)
+                        {
+                            double rawEtaSeconds = (double)remainingBytes / reliableSpeed;
+                            eta = TimeSpan.FromSeconds(Math.Min(1800, Math.Max(1.0, rawEtaSeconds)));
+                        }
                     }
-                }
-                else if (initialEstimatedBytes > 0)
-                {
-                    estTotal = initialEstimatedBytes;
-                }
-                else if (currentBytes > 102400)
-                {
-                    estTotal = (long)(currentBytes * (totalSegments / Math.Max(1.0, (double)currentDownloaded + 0.5)));
-                }
 
-                long remainingBytes = (long)Math.Max(0, estTotal - currentBytes);
-
-                if (remainingBytes <= 0 || currentDownloaded >= totalSegments)
-                {
-                    eta = TimeSpan.Zero;
-                }
-                else
-                {
-                    // Blended reliable speed: 65% recent smoothed speed + 35% overall average speed
-                    double reliableSpeed = Math.Max(
-                        smoothedSpeedBytesPerSec * 0.65 + overallAverageSpeed * 0.35, 
-                        overallAverageSpeed * 0.6
-                    );
-
-                    if (reliableSpeed > 10240)
+                    progress?.Report(new DownloadProgressReport
                     {
-                        double rawEtaSeconds = (double)remainingBytes / reliableSpeed;
-                        eta = TimeSpan.FromSeconds(Math.Min(1800, Math.Max(1.0, rawEtaSeconds)));
-                    }
+                        TotalSegments = totalSegments,
+                        DownloadedSegments = currentDownloaded,
+                        TotalBytesDownloaded = currentBytes,
+                        EstimatedTotalBytes = estTotal,
+                        SpeedMBps = currentSpeedMBps,
+                        PeakSpeedMBps = peakSpeedMBps,
+                        ActiveThreads = activeConcurrency,
+                        Elapsed = stopwatch.Elapsed,
+                        EstimatedTimeRemaining = eta,
+                        Status = $"Downloading in Parallel ({activeConcurrency} Threads)..."
+                    });
                 }
-
-                progress?.Report(new DownloadProgressReport
-                {
-                    TotalSegments = totalSegments,
-                    DownloadedSegments = currentDownloaded,
-                    TotalBytesDownloaded = currentBytes,
-                    EstimatedTotalBytes = estTotal,
-                    SpeedMBps = currentSpeedMBps,
-                    PeakSpeedMBps = peakSpeedMBps,
-                    ActiveThreads = activeConcurrency,
-                    Elapsed = stopwatch.Elapsed,
-                    EstimatedTimeRemaining = eta,
-                    Status = $"Downloading in Parallel ({activeConcurrency} Threads)..."
-                });
             }
-        }, cancellationToken);
+            catch (OperationCanceledException) { }
+        }, CancellationToken.None);
 
         // Adaptive Parallel Execution
         var parallelOptions = new ParallelOptions
@@ -173,20 +195,36 @@ public class ParallelDownloader
             CancellationToken = cancellationToken
         };
 
-        await Parallel.ForEachAsync(segments, parallelOptions, async (seg, ct) =>
+        try
         {
-            try
+            await Parallel.ForEachAsync(segments, parallelOptions, async (seg, ct) =>
             {
-                await DownloadSingleSegmentWithRetryAsync(seg, totalBytesRef: (delta) => Interlocked.Add(ref totalBytes, delta), ct);
-                Interlocked.Increment(ref downloadedCount);
-            }
-            catch (Exception)
-            {
-                // Individual segment error handled by internal retry
-            }
-        });
+                try
+                {
+                    await DownloadSingleSegmentWithRetryAsync(seg, totalBytesRef: delta => Interlocked.Add(ref totalBytes, delta), ct);
+                    if (seg.IsDownloaded)
+                    {
+                        Interlocked.Increment(ref downloadedCount);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Individual segment error handled via missingSegments validation below
+                }
+            });
+        }
+        finally
+        {
+            progressCts.Cancel();
+            try { await progressTask; } catch { }
+            stopwatch.Stop();
+        }
 
-        stopwatch.Stop();
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Strict 100% segment download integrity check
         var missingSegments = segments
@@ -363,62 +401,67 @@ public class ParallelDownloader
         double smoothedSpeed = 0.0;
 
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
+        using var progressCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var progressTask = Task.Run(async () =>
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken))
+            try
             {
-                if (cancellationToken.IsCancellationRequested || completedChunks >= chunks.Count) break;
-
-                long nowTicks = Stopwatch.GetTimestamp();
-                long currentBytes = Interlocked.Read(ref totalBytes);
-                int done = Interlocked.CompareExchange(ref completedChunks, 0, 0);
-
-                sampleQueue.Enqueue((nowTicks, currentBytes));
-                long maxAgeTicks = (long)(3.0 * Stopwatch.Frequency);
-                while (sampleQueue.Count > 3 && (nowTicks - sampleQueue.Peek().Ticks) > maxAgeTicks)
+                while (await timer.WaitForNextTickAsync(progressCts.Token))
                 {
-                    sampleQueue.Dequeue();
-                }
+                    if (progressCts.Token.IsCancellationRequested || Volatile.Read(ref completedChunks) >= chunks.Count) break;
 
-                double curSpeed = 0.0;
-                TimeSpan eta = TimeSpan.FromSeconds(-1);
+                    long nowTicks = Stopwatch.GetTimestamp();
+                    long currentBytes = Interlocked.Read(ref totalBytes);
+                    int done = Volatile.Read(ref completedChunks);
 
-                if (sampleQueue.Count >= 2)
-                {
-                    var oldest = sampleQueue.Peek();
-                    double winSec = (double)(nowTicks - oldest.Ticks) / Stopwatch.Frequency;
-                    long dBytes = currentBytes - oldest.Bytes;
-
-                    if (winSec >= 0.3 && dBytes >= 0)
+                    sampleQueue.Enqueue((nowTicks, currentBytes));
+                    long maxAgeTicks = (long)(3.0 * Stopwatch.Frequency);
+                    while (sampleQueue.Count > 3 && (nowTicks - sampleQueue.Peek().Ticks) > maxAgeTicks)
                     {
-                        double rawSpeed = dBytes / winSec;
-                        smoothedSpeed = (smoothedSpeed <= 0) ? rawSpeed : (0.35 * rawSpeed + 0.65 * smoothedSpeed);
-                        curSpeed = smoothedSpeed / (1024.0 * 1024.0);
-                        if (curSpeed > peakSpeedMBps) peakSpeedMBps = curSpeed;
+                        sampleQueue.Dequeue();
                     }
-                }
 
-                if (confirmedLength > 0 && smoothedSpeed > 10240)
-                {
-                    long remBytes = Math.Max(0, confirmedLength - currentBytes);
-                    eta = TimeSpan.FromSeconds(Math.Max(1.0, (double)remBytes / smoothedSpeed));
-                }
+                    double curSpeed = 0.0;
+                    TimeSpan eta = TimeSpan.FromSeconds(-1);
 
-                progress?.Report(new DownloadProgressReport
-                {
-                    TotalSegments = chunks.Count,
-                    DownloadedSegments = done,
-                    TotalBytesDownloaded = currentBytes,
-                    EstimatedTotalBytes = confirmedLength,
-                    SpeedMBps = curSpeed,
-                    PeakSpeedMBps = peakSpeedMBps,
-                    ActiveThreads = activeWorkers,
-                    Elapsed = stopwatch.Elapsed,
-                    EstimatedTimeRemaining = eta,
-                    Status = $"⚡ Turbo Downloading ({chunks.Count} Slices @ {activeWorkers} Sockets)..."
-                });
+                    if (sampleQueue.Count >= 2)
+                    {
+                        var oldest = sampleQueue.Peek();
+                        double winSec = (double)(nowTicks - oldest.Ticks) / Stopwatch.Frequency;
+                        long dBytes = currentBytes - oldest.Bytes;
+
+                        if (winSec >= 0.3 && dBytes >= 0)
+                        {
+                            double rawSpeed = dBytes / winSec;
+                            smoothedSpeed = (smoothedSpeed <= 0) ? rawSpeed : (0.35 * rawSpeed + 0.65 * smoothedSpeed);
+                            curSpeed = smoothedSpeed / (1024.0 * 1024.0);
+                            if (curSpeed > peakSpeedMBps) peakSpeedMBps = curSpeed;
+                        }
+                    }
+
+                    if (confirmedLength > 0 && smoothedSpeed > 10240)
+                    {
+                        long remBytes = Math.Max(0, confirmedLength - currentBytes);
+                        eta = TimeSpan.FromSeconds(Math.Max(1.0, (double)remBytes / smoothedSpeed));
+                    }
+
+                    progress?.Report(new DownloadProgressReport
+                    {
+                        TotalSegments = chunks.Count,
+                        DownloadedSegments = done,
+                        TotalBytesDownloaded = currentBytes,
+                        EstimatedTotalBytes = confirmedLength,
+                        SpeedMBps = curSpeed,
+                        PeakSpeedMBps = peakSpeedMBps,
+                        ActiveThreads = activeWorkers,
+                        Elapsed = stopwatch.Elapsed,
+                        EstimatedTimeRemaining = eta,
+                        Status = $"⚡ Turbo Downloading ({chunks.Count} Slices @ {activeWorkers} Sockets)..."
+                    });
+                }
             }
-        }, cancellationToken);
+            catch (OperationCanceledException) { }
+        }, CancellationToken.None);
 
         var parallelOptions = new ParallelOptions
         {
@@ -426,29 +469,46 @@ public class ParallelDownloader
             CancellationToken = cancellationToken
         };
 
+        bool rangeFailed = false;
         try
         {
             await Parallel.ForEachAsync(chunks, parallelOptions, async (chunk, ct) =>
             {
-                await DownloadRangeChunkWithRetryAsync(chunk, delta => Interlocked.Add(ref totalBytes, delta), ct);
+                await DownloadRangeChunkWithRetryAsync(chunk, confirmedLength, delta => Interlocked.Add(ref totalBytes, delta), ct);
                 if (chunk.IsDownloaded)
                 {
                     Interlocked.Increment(ref completedChunks);
                 }
             });
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            progressCts.Cancel();
+            try { await progressTask; } catch { }
+            throw;
+        }
         catch
         {
-            return await DownloadDirectSingleStreamAsync(fileUrl, tempDirectory, confirmedLength, progress, cancellationToken);
+            rangeFailed = true;
+        }
+        finally
+        {
+            progressCts.Cancel();
+            try { await progressTask; } catch { }
+            stopwatch.Stop();
         }
 
-        if (chunks.Any(c => !c.IsDownloaded || !File.Exists(c.LocalTempPath) || new FileInfo(c.LocalTempPath).Length == 0))
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (rangeFailed || chunks.Any(c => !c.IsDownloaded || !File.Exists(c.LocalTempPath) || new FileInfo(c.LocalTempPath).Length != (c.RangeEnd - c.RangeStart + 1)))
         {
+            foreach (var c in chunks)
+            {
+                try { if (File.Exists(c.LocalTempPath)) File.Delete(c.LocalTempPath); } catch { }
+            }
             Console.WriteLine("[Downloader] Range chunks incomplete or blocked by CDN — falling back to single progressive stream.");
             return await DownloadDirectSingleStreamAsync(fileUrl, tempDirectory, confirmedLength, progress, cancellationToken);
         }
-
-        stopwatch.Stop();
 
         progress?.Report(new DownloadProgressReport
         {
@@ -483,14 +543,18 @@ public class ParallelDownloader
             IsDownloaded = false
         };
 
-        var uri = new Uri(fileUrl);
+        if (!Uri.TryCreate(fileUrl, UriKind.Absolute, out var uri))
+        {
+            throw new InvalidOperationException("Invalid download URL.");
+        }
         var referers = StreamSecurityHelper.GetCandidateReferers(uri);
         string referer = referers.Count > 0 ? referers[0] : "";
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, fileUrl);
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
             if (!string.IsNullOrEmpty(referer)) req.Headers.TryAddWithoutValidation("Referer", referer);
+            AttachVaultCookie(req, uri);
 
             using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             res.EnsureSuccessStatusCode();
@@ -512,8 +576,9 @@ public class ParallelDownloader
                     totalBytes += bytesRead;
 
                     double spd = (totalBytes / (1024.0 * 1024.0)) / Math.Max(0.1, sw.Elapsed.TotalSeconds);
-                    TimeSpan eta = reportedLen > 0 && spd > 0.01 
-                        ? TimeSpan.FromSeconds((reportedLen - totalBytes) / (spd * 1024.0 * 1024.0)) 
+                    long remaining = Math.Max(0, reportedLen - totalBytes);
+                    TimeSpan eta = reportedLen > 0 && spd > 0.01
+                        ? TimeSpan.FromSeconds(remaining / (spd * 1024.0 * 1024.0))
                         : TimeSpan.Zero;
 
                     progress?.Report(new DownloadProgressReport
@@ -536,9 +601,19 @@ public class ParallelDownloader
                 System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
             }
 
+            if (reportedLen > 0 && totalBytes != reportedLen)
+            {
+                throw new IOException($"Single-stream download truncated ({totalBytes}/{reportedLen} bytes).");
+            }
+
             singleChunk.SizeBytes = totalBytes;
             singleChunk.IsDownloaded = true;
             return new List<SegmentItem> { singleChunk };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(singleChunk.LocalTempPath)) File.Delete(singleChunk.LocalTempPath); } catch { }
+            throw;
         }
         catch (Exception ex)
         {
@@ -547,7 +622,8 @@ public class ParallelDownloader
 
             foreach (var refCandidate in referers)
             {
-                if (await DownloadSegmentWithCurlAsync(fileUrl, singleChunk.LocalTempPath, refCandidate, ct))
+                ct.ThrowIfCancellationRequested();
+                if (await DownloadSegmentWithCurlAsync(fileUrl, singleChunk.LocalTempPath, refCandidate, -1, -1, ct))
                 {
                     var fi = new FileInfo(singleChunk.LocalTempPath);
                     if (fi.Length > 1024)
@@ -573,7 +649,7 @@ public class ParallelDownloader
         }
     }
 
-    private async Task DownloadRangeChunkWithRetryAsync(SegmentItem chunk, Action<int> totalBytesRef, CancellationToken ct, int maxRetries = 8)
+    private async Task DownloadRangeChunkWithRetryAsync(SegmentItem chunk, long confirmedTotalLength, Action<long> totalBytesRef, CancellationToken ct, int maxRetries = 8)
     {
         int attempt = 0;
         var uri = new Uri(chunk.Url);
@@ -589,7 +665,12 @@ public class ParallelDownloader
                 try { existingBytes = new FileInfo(chunk.LocalTempPath).Length; } catch { existingBytes = 0; }
             }
 
-            if (existingBytes >= expectedTotalBytes && expectedTotalBytes > 0)
+            if (existingBytes > expectedTotalBytes)
+            {
+                try { File.Delete(chunk.LocalTempPath); } catch { }
+                existingBytes = 0;
+            }
+            else if (existingBytes == expectedTotalBytes && expectedTotalBytes > 0)
             {
                 chunk.SizeBytes = existingBytes;
                 chunk.IsDownloaded = true;
@@ -604,9 +685,9 @@ public class ParallelDownloader
                 string referer = referers[(attempt - 1) % referers.Count];
 
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attemptCts.CancelAfter(TimeSpan.FromSeconds(45)); // 45s socket/read timeout for heavy CDNs
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(45));
 
-                using var request = new HttpRequestMessage(HttpMethod.Get, chunk.Url);
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                 if (uri.Host.Contains("googlevideo", StringComparison.OrdinalIgnoreCase) || uri.Host.Contains("youtube", StringComparison.OrdinalIgnoreCase))
                 {
                     request.Version = System.Net.HttpVersion.Version11;
@@ -628,14 +709,24 @@ public class ParallelDownloader
                         }
                     }
                 }
+                AttachVaultCookie(request, uri);
                 request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(rangeReqStart, rangeReqEnd);
 
                 using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token);
                 response.EnsureSuccessStatusCode();
 
-                if (response.StatusCode == HttpStatusCode.OK && rangeReqStart > 0)
+                bool singleFullChunkAllowed = rangeReqStart == 0 && expectedTotalBytes == confirmedTotalLength;
+                if (response.StatusCode != HttpStatusCode.PartialContent && !singleFullChunkAllowed)
                 {
-                    throw new InvalidOperationException("Server returned 200 OK instead of 206 Partial Content for byte range.");
+                    throw new InvalidOperationException($"Server returned {(int)response.StatusCode} instead of 206 Partial Content for byte range.");
+                }
+
+                if (response.StatusCode == HttpStatusCode.PartialContent &&
+                    response.Content.Headers.ContentRange is { HasRange: true } contentRange &&
+                    contentRange.From.HasValue &&
+                    contentRange.From.Value != rangeReqStart)
+                {
+                    throw new InvalidDataException($"Content-Range offset mismatch: expected {rangeReqStart}, got {contentRange.From.Value}.");
                 }
 
                 await using var contentStream = await response.Content.ReadAsStreamAsync(attemptCts.Token);
@@ -647,11 +738,12 @@ public class ParallelDownloader
 
                 try
                 {
-                    while (true)
+                    while (existingBytes < expectedTotalBytes)
                     {
+                        int toRead = (int)Math.Min(524288, expectedTotalBytes - existingBytes);
                         attemptCts.CancelAfter(TimeSpan.FromSeconds(35));
-                        bytesRead = await contentStream.ReadAsync(buffer, 0, 524288, attemptCts.Token);
-                        if (bytesRead == 0) break;
+                        bytesRead = await contentStream.ReadAsync(buffer, 0, toRead, attemptCts.Token);
+                        if (bytesRead <= 0) break;
 
                         await fileStream.WriteAsync(buffer, 0, bytesRead, attemptCts.Token);
                         existingBytes += bytesRead;
@@ -665,28 +757,30 @@ public class ParallelDownloader
 
                 await fileStream.FlushAsync(ct);
 
-                if (expectedTotalBytes > 0 && existingBytes < expectedTotalBytes)
+                if (expectedTotalBytes > 0 && existingBytes != expectedTotalBytes)
                 {
-                    throw new InvalidOperationException($"Incomplete chunk: expected {expectedTotalBytes} bytes, received {existingBytes} bytes so far.");
+                    throw new InvalidOperationException($"Incomplete chunk: expected {expectedTotalBytes} bytes, received {existingBytes} bytes.");
                 }
 
                 chunk.SizeBytes = existingBytes;
                 chunk.IsDownloaded = true;
                 return;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
             {
-                // Resume from existing bytes on next attempt — DO NOT subtract bytes, DO NOT delete partial file
                 Console.WriteLine($"[ParallelDownloader] Chunk #{chunk.Index} attempt {attempt} retry notice: {ex.Message} (Resuming from {existingBytes}/{expectedTotalBytes} bytes)");
                 await Task.Delay(200 * attempt, ct);
             }
         }
 
-        // If all retries exhausted, check if we got the full chunk anyway
         if (File.Exists(chunk.LocalTempPath))
         {
             long fiLen = new FileInfo(chunk.LocalTempPath).Length;
-            if (fiLen >= expectedTotalBytes)
+            if (fiLen == expectedTotalBytes)
             {
                 chunk.SizeBytes = fiLen;
                 chunk.IsDownloaded = true;
@@ -694,7 +788,7 @@ public class ParallelDownloader
         }
     }
 
-    private async Task DownloadSingleSegmentWithRetryAsync(SegmentItem segment, Action<int> totalBytesRef, CancellationToken ct, int maxRetries = 8)
+    private async Task DownloadSingleSegmentWithRetryAsync(SegmentItem segment, Action<long> totalBytesRef, CancellationToken ct, int maxRetries = 8)
     {
         int attempt = 0;
         string rawUrl = segment.Url;
@@ -712,10 +806,13 @@ public class ParallelDownloader
             rawUrl = rawUrl.Split('#')[0];
         }
 
-        var uri = new Uri(rawUrl);
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
         var referers = StreamSecurityHelper.GetCandidateReferers(uri);
 
-        while (attempt < maxRetries)
+        while (attempt < maxRetries && !ct.IsCancellationRequested)
         {
             try
             {
@@ -723,13 +820,14 @@ public class ParallelDownloader
                 string referer = referers[(attempt - 1) % referers.Count];
 
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                attemptCts.CancelAfter(TimeSpan.FromSeconds(90)); // 90s per segment to prevent premature socket cancellation on large HD segments
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(90));
 
-                using var request = new HttpRequestMessage(HttpMethod.Get, rawUrl);
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                 request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
                 request.Headers.TryAddWithoutValidation("Accept", "*/*");
                 request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
                 request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
+                AttachVaultCookie(request, uri);
 
                 if (rangeStart >= 0 && rangeEnd >= rangeStart)
                 {
@@ -763,20 +861,26 @@ public class ParallelDownloader
                     Console.WriteLine($"[ParallelDownloader] Seg #{segment.Index} attempt {attempt}: 0 bytes from {uri.Host}");
                 }
             }
-            catch (Exception ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                Console.WriteLine($"[ParallelDownloader] Seg #{segment.Index} attempt {attempt} failed: {ex.GetType().Name}: {ex.Message.Substring(0, Math.Min(120, ex.Message.Length))}");
+                throw;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                Console.WriteLine($"[ParallelDownloader] Seg #{segment.Index} attempt {attempt} failed: {ex.GetType().Name}: {ex.Message[..Math.Min(120, ex.Message.Length)]}");
                 try { if (File.Exists(segment.LocalTempPath)) File.Delete(segment.LocalTempPath); } catch { }
 
                 string referer = referers.Count > 0 ? referers[0] : "";
-                if (await DownloadSegmentWithCurlAsync(rawUrl, segment.LocalTempPath, referer, ct))
+                if (await DownloadSegmentWithCurlAsync(rawUrl, segment.LocalTempPath, referer, rangeStart, rangeEnd, ct))
                 {
                     var fi = new FileInfo(segment.LocalTempPath);
-                    if (fi.Length > 500) // Minimum valid video segment size (prevents 1-byte or error-page files)
+                    if (fi.Length > 500)
                     {
-                        segment.SizeBytes = fi.Length;
+                        await UnmaskEncapsulationFileIfNeededAsync(segment.LocalTempPath, ct);
+                        long finalLen = new FileInfo(segment.LocalTempPath).Length;
+                        segment.SizeBytes = finalLen;
                         segment.IsDownloaded = true;
-                        totalBytesRef((int)fi.Length);
+                        totalBytesRef(finalLen);
                         return;
                     }
                     else
@@ -785,14 +889,18 @@ public class ParallelDownloader
                     }
                 }
 
-                await Task.Delay(100 * attempt, ct);
+                if (attempt < maxRetries)
+                {
+                    await Task.Delay(100 * attempt, ct);
+                }
             }
         }
-        Console.WriteLine($"[ParallelDownloader] Seg #{segment.Index} EXHAUSTED all {maxRetries} retries for: {rawUrl.Substring(0, Math.Min(80, rawUrl.Length))}...");
+        Console.WriteLine($"[ParallelDownloader] Seg #{segment.Index} EXHAUSTED all {maxRetries} retries for: {rawUrl[..Math.Min(80, rawUrl.Length)]}...");
     }
 
-    private static async Task<bool> DownloadSegmentWithCurlAsync(string url, string localPath, string referer, CancellationToken ct)
+    private static async Task<bool> DownloadSegmentWithCurlAsync(string url, string localPath, string referer, long rangeStart, long rangeEnd, CancellationToken ct)
     {
+        System.Diagnostics.Process? proc = null;
         try
         {
             string executable = OperatingSystem.IsWindows()
@@ -806,9 +914,8 @@ public class ParallelDownloader
             };
             psi.ArgumentList.Add("--silent");
             psi.ArgumentList.Add("--show-error");
-            psi.ArgumentList.Add("--fail"); // Fail fast on HTTP 4xx/5xx (prevents writing 1-byte error responses)
+            psi.ArgumentList.Add("--fail");
             psi.ArgumentList.Add("--location");
-            psi.ArgumentList.Add("--insecure");
             psi.ArgumentList.Add("--max-time");
             psi.ArgumentList.Add("90");
             psi.ArgumentList.Add("--retry");
@@ -817,6 +924,11 @@ public class ParallelDownloader
             psi.ArgumentList.Add("1");
             psi.ArgumentList.Add("--user-agent");
             psi.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36");
+            if (rangeStart >= 0 && rangeEnd >= rangeStart)
+            {
+                psi.ArgumentList.Add("--range");
+                psi.ArgumentList.Add($"{rangeStart}-{rangeEnd}");
+            }
             if (!string.IsNullOrEmpty(referer))
             {
                 psi.ArgumentList.Add("--referer");
@@ -827,33 +939,77 @@ public class ParallelDownloader
                     psi.ArgumentList.Add($"Origin: {rUri.Scheme}://{rUri.Host}");
                 }
             }
+            if (Uri.TryCreate(url, UriKind.Absolute, out var targetUri))
+            {
+                string? cookieHeader = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(targetUri);
+                if (!string.IsNullOrEmpty(cookieHeader))
+                {
+                    psi.ArgumentList.Add("--header");
+                    psi.ArgumentList.Add($"Cookie: {cookieHeader}");
+                }
+            }
             psi.ArgumentList.Add("--output");
             psi.ArgumentList.Add(localPath);
             psi.ArgumentList.Add(url);
 
-            using var proc = System.Diagnostics.Process.Start(psi);
+            proc = System.Diagnostics.Process.Start(psi);
             if (proc == null) return false;
             await proc.WaitForExitAsync(ct);
-            return File.Exists(localPath) && new FileInfo(localPath).Length > 500;
+            return proc.ExitCode == 0 && File.Exists(localPath) && new FileInfo(localPath).Length > 500;
+        }
+        catch (OperationCanceledException)
+        {
+            SaveZonix.Core.MediaHelper.SafeKillProcessTree(proc);
+            throw;
         }
         catch
         {
+            SaveZonix.Core.MediaHelper.SafeKillProcessTree(proc);
             return false;
         }
+        finally
+        {
+            proc?.Dispose();
+        }
+    }
+
+    private static async Task UnmaskEncapsulationFileIfNeededAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || fi.Length < 188 || fi.Length > 50 * 1024 * 1024) return;
+            byte[] header = new byte[4];
+            await using (var fs = File.OpenRead(path))
+            {
+                if (await fs.ReadAsync(header.AsMemory(0, 4), ct) < 4) return;
+            }
+            if (header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47)
+            {
+                byte[] raw = await File.ReadAllBytesAsync(path, ct);
+                byte[] clean = UnmaskEncapsulation(raw);
+                if (clean.Length != raw.Length)
+                {
+                    await File.WriteAllBytesAsync(path, clean, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { }
     }
 
     private static byte[] UnmaskEncapsulation(byte[] data)
     {
-        if (data == null || data.Length < 188) return data ?? Array.Empty<byte>();
+        if (data == null || data.Length < 377) return data ?? Array.Empty<byte>();
 
         // Check if data is disguised with fake PNG header (0x89 0x50 0x4E 0x47)
         if (data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47)
         {
-            // Scan for MPEG-TS sync byte 0x47 with 188-byte packet period within first 1024 bytes
-            int maxScan = Math.Min(data.Length - 188, 1024);
+            // Require 3 MPEG-TS sync bytes (0x47 at 0, 188, 376) to eliminate fMP4 false positives
+            int maxScan = Math.Min(data.Length - 377, 1024);
             for (int i = 0; i < maxScan; i++)
             {
-                if (data[i] == 0x47 && data[i + 188] == 0x47)
+                if (data[i] == 0x47 && data[i + 188] == 0x47 && data[i + 376] == 0x47)
                 {
                     byte[] clean = new byte[data.Length - i];
                     Buffer.BlockCopy(data, i, clean, 0, clean.Length);
@@ -883,7 +1039,7 @@ public class ParallelDownloader
     public int OpenCdnMaxThreads { get; set; } = 256;
     public string StrictCdnDomains { get; set; } = "phncdn,pornhub,xhpingcdn,xhcdn,xhamster,okxxx,ok.xxx,phcdn,spankbang,sb-cd,mat6tube,pvvstream,xnxx,xnxx-cdn,xvideos,xvideos-cdn,pixelflix,pron.click,freefuckvidz,freepornvideo";
 
-    private int GetOptimizedConcurrency(string? sampleUrl, int requestedConcurrency)
+    internal int GetOptimizedConcurrency(string? sampleUrl, int requestedConcurrency)
     {
         if (string.IsNullOrEmpty(sampleUrl)) return Math.Clamp(requestedConcurrency, 1, 64);
 

@@ -12,11 +12,11 @@
     <meta name="description" content="High-performance media stream analyzer and multi-threaded video downloader. Supports HLS, DASH, and direct video streams with up to 256 parallel connections.">
     
     <!-- Favicon and App Icons -->
-    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2.5.3">
-    <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=2.5.3">
-    <link rel="icon" type="image/png" sizes="32x32" href="/assets/logo.png?v=2.5.3">
-    <link rel="icon" type="image/png" sizes="192x192" href="/assets/logo.png?v=2.5.3">
-    <link rel="apple-touch-icon" sizes="180x180" href="/assets/logo.png?v=2.5.3">
+    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=@SaveZonix.Core.AppConstants.AppVersion">
+    <link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=@SaveZonix.Core.AppConstants.AppVersion">
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/logo.png?v=@SaveZonix.Core.AppConstants.AppVersion">
+    <link rel="icon" type="image/png" sizes="192x192" href="/assets/logo.png?v=@SaveZonix.Core.AppConstants.AppVersion">
+    <link rel="apple-touch-icon" sizes="180x180" href="/assets/logo.png?v=@SaveZonix.Core.AppConstants.AppVersion">
 
     <!-- Fonts & Styling -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -29,21 +29,22 @@
         var roleVal = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? "";
         var emailVal = User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? "";
         var nameVal = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "";
-        var isVipClaim = User.FindFirst("isVip")?.Value == "true";
-        var isSuperAdmin = User.IsInRole("Admin") ||
-                           string.Equals(roleVal, "Admin", StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(emailVal, "zaidm1323@gmail.com", StringComparison.OrdinalIgnoreCase);
+        var isVipClaim = string.Equals(User.FindFirst("isVip")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+        var isSuperAdmin = User.IsInRole("Admin") || string.Equals(roleVal, "Admin", StringComparison.OrdinalIgnoreCase);
         var isVipActive = isSuperAdmin || isVipClaim;
+        var safeJsonOptions = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default };
+        var sessionJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            isAuthenticated = isAuth,
+            userName = nameVal,
+            userEmail = emailVal,
+            role = roleVal,
+            isAdmin = isSuperAdmin,
+            isVip = isVipActive
+        }, safeJsonOptions);
     }
     <script>
-        window.__SAVEZONIX_SESSION__ = {
-            isAuthenticated: @(isAuth ? "true" : "false"),
-            userName: "@Html.Raw(nameVal.Replace("\"", "\\\""))",
-            userEmail: "@Html.Raw(emailVal.Replace("\"", "\\\""))",
-            role: "@Html.Raw(roleVal.Replace("\"", "\\\""))",
-            isAdmin: @(isSuperAdmin ? "true" : "false"),
-            isVip: @(isVipActive ? "true" : "false")
-        };
+        window.__SAVEZONIX_SESSION__ = @Html.Raw(sessionJson);
     </script>
 </head>
 <body>
@@ -231,7 +232,7 @@
                             <span style="margin: 0; font-size: 12px; color: var(--text-muted);">&copy; @DateTime.UtcNow.Year SaveZonix. All rights reserved. Universal Video Stream Engine.</span>
                             <span style="display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 20px; font-size: 11.5px; color: #38bdf8; font-weight: 700; font-family: 'JetBrains Mono', monospace;">
                                 <span style="width: 6px; height: 6px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
-                                App v2.5.4 (Desktop Engine)
+                                App v@SaveZonix.Core.AppConstants.AppVersion (Desktop Engine)
                             </span>
                         </div>
                     </div>
@@ -241,17 +242,24 @@
 
     @if (User.Identity?.IsAuthenticated == true)
     {
+        var footerRoleVal = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? "";
+        var footerEmailVal = User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? "";
+        var footerNameVal = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "";
+        var footerIsVip = User.IsInRole("Admin")
+            || string.Equals(footerRoleVal, "Admin", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(User.FindFirst("isVip")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+        var footerJsonOptions = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default };
+        var cloudUserJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            name = footerNameVal,
+            email = footerEmailVal,
+            id = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "",
+            isVip = footerIsVip
+        }, footerJsonOptions);
         <script>
             (function() {
                 try {
-                    const userEmail = '@(User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? User.Identity.Name)';
-                    const currentUser = {
-                        name: '@User.Identity.Name',
-                        email: userEmail,
-                        id: '@(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "")',
-                        isVip: true
-                    };
-                    localStorage.setItem('savezonix_cloud_user', JSON.stringify(currentUser));
+                    localStorage.setItem('savezonix_cloud_user', JSON.stringify(@Html.Raw(cloudUserJson)));
                 } catch { }
             })();
         </script>

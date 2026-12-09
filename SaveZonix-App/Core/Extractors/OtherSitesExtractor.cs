@@ -14,13 +14,18 @@ public class OtherSitesExtractor : IVideoExtractor
 
     public bool CanHandle(Uri uri)
     {
-        // CanHandle returns true for any valid URL as universal fallback
-        return true;
+        return uri != null && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
     }
 
-    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException("Please enter a valid HTTP or HTTPS video URL.");
+        }
+
         Console.WriteLine($"[OtherSites Extractor] Handling generic stream for: {url}");
-        return await _parser.ParseInternalAsync(url, retryCount);
+        return await _parser.ParseInternalAsync(url, retryCount, cancellationToken);
     }
 }

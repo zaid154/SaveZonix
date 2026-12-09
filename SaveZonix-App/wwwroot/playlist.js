@@ -131,10 +131,8 @@
     const completionStatSpeed = document.getElementById('completionStatSpeed');
     const btnCompletionOpenFolder = document.getElementById('btnCompletionOpenFolder');
 
-    // Progressive Loading & Terminal Logger Elements
+    // Progressive Loading Status Elements
     let currentPlaylistUrl = '';
-    let logStartTime = 0;
-    const playlistTerminalLogs = document.getElementById('playlistTerminalLogs');
     const progressiveLoadSection = document.getElementById('progressiveLoadSection');
     const progressiveTitleText = document.getElementById('progressiveTitleText');
     const progressiveSubText = document.getElementById('progressiveSubText');
@@ -164,7 +162,7 @@
         if (!activeJobId) return false;
         if (!currentJobState) return true;
         const status = currentJobState.status;
-        const isFinished = status === 'Completed' || status === 'Cancelled' || status === 'Failed';
+        const isFinished = status === 'Completed' || status === 'Cancelled' || status === 'Failed' || status === 'Completed with Errors';
         if (isFinished && (currentJobState.activeCount || 0) === 0 && (currentJobState.queuedCount || 0) === 0) {
             return false;
         }
@@ -498,12 +496,6 @@
                 }
             });
         }
-
-        btnClearUrl.addEventListener('click', () => {
-            playlistUrlInput.value = '';
-            btnClearUrl.style.display = 'none';
-            playlistUrlInput.focus();
-        });
 
         btnLoadPlaylist.addEventListener('click', loadPlaylist);
 
@@ -1440,18 +1432,21 @@
             tr.dataset.index = globalIndex;
             tr.dataset.available = v.isAvailable ? 'true' : 'false';
 
-            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${v.videoId}">` + renderQualityChips(v.availableQualities) + `</div>`;
+            const safeVidId = escapeHtml(v.videoId);
+            const safeThumb = escapeHtml(safeHttpUrl(v.thumbnailUrl, '/icons/icon48.png'));
+            const safeDur = escapeHtml(v.formattedDuration || '00:00');
+            const chipsHtml = `<div class="quality-chips-row" id="qualityChips_${safeVidId}">` + renderQualityChips(v.availableQualities) + `</div>`;
 
             let statusHtml = isRemoved
                 ? `<span class="status-indicator status-removed"><span class="status-dot"></span>REMOVED</span>`
                 : (!v.isAvailable
                     ? `<span class="status-indicator status-unavailable" title="${escapeHtml(v.statusReason || 'Unavailable')}"><span class="status-dot"></span>UNAVAILABLE</span>`
-                    : `<span class="status-indicator status-ready" id="statusBadge_${v.videoId}"><span class="status-dot"></span>READY</span>`);
+                    : `<span class="status-indicator status-ready" id="statusBadge_${safeVidId}"><span class="status-dot"></span>READY</span>`);
 
             let actionHtml = '';
             if (isRemoved) {
                 actionHtml = `
-                    <button type="button" class="btn-row-action btn-row-restore" data-videoid="${v.videoId}" title="Restore video">
+                    <button type="button" class="btn-row-action btn-row-restore" data-videoid="${safeVidId}" title="Restore video">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
                         <span>Restore</span>
                     </button>
@@ -1459,24 +1454,24 @@
             } else {
                 actionHtml = `
                     <div class="row-actions-group">
-                        <a href="https://www.youtube.com/watch?v=${v.videoId}" target="_blank" rel="noopener noreferrer" class="btn-row-action btn-row-play" title="Play on YouTube (New Tab)" aria-label="Play on YouTube in new tab">
+                        <a href="https://www.youtube.com/watch?v=${safeVidId}" target="_blank" rel="noopener noreferrer" class="btn-row-action btn-row-play" title="Play on YouTube (New Tab)" aria-label="Play on YouTube in new tab">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                         </a>
                         ${v.isAvailable ? `
-                            <button type="button" class="btn-row-action btn-row-dl" data-videoid="${v.videoId}" title="Download this video">
+                            <button type="button" class="btn-row-action btn-row-dl" data-videoid="${safeVidId}" title="Download this video">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                             </button>
                         ` : `<span class="btn-row-disabled" title="Video unavailable">—</span>`}
                         <div class="row-overflow-wrapper">
-                            <button type="button" class="btn-row-action btn-row-overflow" data-videoid="${v.videoId}" title="More options" aria-label="More options">
+                            <button type="button" class="btn-row-action btn-row-overflow" data-videoid="${safeVidId}" title="More options" aria-label="More options">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.75"></circle><circle cx="12" cy="12" r="1.75"></circle><circle cx="12" cy="19" r="1.75"></circle></svg>
                             </button>
-                            <div class="row-overflow-menu" id="rowMenu_${v.videoId}">
-                                <button type="button" class="row-menu-item item-danger btn-action-remove" data-videoid="${v.videoId}">
+                            <div class="row-overflow-menu" id="rowMenu_${safeVidId}">
+                                <button type="button" class="row-menu-item item-danger btn-action-remove" data-videoid="${safeVidId}">
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                                     <span>Remove from list</span>
                                 </button>
-                                <a href="https://www.youtube.com/watch?v=${v.videoId}" target="_blank" rel="noopener noreferrer" class="row-menu-item">
+                                <a href="https://www.youtube.com/watch?v=${safeVidId}" target="_blank" rel="noopener noreferrer" class="row-menu-item">
                                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                                     <span>Watch on YouTube</span>
                                 </a>
@@ -1489,25 +1484,25 @@
             tr.innerHTML = `
                 <td class="col-chk text-center">
                     <label class="custom-checkbox table-row-chk">
-                        <input type="checkbox" class="video-chk" data-videoid="${v.videoId}" ${isSelected ? 'checked' : ''} ${(!v.isAvailable || isRemoved) ? 'disabled' : ''} />
+                        <input type="checkbox" class="video-chk" data-videoid="${safeVidId}" ${isSelected ? 'checked' : ''} ${(!v.isAvailable || isRemoved) ? 'disabled' : ''} />
                         <span class="checkmark"></span>
                     </label>
                 </td>
-                <td class="col-index video-index-badge text-center">${idxStr}</td>
+                <td class="col-index video-index-badge text-center">${escapeHtml(idxStr)}</td>
                 <td class="col-preview">
-                    <a href="https://www.youtube.com/watch?v=${v.videoId}" target="_blank" rel="noopener noreferrer" class="video-thumb-preview" title="Play on YouTube (New Tab)">
-                        <img src="${v.thumbnailUrl || '/icons/icon48.png'}" alt="Thumb" loading="lazy" onerror="this.src='/icons/icon48.png';" />
-                        <span class="thumb-duration-pill">${v.formattedDuration || '00:00'}</span>
+                    <a href="https://www.youtube.com/watch?v=${safeVidId}" target="_blank" rel="noopener noreferrer" class="video-thumb-preview" title="Play on YouTube (New Tab)">
+                        <img src="${safeThumb}" alt="Thumb" loading="lazy" onerror="this.onerror=null;this.src='/icons/icon48.png';" />
+                        <span class="thumb-duration-pill">${safeDur}</span>
                         <div class="thumb-play-hover-overlay">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="#ffffff"><path d="M8 5v14l11-7z"/></svg>
                         </div>
                     </a>
                 </td>
                 <td class="col-meta video-meta-cell">
-                    <h4 title="${escapeHtml(v.title)}"><a href="https://www.youtube.com/watch?v=${v.videoId}" target="_blank" rel="noopener noreferrer" class="video-title-link" title="${escapeHtml(v.title)}">${escapeHtml(formatShortTitle(v.title, 4))}</a></h4>
+                    <h4 title="${escapeHtml(v.title)}"><a href="https://www.youtube.com/watch?v=${safeVidId}" target="_blank" rel="noopener noreferrer" class="video-title-link" title="${escapeHtml(v.title)}">${escapeHtml(formatShortTitle(v.title, 4))}</a></h4>
                     <div class="video-sub" title="${escapeHtml(v.author || '')}">${escapeHtml(formatShortTitle(v.author || '', 3))}</div>
                 </td>
-                <td class="col-duration text-center"><span class="duration-text">${v.formattedDuration}</span></td>
+                <td class="col-duration text-center"><span class="duration-text">${escapeHtml(v.formattedDuration || '')}</span></td>
                 <td class="col-qualities">
                     ${chipsHtml}
                 </td>
@@ -1784,7 +1779,7 @@
                     <div style="font-size:44px; margin-bottom:12px;">👑</div>
                     <h3 style="color:#facc15; font-size:22px; font-weight:800; margin-bottom:8px;">VIP PRO Feature</h3>
                     <p id="playlistVipModalDesc" style="color:#94a3b8; font-size:14px; line-height:1.6; margin-bottom:24px;">
-                        ${message || 'Batch Playlist Studio is an exclusive VIP PRO feature. Please upgrade to unlock unlimited 4K batch playlist downloads.'}
+                        ${escapeHtml(message || 'Batch Playlist Studio is an exclusive VIP PRO feature. Please upgrade to unlock unlimited 4K batch playlist downloads.')}
                     </p>
                     <div style="display:flex; flex-direction:column; gap:10px;">
                         <a href="https://savezonix-pro.vercel.app/#pricing" target="_blank" style="display:inline-block; padding:12px 24px; background:linear-gradient(135deg, #eab308 0%, #ca8a04 100%); color:#000; font-weight:700; border-radius:10px; text-decoration:none; font-size:14px; transition:transform 0.2s;">
@@ -1811,16 +1806,16 @@
     }
 
     async function startBatchJob(videoList) {
-        // Option A: Strict VIP PRO Enforcement for Batch Playlist Studio
-        if (videoList.length > 1) {
+        // Strict VIP PRO Enforcement aligned with backend PlaylistController (/api/playlist/download-batch)
+        if (videoList.length > 0) {
             let isUserVip = false;
 
-            // 1. Session check from ASP.NET _Layout
+            // 1. Authoritative server-rendered session check from _Layout
             if (window.__SAVEZONIX_SESSION__ && (window.__SAVEZONIX_SESSION__.isAdmin || window.__SAVEZONIX_SESSION__.isVip)) {
                 isUserVip = true;
             }
 
-            // 2. Storage check (cloud user, local user, admin user)
+            // 2. Synced client profile cache fallback (backend re-validates session cleanly)
             if (!isUserVip) {
                 const storageKeys = ['savezonix_cloud_user', 'savezonix_user', 'savezonix_admin_user'];
                 for (const k of storageKeys) {
@@ -1828,7 +1823,7 @@
                         const saved = localStorage.getItem(k);
                         if (saved) {
                             const u = JSON.parse(saved);
-                            if (u.isVip || u.role === 'Admin' || u.Role === 'Admin' || (u.email && u.email.toLowerCase() === 'zaidm1323@gmail.com') || u.isAdmin) {
+                            if (u.isVip || u.role === 'Admin' || u.Role === 'Admin' || u.isAdmin) {
                                 isUserVip = true;
                                 break;
                             }
@@ -1837,15 +1832,7 @@
                 }
             }
 
-            // 3. Admin Key check
-            if (!isUserVip) {
-                try {
-                    const k = localStorage.getItem('savezonix_admin_key');
-                    if (k === 'savezonix_admin_2026') isUserVip = true;
-                } catch { }
-            }
-
-            // 4. Fleet engine settings
+            // 3. Fleet engine settings
             if (!isUserVip && window.getFleetEngineSettings) {
                 try {
                     const fleet = window.getFleetEngineSettings();
@@ -1885,8 +1872,6 @@
 
         try {
             const batchHeaders = { 'Content-Type': 'application/json' };
-            const adminKey = localStorage.getItem('savezonix_admin_key');
-            if (adminKey) batchHeaders['x-admin-key'] = adminKey;
             const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_cloud_token');
             if (token) batchHeaders['Authorization'] = `Bearer ${token}`;
 
@@ -1912,7 +1897,7 @@
             }
 
             if (!resp.ok || !data.success) {
-                alert(data.message || 'Could not queue playlist download.');
+                showAlert('Queue Error', data.message || 'Could not queue playlist download.');
                 return;
             }
 
@@ -1966,7 +1951,7 @@
             currentJobState = job;
             renderQueueState(job);
 
-            const isFinished = (job.status === 'Completed' || job.status === 'Cancelled' || job.status === 'Completed with Errors') &&
+            const isFinished = (job.status === 'Completed' || job.status === 'Cancelled' || job.status === 'Failed' || job.status === 'Completed with Errors') &&
                                (job.activeCount === 0 && job.queuedCount === 0);
 
             if (isFinished) {
@@ -2041,37 +2026,41 @@
                 card.id = cardId;
                 card.className = 'queue-item-card';
 
+                const safeVidId = escapeHtml(item.videoId);
+                const safeThumb = escapeHtml(safeHttpUrl(thumb, '/icons/icon48.png'));
+                const safePct = Math.max(0, Math.min(100, Number(item.percentage) || 0));
+
                 card.innerHTML = `
-                    <span class="queue-item-index-badge">#${indexStr}</span>
+                    <span class="queue-item-index-badge">#${escapeHtml(indexStr)}</span>
                     <div class="queue-item-thumb">
-                        <img src="${thumb}" alt="Thumb" loading="lazy" onerror="this.src='/icons/icon48.png';" />
+                        <img src="${safeThumb}" alt="Thumb" loading="lazy" onerror="this.onerror=null;this.src='/icons/icon48.png';" />
                     </div>
                     <div class="queue-item-info">
                         <div class="queue-item-header">
-                            <span class="queue-item-title" id="qTitle_${item.videoId}" title="${escapeHtml(title)}">
+                            <span class="queue-item-title" id="qTitle_${safeVidId}" title="${escapeHtml(title)}">
                                 ${escapeHtml(title)}
                             </span>
-                            <span class="queue-item-stage" id="qStage_${item.videoId}" style="${isFailed ? 'color:var(--pl-rose);' : isDone ? 'color:var(--pl-emerald);' : ''}">
+                            <span class="queue-item-stage" id="qStage_${safeVidId}" style="${isFailed ? 'color:var(--pl-rose);' : isDone ? 'color:var(--pl-emerald);' : ''}">
                                 ${escapeHtml(item.status)}
                             </span>
                         </div>
                         <div class="queue-item-progress-track">
-                            <div class="queue-item-progress-fill ${fillCls}" id="qFill_${item.videoId}" style="width: ${item.percentage}%;"></div>
+                            <div class="queue-item-progress-fill ${escapeHtml(fillCls)}" id="qFill_${safeVidId}" style="width: ${safePct}%;"></div>
                         </div>
                         <div class="queue-item-meta-row">
-                            <span id="qMetaLeft_${item.videoId}">${Math.round(item.percentage)}% ${sizeTag ? `• ${sizeTag}` : ''}</span>
-                            <span id="qMetaRight_${item.videoId}">${speedTag}</span>
+                            <span id="qMetaLeft_${safeVidId}">${Math.round(safePct)}% ${sizeTag ? `• ${escapeHtml(sizeTag)}` : ''}</span>
+                            <span id="qMetaRight_${safeVidId}">${escapeHtml(speedTag)}</span>
                         </div>
-                        ${isFailed ? `<div class="queue-item-error-reason" id="qErr_${item.videoId}" title="${escapeHtml(displayError)}">⚠️ ${escapeHtml(displayError)}</div>` : ''}
+                        ${isFailed ? `<div class="queue-item-error-reason" id="qErr_${safeVidId}" title="${escapeHtml(displayError)}">⚠️ ${escapeHtml(displayError)}</div>` : ''}
                     </div>
-                    <div class="queue-item-actions" id="qActions_${item.videoId}">
+                    <div class="queue-item-actions" id="qActions_${safeVidId}">
                         ${isFailed ? `
-                            <button type="button" class="btn-item-ctrl btn-item-retry" data-videoid="${item.videoId}" title="Retry download">
+                            <button type="button" class="btn-item-ctrl btn-item-retry" data-videoid="${safeVidId}" title="Retry download">
                                 🔄 Retry
                             </button>
                         ` : ''}
                         ${isBusy || item.status === 'Pending' ? `
-                            <button type="button" class="btn-item-ctrl btn-item-cancel" data-videoid="${item.videoId}" title="Cancel item">
+                            <button type="button" class="btn-item-ctrl btn-item-cancel" data-videoid="${safeVidId}" title="Cancel item">
                                 ✕
                             </button>
                         ` : ''}
@@ -2186,11 +2175,16 @@
 
     async function retrySinglePlaylistItem(jobId, videoId) {
         try {
-            await fetch('/api/playlist/retry-item', {
+            const resp = await fetch('/api/playlist/retry-item', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ jobId, videoId })
             });
+            if (resp.status === 403) {
+                const err = await resp.json().catch(() => ({}));
+                showVipUpgradeModal(err.message || 'VIP subscription required for playlist batch retries.');
+                return;
+            }
             startPolling(jobId);
         } catch { }
     }
@@ -2219,7 +2213,12 @@
     async function retryAllFailedVideos() {
         if (!activeJobId) return;
         try {
-            await fetch(`/api/playlist/retry-all-failed/${activeJobId}`, { method: 'POST' });
+            const resp = await fetch(`/api/playlist/retry-all-failed/${activeJobId}`, { method: 'POST' });
+            if (resp.status === 403) {
+                const err = await resp.json().catch(() => ({}));
+                showVipUpgradeModal(err.message || 'VIP subscription required for playlist batch retries.');
+                return;
+            }
             startPolling(activeJobId);
         } catch { }
     }
@@ -2239,6 +2238,15 @@
             return shortText + '...';
         }
         return text;
+    }
+
+    function safeHttpUrl(str, fallback = '/icons/icon48.png') {
+        try {
+            const parsed = new URL(String(str || ''), window.location.origin);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : fallback;
+        } catch {
+            return fallback;
+        }
     }
 
     function escapeHtml(str) {

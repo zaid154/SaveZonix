@@ -2,7 +2,7 @@
     ViewData["Title"] = "Download Hub — Extension & Server";
     ViewData["ActiveNav"] = "Download";
     var appDownloadUrl = ViewData["AppDownloadUrl"]?.ToString() ?? "https://github.com/zaid154/SaveZonix/releases";
-    var latestVersion = ViewData["LatestAppVersion"]?.ToString() ?? "2.5.2";
+    var latestVersion = ViewData["LatestAppVersion"]?.ToString() ?? SaveZonix.Core.AppConstants.AppVersion;
 }
 
 <!-- Download Hero -->
@@ -32,7 +32,7 @@
                     </div>
                     <div>
                         <h3 class="download-card-title">Browser Extension</h3>
-                        <span class="download-card-version">Latest: v5.5.0 (Manifest V3)</span>
+                        <span class="download-card-version">Latest: v@(SaveZonix.Core.AppConstants.AppVersion) (Manifest V3)</span>
                     </div>
                 </div>
 
@@ -167,24 +167,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 feedback.style.display = 'block';
-                feedback.innerHTML = `
-                    <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 10px; padding: 14px; text-align: left; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
-                        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-                            <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 700; color: #38bdf8;">
-                                <span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: inline-block;"></span>
-                                Folder Opened in Explorer
-                            </span>
-                            <span id="copiedStatusBadge" style="font-size: 0.75rem; background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600;">✓ Copied</span>
-                        </div>
-                        <div style="display: flex; align-items: center; gap: 8px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px;">
-                            <code style="flex: 1; font-family: monospace; font-size: 0.78rem; color: #e2e8f0; overflow-x: auto; white-space: nowrap; padding: 2px 0;">${data.path}</code>
-                            <button type="button" id="btnCopyAgain" style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; border-radius: 4px; padding: 4px 10px; font-size: 0.75rem; cursor: pointer; font-weight: 600; white-space: nowrap;">Copy</button>
-                        </div>
-                        <div style="font-size: 0.8rem; color: #94a3b8; line-height: 1.4;">
-                            Now open <strong style="color: #fff;">chrome://extensions</strong> &bull; Toggle <strong style="color: #fff;">Developer mode</strong> &bull; Click <strong style="color: #fff;">Load unpacked</strong>
-                        </div>
-                    </div>
-                `;
+                feedback.innerHTML = '';
+                const card = document.createElement('div');
+                card.style.cssText = 'background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 10px; padding: 14px; text-align: left; box-shadow: 0 4px 20px rgba(0,0,0,0.35);';
+                const hdr = document.createElement('div');
+                hdr.style.cssText = 'display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;';
+                hdr.innerHTML = '<span style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 700; color: #38bdf8;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: inline-block;"></span>Folder Opened in Explorer</span><span id="copiedStatusBadge" style="font-size: 0.75rem; background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); padding: 2px 8px; border-radius: 12px; font-weight: 600;">✓ Copied</span>';
+                const pathRow = document.createElement('div');
+                pathRow.style.cssText = 'display: flex; align-items: center; gap: 8px; background: rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 6px; padding: 6px 10px; margin-bottom: 8px;';
+                const codeEl = document.createElement('code');
+                codeEl.style.cssText = 'flex: 1; font-family: monospace; font-size: 0.78rem; color: #e2e8f0; overflow-x: auto; white-space: nowrap; padding: 2px 0;';
+                codeEl.textContent = data.path || '';
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.id = 'btnCopyAgain';
+                copyBtn.style.cssText = 'background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; border-radius: 4px; padding: 4px 10px; font-size: 0.75rem; cursor: pointer; font-weight: 600; white-space: nowrap;';
+                copyBtn.textContent = 'Copy';
+                pathRow.append(codeEl, copyBtn);
+                const hint = document.createElement('div');
+                hint.style.cssText = 'font-size: 0.8rem; color: #94a3b8; line-height: 1.4;';
+                hint.innerHTML = 'Now open <strong style="color: #fff;">chrome://extensions</strong> &bull; Toggle <strong style="color: #fff;">Developer mode</strong> &bull; Click <strong style="color: #fff;">Load unpacked</strong>';
+                card.append(hdr, pathRow, hint);
+                feedback.appendChild(card);
 
                 const btnCopyAgain = document.getElementById('btnCopyAgain');
                 if (btnCopyAgain) {
@@ -207,11 +211,15 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         } catch (err) {
             feedback.style.display = 'block';
-            feedback.innerHTML = `
-                <div style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px; padding: 12px; color: #f87171; font-size: 0.85rem;">
-                    <strong>Notice:</strong> ${err.message}
-                </div>
-            `;
+            feedback.innerHTML = '';
+            const errBox = document.createElement('div');
+            errBox.style.cssText = 'background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px; padding: 12px; color: #f87171; font-size: 0.85rem;';
+            const strongEl = document.createElement('strong');
+            strongEl.textContent = 'Notice: ';
+            const msgSpan = document.createElement('span');
+            msgSpan.textContent = err?.message || 'Unable to open extension folder';
+            errBox.append(strongEl, msgSpan);
+            feedback.appendChild(errBox);
         } finally {
             btn.disabled = false;
             btn.innerHTML = originalHtml;
@@ -219,4 +227,3 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 </script>
-</section>

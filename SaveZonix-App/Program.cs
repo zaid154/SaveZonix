@@ -1,33 +1,43 @@
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Threading.Tasks;
-using System.Threading;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using SaveZonix.Core;
 using SaveZonix.Endpoints;
 using SaveZonix.Extensions;
-using SaveZonix.Models;
+using Zonix.Core;
 using Zonix.Core.Engines;
 
-// 0. Smart Port Hunting & Single-Instance Guard (Dedicated base: 50550)
-int basePort = int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var envPort) ? envPort : 50550;
+string rootDir = MediaHelper.FindRootWithWwwroot();
+string wwwrootDir = Path.Combine(rootDir, "wwwroot");
+Directory.SetCurrentDirectory(rootDir);
+bool inContainer = string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase);
+bool isTesting = string.Equals(Environment.GetEnvironmentVariable("SAVEZONIX_TESTING"), "true", StringComparison.OrdinalIgnoreCase);
+bool allowLan = string.Equals(Environment.GetEnvironmentVariable("SAVEZONIX_ALLOW_LAN"), "true", StringComparison.OrdinalIgnoreCase);
+if (!isTesting)
+{
+    DotEnvLoader.Load(rootDir);
+}
+
+int basePort = int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var envPort) && envPort is >= 1 and <= 65535
+    ? envPort
+    : AppConstants.DefaultBasePort;
 int port = basePort;
 bool isAlreadyRunning = false;
-
-bool fromExtension = args.Any(a => a.Equals("--from-extension", StringComparison.OrdinalIgnoreCase) 
+bool fromExtension = args.Any(a => a.Equals("--from-extension", StringComparison.OrdinalIgnoreCase)
                                 || a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
 string? protocolArg = args.FirstOrDefault(a => a.StartsWith("savezonix:", StringComparison.OrdinalIgnoreCase));
 
-using (var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(200) })
+if (!inContainer && !isTesting)
 {
-    for (int p = basePort; p <= basePort + 9; p++)
+    using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(200) };
+    for (int p = basePort; p <= Math.Min(65535, basePort + AppConstants.PortHuntRange - 1); p++)
     {
         try
         {
@@ -45,50 +55,54 @@ using (var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(200) })
 
 if (isAlreadyRunning)
 {
-    // If invoked via custom protocol with target URL, open directly to download
-    if (!string.IsNullOrEmpty(protocolArg))
+    string? launchUrl = ResolveSafeProtocolRedirect(protocolArg, port);
+    if (!string.IsNullOrEmpty(launchUrl))
     {
-        try
-        {
-            var uri = new Uri(protocolArg);
-            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
-            if (query.TryGetValue("url", out var targetUrl) && !string.IsNullOrEmpty(targetUrl))
-            {
-                MediaHelper.OpenBrowser($"http://localhost:{port}/?url={Uri.EscapeDataString(targetUrl!)}&autoDownload=1");
-                return;
-            }
-        }
-        catch { }
+        MediaHelper.OpenBrowser(launchUrl);
+        return;
     }
 
-    // Only open browser if not initiated silently or from extension
-    if (!fromExtension && string.IsNullOrEmpty(protocolArg))
+    if (!fromExtension)
     {
         MediaHelper.OpenBrowser($"http://localhost:{port}");
     }
     return;
 }
 
-// Find first free port in range
-for (int p = basePort; p <= basePort + 9; p++)
+if (!inContainer)
 {
-    try
+    bool foundFreePort = false;
+    for (int p = basePort; p <= Math.Min(65535, basePort + AppConstants.PortHuntRange - 1); p++)
     {
-        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, p);
-        listener.Start();
-        listener.Stop();
-        port = p;
-        break;
+        try
+        {
+            using var listener = new TcpListener(allowLan ? IPAddress.Any : IPAddress.Loopback, p);
+            listener.Start();
+            listener.Stop();
+            port = p;
+            foundFreePort = true;
+            break;
+        }
+        catch { }
     }
-    catch { }
+
+    if (!foundFreePort)
+    {
+        try
+        {
+            using var ephemeral = new TcpListener(allowLan ? IPAddress.Any : IPAddress.Loopback, 0);
+            ephemeral.Start();
+            port = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
+            ephemeral.Stop();
+        }
+        catch { }
+    }
 }
 
-CrashGuard.Initialize();
+AppConstants.ActivePort = port;
+AppConstants.LanEnabled = allowLan || inContainer;
 
-string rootDir = MediaHelper.FindRootWithWwwroot();
-string wwwrootDir = Path.Combine(rootDir, "wwwroot");
-Directory.SetCurrentDirectory(rootDir);
-DotEnvLoader.Load(rootDir);
+CrashGuard.Initialize();
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -97,94 +111,92 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     WebRootPath = wwwrootDir
 });
 
-// 1. Dependency Injection: Register modular services & engines
 builder.Services.AddSaveZonixServices(builder.Configuration);
 
-builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+string? configuredUrls = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
+if (!string.IsNullOrWhiteSpace(configuredUrls))
+{
+    builder.WebHost.UseUrls(configuredUrls);
+}
+else
+{
+    string bindHost = (inContainer || allowLan) ? "0.0.0.0" : "127.0.0.1";
+    builder.WebHost.UseUrls($"http://{bindHost}:{port}");
+}
 
 var app = builder.Build();
 
-// 2. HTTP Pipeline & Middlewares
+await app.RunStartupTasksAsync();
+
 app.UseSaveZonixMiddlewares();
 
-// 3. Map Modular API Endpoint Slices (Clean, Decoupled & Zero Admin Loopholes)
 app.MapDownloadEndpoints();
 app.MapAuthEndpoints();
 app.MapExtensionEndpoints();
 app.MapMediaPowerEndpoints();
 app.MapSystemEndpoints();
 
-// 4. Default MVC Controller Route
 app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
-// 5. Background Startup Lifecycle (Orphan reconcile & auto-launch browser)
-app.Lifetime.ApplicationStarted.Register(() =>
+if (!inContainer && !isTesting)
 {
-    _ = Task.Run(async () =>
+    app.Lifetime.ApplicationStarted.Register(() =>
     {
-        await app.RunStartupTasksAsync();
-    });
-
-    _ = Task.Run(async () =>
-    {
-        try
+        _ = Task.Run(async () =>
         {
-            await Task.Delay(250);
-            if (!string.IsNullOrEmpty(protocolArg))
+            try
             {
-                try
+                await Task.Delay(250);
+                string? launchUrl = ResolveSafeProtocolRedirect(protocolArg, port);
+                if (!string.IsNullOrEmpty(launchUrl))
                 {
-                    var uri = new Uri(protocolArg);
-                    var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
-                    if (query.TryGetValue("url", out var targetUrl) && !string.IsNullOrEmpty(targetUrl))
-                    {
-                        MediaHelper.OpenBrowser($"http://localhost:{port}/?url={Uri.EscapeDataString(targetUrl!)}&autoDownload=1");
-                        return;
-                    }
+                    MediaHelper.OpenBrowser(launchUrl);
+                    return;
                 }
-                catch { }
-            }
 
-            if (!fromExtension && string.IsNullOrEmpty(protocolArg))
-            {
-                MediaHelper.OpenBrowser($"http://localhost:{port}");
+                if (!fromExtension && string.IsNullOrEmpty(protocolArg))
+                {
+                    MediaHelper.OpenBrowser($"http://localhost:{port}");
+                }
             }
-        }
-        catch { }
+            catch { }
+        });
     });
-});
+}
 
 Console.ForegroundColor = ConsoleColor.Cyan;
 Console.WriteLine($@"
 ══════════════════════════════════════════════════════════════════
-  🚀 SaveZonix Client Engine v2.5.4 Running
-  ⚡ Parallel Segment Downloader & Media Studio Online
-  🌐 http://localhost:{port}
+  SaveZonix Client Engine v{AppConstants.AppVersion} Running
+  Parallel Segment Downloader & Media Studio Online
+  http://localhost:{port} {(AppConstants.LanEnabled ? "(LAN Enabled)" : "(Localhost)")}
 ══════════════════════════════════════════════════════════════════
 ");
 Console.ResetColor();
 
 await app.RunAsync();
 
-// ─────────────────────────────────────────────────────────────
-// Backward Compatibility Forwarders for Existing Controllers
-// ─────────────────────────────────────────────────────────────
-namespace SaveZonix
+static string? ResolveSafeProtocolRedirect(string? rawProtocolArg, int activePort)
 {
-    public partial class Program
+    if (string.IsNullOrWhiteSpace(rawProtocolArg)) return null;
+    try
     {
-        public static HashSet<string> GetActiveTaskIds() =>
-            DownloadTaskManager.GetActiveTaskIds().ToHashSet();
-
-        public static void CancelTask(string taskId) =>
-            DownloadTaskManager.CancelTask(taskId);
-
-        public static List<DownloadTaskState> GetActiveSingleTasks() =>
-            DownloadTaskManager.GetActiveSingleTasks();
-
-        public static ConcurrentDictionary<string, DownloadTaskState> Tasks =>
-            DownloadTaskManager.Tasks;
+        if (!Uri.TryCreate(rawProtocolArg, UriKind.Absolute, out var uri)) return $"http://localhost:{activePort}";
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if (query.TryGetValue("url", out var targetUrl) && !string.IsNullOrWhiteSpace(targetUrl))
+        {
+            string trimmed = targetUrl.ToString().Trim();
+            if (StreamSecurityHelper.IsSafePublicDownloadUrl(trimmed, out _, allowBareYouTubeId: true))
+            {
+                // Require explicit user interaction in UI (never drive-by autoDownload=1)
+                return $"http://localhost:{activePort}/?url={Uri.EscapeDataString(trimmed)}";
+            }
+        }
     }
+    catch { }
+    return $"http://localhost:{activePort}";
 }
+
+public partial class Program { }

@@ -24,7 +24,7 @@ public class SqlitePersistenceTests
         });
         services.AddScoped<SqliteDownloadHistoryService>();
 
-        var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
         try
         {
@@ -76,6 +76,7 @@ public class SqlitePersistenceTests
         }
         finally
         {
+            try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); } catch { }
             try { if (File.Exists(testDbPath)) File.Delete(testDbPath); } catch { }
         }
     }

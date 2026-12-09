@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using YoutubeExplode;
+using YoutubeExplode.Exceptions;
 using YoutubeExplode.Videos.Streams;
 
 namespace Zonix.Core.Extractors;
@@ -20,13 +21,18 @@ public class YouTubeExtractor : IVideoExtractor
 
     public bool CanHandle(Uri uri)
     {
-        return uri.Host.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-               uri.Host.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
+        if (uri == null) return false;
+        string h = uri.Host;
+        return h.Equals("youtube.com", StringComparison.OrdinalIgnoreCase)
+               || h.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
+               || h.Equals("youtu.be", StringComparison.OrdinalIgnoreCase)
+               || h.Equals("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase)
+               || h.EndsWith(".youtube-nocookie.com", StringComparison.OrdinalIgnoreCase);
     }
 
-    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
-        var targetUri = new Uri(url);
+        string normalizedUrl = ExtractorDispatcher.NormalizeTargetUrl(url);
         var result = new StreamAnalysisResult
         {
             Title = "YouTube Video",
@@ -36,31 +42,43 @@ public class YouTubeExtractor : IVideoExtractor
         const int maxRetries = 2;
         Exception? lastException = null;
 
+        var vMatch = Regex.Match(normalizedUrl, @"(?:v=|youtu\.be\/|embed\/|shorts\/|live\/|\/v\/)([a-zA-Z0-9_-]{11})", RegexOptions.IgnoreCase);
+        string videoId = vMatch.Success ? vMatch.Groups[1].Value : string.Empty;
+        string cleanYtUrl = !string.IsNullOrEmpty(videoId)
+            ? $"https://www.youtube.com/watch?v={videoId}"
+            : normalizedUrl;
+
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                string cleanYtUrl = url;
-                var vMatch = Regex.Match(url, @"(?:v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})");
-                string videoId = vMatch.Success ? vMatch.Groups[1].Value : url;
-                cleanYtUrl = $"https://www.youtube.com/watch?v={videoId}";
+                Console.WriteLine($"[YouTube Extractor] Attempt {attempt + 1}/{maxRetries + 1}: Extracting video: {cleanYtUrl}");
 
-                Console.WriteLine($"[YouTube Extractor] Attempt {attempt + 1}/{maxRetries + 1}: Extracting video ID: {videoId}");
-
-                var video = await _youtubeClient.Videos.GetAsync(cleanYtUrl);
-                var streamManifest = await _youtubeClient.Videos.Streams.GetManifestAsync(video.Id);
+                var video = await _youtubeClient.Videos.GetAsync(cleanYtUrl, cancellationToken);
+                var streamManifest = await _youtubeClient.Videos.Streams.GetManifestAsync(video.Id, cancellationToken);
 
                 result.Title = video.Title;
                 result.Description = video.Description;
                 result.DurationSeconds = (int)(video.Duration?.TotalSeconds ?? 0);
-                result.ThumbnailUrl = $"https://i.ytimg.com/vi/{video.Id}/maxresdefault.jpg";
+                result.ThumbnailUrl = video.Thumbnails
+                    .OrderByDescending(t => t.Resolution.Area)
+                    .FirstOrDefault()?.Url
+                    ?? $"https://i.ytimg.com/vi/{video.Id}/hqdefault.jpg";
                 result.Platform = "YouTube";
 
-                var bestAudio = streamManifest.GetAudioOnlyStreams().GetWithHighestBitrate();
-                string audioUrl = bestAudio?.Url ?? string.Empty;
+                var audioOnly = streamManifest.GetAudioOnlyStreams().ToList();
+                var bestMp4Audio = audioOnly
+                    .Where(a => a.Container == Container.Mp4)
+                    .OrderByDescending(a => a.Bitrate)
+                    .FirstOrDefault();
+                var bestAnyAudio = audioOnly
+                    .OrderByDescending(a => a.Bitrate)
+                    .FirstOrDefault();
 
                 var allStreams = streamManifest.GetVideoStreams()
                     .OrderByDescending(s => s.VideoQuality)
+                    .ThenByDescending(s => s.Container == Container.Mp4 ? 1 : 0)
                     .ThenByDescending(s => s.Bitrate)
                     .GroupBy(s => s.VideoQuality.Label)
                     .Select(g => g.First())
@@ -68,40 +86,44 @@ public class YouTubeExtractor : IVideoExtractor
 
                 foreach (var stream in allStreams)
                 {
-                    bool isMuxed = stream is YoutubeExplode.Videos.Streams.MuxedStreamInfo;
+                    bool isMuxed = stream is MuxedStreamInfo;
+                    var matchingAudio = (!isMuxed && stream.Container == Container.Mp4)
+                        ? (bestMp4Audio ?? bestAnyAudio)
+                        : bestAnyAudio;
+
                     long videoBytes = stream.Size.Bytes;
-                    long audioBytes = isMuxed ? 0 : (bestAudio?.Size.Bytes ?? 0);
+                    long audioBytes = isMuxed ? 0 : (matchingAudio?.Size.Bytes ?? 0);
                     long totalBytes = videoBytes + audioBytes;
 
                     result.Qualities.Add(new StreamQuality
                     {
                         Resolution = $"{stream.VideoQuality.Label}",
                         Url = stream.Url,
-                        AudioUrl = isMuxed ? string.Empty : audioUrl,
+                        AudioUrl = isMuxed ? string.Empty : (matchingAudio?.Url ?? string.Empty),
                         IsDirectFile = true,
                         DurationSeconds = result.DurationSeconds,
-                        Bandwidth = stream.Bitrate.BitsPerSecond + (isMuxed ? 0 : (bestAudio?.Bitrate.BitsPerSecond ?? 0)),
+                        Bandwidth = stream.Bitrate.BitsPerSecond + (isMuxed ? 0 : (matchingAudio?.Bitrate.BitsPerSecond ?? 0)),
                         DirectContentLengthBytes = totalBytes
                     });
                 }
 
-                if (bestAudio != null)
+                var selectedTopAudio = bestMp4Audio ?? bestAnyAudio;
+                if (selectedTopAudio != null)
                 {
                     result.Qualities.Add(new StreamQuality
                     {
                         Resolution = "Audio Only (HQ M4A)",
-                        Url = bestAudio.Url,
+                        Url = selectedTopAudio.Url,
                         AudioUrl = string.Empty,
                         IsDirectFile = true,
                         DurationSeconds = result.DurationSeconds,
-                        Bandwidth = bestAudio.Bitrate.BitsPerSecond,
-                        DirectContentLengthBytes = bestAudio.Size.Bytes
+                        Bandwidth = selectedTopAudio.Bitrate.BitsPerSecond,
+                        DirectContentLengthBytes = selectedTopAudio.Size.Bytes
                     });
                 }
 
                 if (result.Qualities.Count > 0)
                 {
-                    // Sort primarily by video resolution height (4K 2160p, 2K 1440p, 1080p, 720p, 480p, etc.)
                     int GetResHeight(string res)
                     {
                         var m = Regex.Match(res ?? string.Empty, @"\d+");
@@ -117,6 +139,22 @@ public class YouTubeExtractor : IVideoExtractor
                     return result;
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (VideoUnavailableException ex)
+            {
+                lastException = ex;
+                Console.WriteLine($"[YouTube Extractor] Permanent video unavailability: {ex.Message}");
+                break;
+            }
+            catch (VideoUnplayableException ex)
+            {
+                lastException = ex;
+                Console.WriteLine($"[YouTube Extractor] Permanent unplayable stream: {ex.Message}");
+                break;
+            }
             catch (Exception ex)
             {
                 lastException = ex;
@@ -124,26 +162,30 @@ public class YouTubeExtractor : IVideoExtractor
 
                 if (attempt < maxRetries)
                 {
-                    await Task.Delay((int)Math.Pow(2, attempt) * 1000);
+                    await Task.Delay((int)Math.Pow(2, attempt) * 1000, cancellationToken);
                     continue;
                 }
             }
         }
 
-        Console.WriteLine("[YouTube Extractor] All extraction attempts failed. Trying fallback method...");
+        Console.WriteLine("[YouTube Extractor] Extraction attempts failed. Trying oEmbed fallback...");
 
         try
         {
-            return await ExtractYouTubeFallbackAsync(url, result);
+            return await ExtractYouTubeFallbackAsync(cleanYtUrl, result, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception fallbackEx)
         {
             Console.WriteLine($"[YouTube Extractor] Fallback also failed: {fallbackEx.Message}");
-            throw new Exception($"Unable to extract YouTube video after {maxRetries + 1} attempts. Last error: {lastException?.Message ?? fallbackEx.Message}");
+            throw new Exception($"Unable to extract YouTube video: {lastException?.Message ?? fallbackEx.Message}");
         }
     }
 
-    private async Task<StreamAnalysisResult> ExtractYouTubeFallbackAsync(string url, StreamAnalysisResult result)
+    private async Task<StreamAnalysisResult> ExtractYouTubeFallbackAsync(string url, StreamAnalysisResult result, CancellationToken ct)
     {
         Console.WriteLine("[YouTube Extractor] Using oEmbed fallback method...");
 
@@ -154,11 +196,11 @@ public class YouTubeExtractor : IVideoExtractor
             using var req = new HttpRequestMessage(HttpMethod.Get, oembedUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
 
-            using var resp = await _httpClient.SendAsync(req);
+            using var resp = await _httpClient.SendAsync(req, ct);
 
             if (resp.IsSuccessStatusCode)
             {
-                var oembedRes = await resp.Content.ReadAsStringAsync();
+                var oembedRes = await resp.Content.ReadAsStringAsync(ct);
                 using var doc = JsonDocument.Parse(oembedRes);
 
                 if (doc.RootElement.TryGetProperty("title", out var tProp))
@@ -171,10 +213,10 @@ public class YouTubeExtractor : IVideoExtractor
                 result.RequiresBrowserContext = true;
                 result.StatusMessage = "This video is restricted or rate-limited by YouTube for automated clients. Please use the SaveZonix Browser Extension for instant high-speed capture.";
 
-                Console.WriteLine("[YouTube Extractor] Fallback method populated metadata; actual streams require browser extension context.");
                 return result;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             Console.WriteLine($"[YouTube Extractor] oEmbed fallback failed: {ex.Message}");

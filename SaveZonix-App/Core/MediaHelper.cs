@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -6,22 +7,37 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SaveZonix.Core;
 
 public static class MediaHelper
 {
-    public static string GetFfmpegPath()
+    private static readonly object _extensionZipLock = new();
+    private static readonly Regex ValidBitrateRegex = new(@"^\d{2,4}[kKmM]$", RegexOptions.Compiled);
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        string[] candidates = new[]
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    public static string GetFfmpegPath() => ResolveMediaToolPath("ffmpeg");
+
+    public static string GetFfprobePath() => ResolveMediaToolPath("ffprobe");
+
+    private static string ResolveMediaToolPath(string toolBaseName)
+    {
+        string exeName = OperatingSystem.IsWindows() ? $"{toolBaseName}.exe" : toolBaseName;
+        string[] candidates =
         {
-            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe"),
-            Path.Combine(Directory.GetCurrentDirectory(), "ffmpeg.exe"),
-            Path.Combine(Directory.GetCurrentDirectory(), "SaveZonix-App", "ffmpeg.exe"),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "ffmpeg.exe"),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "ffmpeg.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SaveZonix", "ffmpeg.exe")
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, exeName),
+            Path.Combine(Directory.GetCurrentDirectory(), exeName),
+            Path.Combine(Directory.GetCurrentDirectory(), "SaveZonix-App", exeName),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", exeName),
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", exeName),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SaveZonix", exeName)
         };
 
         foreach (var path in candidates)
@@ -33,112 +49,182 @@ public static class MediaHelper
             catch { }
         }
 
-        return "ffmpeg";
+        return toolBaseName;
     }
 
-    public static async Task<bool> MuxVideoAndAudioAsync(string videoPath, string audioPath, string outputPath)
+    public static void SafeKillProcessTree(Process? process)
     {
-        string ffmpegPath = GetFfmpegPath();
+        if (process == null) return;
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Executes an external binary safely via ArgumentList with concurrent stdout/stderr draining,
+    /// bounded capture, timeout enforcement, and automatic process-tree termination on cancel/timeout.
+    /// </summary>
+    public static async Task<(bool Success, int ExitCode, string StdOut, string StdErr, bool TimedOut)> RunProcessAsync(
+        string fileName,
+        IReadOnlyList<string> arguments,
+        TimeSpan timeout,
+        CancellationToken ct = default)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in arguments)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        Process? proc = null;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(timeout);
 
         try
         {
-            // Ultra-Fast Pass: direct stream copy (-c copy) — 0 CPU re-encoding, finishes in ~0.3s
-            var psi = new ProcessStartInfo
-            {
-                FileName = ffmpegPath,
-                Arguments = $"-i \"{videoPath}\" -i \"{audioPath}\" -c copy -map 0:v:0 -map 1:a:0? -movflags +faststart \"{outputPath}\" -y",
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            proc = Process.Start(psi);
+            if (proc == null) return (false, -1, "", "Failed to start process.", false);
 
-            using var proc = Process.Start(psi);
-            if (proc != null)
-            {
-                await proc.WaitForExitAsync();
-                if (proc.ExitCode == 0 && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
-                {
-                    return true;
-                }
-            }
+            var stdoutTask = ReadBoundedStreamAsync(proc.StandardOutput, 16384, linkedCts.Token);
+            var stderrTask = ReadBoundedStreamAsync(proc.StandardError, 16384, linkedCts.Token);
 
-            // Fallback Pass: AAC re-encode if container incompatible
-            var psiFallback = new ProcessStartInfo
-            {
-                FileName = ffmpegPath,
-                Arguments = $"-i \"{videoPath}\" -i \"{audioPath}\" -c:v copy -c:a aac -b:a 192k -map 0:v:0 -map 1:a:0? -movflags +faststart \"{outputPath}\" -y",
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var proc2 = Process.Start(psiFallback);
-            if (proc2 != null)
-            {
-                await proc2.WaitForExitAsync();
-                return proc2.ExitCode == 0 && File.Exists(outputPath);
-            }
+            await proc.WaitForExitAsync(linkedCts.Token);
+            proc.WaitForExit();
+
+            string stdOut = await stdoutTask;
+            string stdErr = await stderrTask;
+            return (proc.ExitCode == 0, proc.ExitCode, stdOut, stdErr, false);
+        }
+        catch (OperationCanceledException)
+        {
+            SafeKillProcessTree(proc);
+            bool wasTimeout = !ct.IsCancellationRequested;
+            return (false, -1, "", wasTimeout ? $"Process timed out after {timeout.TotalSeconds:F0}s" : "Cancelled", wasTimeout);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[FFmpeg Mux Notice] {ex.Message}");
+            SafeKillProcessTree(proc);
+            return (false, -2, "", ex.Message, false);
         }
-        return false;
+        finally
+        {
+            proc?.Dispose();
+        }
     }
 
-    public static async Task<bool> ExtractAudioAsync(string inputVideoPath, string outputAudioPath, string bitrate = "320k", string format = "mp3")
+    private static async Task<string> ReadBoundedStreamAsync(StreamReader reader, int maxChars, CancellationToken ct)
     {
-        string ffmpegPath = GetFfmpegPath();
-
+        var sb = new StringBuilder(Math.Min(maxChars, 1024));
+        char[] buf = new char[2048];
         try
         {
-            if (format.Equals("m4a", StringComparison.OrdinalIgnoreCase))
+            int read;
+            while ((read = await reader.ReadAsync(buf.AsMemory(0, buf.Length), ct)) > 0)
             {
-                var psiCopy = new ProcessStartInfo
+                if (sb.Length < maxChars)
                 {
-                    FileName = ffmpegPath,
-                    Arguments = $"-i \"{inputVideoPath}\" -vn -c:a copy \"{outputAudioPath}\" -y",
-                    RedirectStandardOutput = false,
-                    RedirectStandardError = false,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var procCopy = Process.Start(psiCopy);
-                if (procCopy != null)
-                {
-                    await procCopy.WaitForExitAsync();
-                    if (procCopy.ExitCode == 0 && File.Exists(outputAudioPath) && new FileInfo(outputAudioPath).Length > 1024)
-                        return true;
+                    int toCopy = Math.Min(read, maxChars - sb.Length);
+                    sb.Append(buf, 0, toCopy);
                 }
             }
-
-            string codecArgs = format.Equals("m4a", StringComparison.OrdinalIgnoreCase)
-                ? $"-c:a aac -b:a {bitrate} -ar 48000"
-                : $"-c:a libmp3lame -b:a {bitrate} -ar 44100 -id3v2_version 3 -preset ultrafast";
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = ffmpegPath,
-                Arguments = $"-i \"{inputVideoPath}\" -vn {codecArgs} -threads 2 \"{outputAudioPath}\" -y",
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            using var proc = Process.Start(psi);
-            if (proc != null)
-            {
-                await proc.WaitForExitAsync();
-                return proc.ExitCode == 0 && File.Exists(outputAudioPath);
-            }
         }
-        catch (Exception ex)
+        catch { }
+        return sb.ToString();
+    }
+
+    public static async Task<bool> MuxVideoAndAudioAsync(
+        string videoPath,
+        string audioPath,
+        string outputPath,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(videoPath) || !File.Exists(audioPath)) return false;
+
+        string ffmpegPath = GetFfmpegPath();
+        string ext = Path.GetExtension(outputPath).ToLowerInvariant();
+        bool isMp4 = ext is ".mp4" or ".m4v" or ".mov";
+
+        var fastArgs = new List<string>
         {
-            Console.WriteLine($"[FFmpeg Audio Extract Notice] {ex.Message}");
+            "-nostdin", "-i", videoPath, "-i", audioPath,
+            "-c", "copy", "-map", "0:v:0", "-map", "1:a:0?"
+        };
+        if (isMp4)
+        {
+            fastArgs.Add("-movflags");
+            fastArgs.Add("+faststart");
         }
-        return false;
+        fastArgs.Add("-y");
+        fastArgs.Add(outputPath);
+
+        var fastRes = await RunProcessAsync(ffmpegPath, fastArgs, TimeSpan.FromMinutes(10), ct);
+        if (fastRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
+            return true;
+
+        var fallbackArgs = new List<string>
+        {
+            "-nostdin", "-i", videoPath, "-i", audioPath,
+            "-c:v", "copy", "-c:a", isMp4 ? "aac" : "libopus", "-b:a", "192k",
+            "-map", "0:v:0", "-map", "1:a:0?"
+        };
+        if (isMp4)
+        {
+            fallbackArgs.Add("-movflags");
+            fallbackArgs.Add("+faststart");
+        }
+        fallbackArgs.Add("-y");
+        fallbackArgs.Add(outputPath);
+
+        var fallbackRes = await RunProcessAsync(ffmpegPath, fallbackArgs, TimeSpan.FromMinutes(10), ct);
+        return fallbackRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024;
+    }
+
+    public static async Task<bool> ExtractAudioAsync(
+        string inputVideoPath,
+        string outputAudioPath,
+        string bitrate = "320k",
+        string format = "mp3",
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(inputVideoPath)) return false;
+
+        string safeBitrate = ValidBitrateRegex.IsMatch(bitrate?.Trim() ?? "") ? bitrate!.Trim() : "320k";
+        string ffmpegPath = GetFfmpegPath();
+        bool isM4a = format.Equals("m4a", StringComparison.OrdinalIgnoreCase);
+
+        if (isM4a)
+        {
+            var copyArgs = new[] { "-nostdin", "-i", inputVideoPath, "-vn", "-c:a", "copy", "-y", outputAudioPath };
+            var copyRes = await RunProcessAsync(ffmpegPath, copyArgs, TimeSpan.FromMinutes(5), ct);
+            if (copyRes.Success && File.Exists(outputAudioPath) && new FileInfo(outputAudioPath).Length > 1024)
+                return true;
+        }
+
+        var args = new List<string> { "-nostdin", "-i", inputVideoPath, "-vn" };
+        if (isM4a)
+        {
+            args.AddRange(new[] { "-c:a", "aac", "-b:a", safeBitrate, "-ar", "48000" });
+        }
+        else
+        {
+            args.AddRange(new[] { "-c:a", "libmp3lame", "-b:a", safeBitrate, "-ar", "44100", "-id3v2_version", "3" });
+        }
+        args.AddRange(new[] { "-threads", "2", "-y", outputAudioPath });
+
+        var res = await RunProcessAsync(ffmpegPath, args, TimeSpan.FromMinutes(5), ct);
+        return res.Success && File.Exists(outputAudioPath) && new FileInfo(outputAudioPath).Length > 1024;
     }
 
     public static string HashPassword(string password)
@@ -151,7 +237,7 @@ public static class MediaHelper
         if (string.IsNullOrWhiteSpace(password) || string.IsNullOrWhiteSpace(storedHash))
             return false;
 
-        if (storedHash.StartsWith("$2"))
+        if (storedHash.StartsWith("$2a$") || storedHash.StartsWith("$2b$") || storedHash.StartsWith("$2y$"))
         {
             try
             {
@@ -163,62 +249,57 @@ public static class MediaHelper
             }
         }
 
-        using var sha256 = SHA256.Create();
-        var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + "SaveZonix_Salt_2026"));
-        var legacyHash = Convert.ToBase64String(bytes);
-        return legacyHash == storedHash;
+        // Constant-time legacy SHA-256 salted hash check
+        byte[] computed = SHA256.HashData(Encoding.UTF8.GetBytes(password + "SaveZonix_Salt_2026"));
+        string computedBase64 = Convert.ToBase64String(computed);
+        return Zonix.Core.StreamSecurityHelper.ConstantTimeEquals(computedBase64, storedHash);
     }
 
     public static (int? Season, int? Episode, string? EpisodeTag) ExtractSeasonAndEpisode(string? urlOrText)
     {
         if (string.IsNullOrWhiteSpace(urlOrText)) return (null, null, null);
 
-        // 1. Check Query String params: season=2&episode=1 or s=2&e=1
         var matchBoth = Regex.Match(urlOrText, @"[?&](?:season|s)=(\d+).*?[?&](?:episode|e|ep)=(\d+)", RegexOptions.IgnoreCase);
         if (!matchBoth.Success)
         {
             matchBoth = Regex.Match(urlOrText, @"[?&](?:episode|e|ep)=(\d+).*?[?&](?:season|s)=(\d+)", RegexOptions.IgnoreCase);
-            if (matchBoth.Success)
+            if (matchBoth.Success &&
+                int.TryParse(matchBoth.Groups[1].Value, out int ep) &&
+                int.TryParse(matchBoth.Groups[2].Value, out int sea))
             {
-                int ep = int.Parse(matchBoth.Groups[1].Value);
-                int sea = int.Parse(matchBoth.Groups[2].Value);
                 return (sea, ep, $"S{sea:D2}E{ep:D2}");
             }
         }
-        else
+        else if (int.TryParse(matchBoth.Groups[1].Value, out int sea) &&
+                 int.TryParse(matchBoth.Groups[2].Value, out int ep))
         {
-            int sea = int.Parse(matchBoth.Groups[1].Value);
-            int ep = int.Parse(matchBoth.Groups[2].Value);
             return (sea, ep, $"S{sea:D2}E{ep:D2}");
         }
 
-        // 2. Check path patterns like /season/2/episode/1 or /s02e01 or /s2/e1
         var pathMatch = Regex.Match(urlOrText, @"(?:\b|[/-])(?:season|s)[_-]?(\d+)[/-](?:episode|e|ep)[_-]?(\d+)\b", RegexOptions.IgnoreCase);
-        if (pathMatch.Success)
+        if (pathMatch.Success &&
+            int.TryParse(pathMatch.Groups[1].Value, out int pSea) &&
+            int.TryParse(pathMatch.Groups[2].Value, out int pEp))
         {
-            int sea = int.Parse(pathMatch.Groups[1].Value);
-            int ep = int.Parse(pathMatch.Groups[2].Value);
-            return (sea, ep, $"S{sea:D2}E{ep:D2}");
+            return (pSea, pEp, $"S{pSea:D2}E{pEp:D2}");
         }
 
         var sXeMatch = Regex.Match(urlOrText, @"\b[sS](\d+)[eE](\d+)\b", RegexOptions.IgnoreCase);
-        if (sXeMatch.Success)
+        if (sXeMatch.Success &&
+            int.TryParse(sXeMatch.Groups[1].Value, out int sSea) &&
+            int.TryParse(sXeMatch.Groups[2].Value, out int sEp))
         {
-            int sea = int.Parse(sXeMatch.Groups[1].Value);
-            int ep = int.Parse(sXeMatch.Groups[2].Value);
-            return (sea, ep, $"S{sea:D2}E{ep:D2}");
+            return (sSea, sEp, $"S{sSea:D2}E{sEp:D2}");
         }
 
-        // 3. Check single episode param: ?episode=5 or ?ep=5 or /episode/5 or /ep-5
         var singleEpMatch = Regex.Match(urlOrText, @"[?&](?:episode|ep|e)=(\d+)", RegexOptions.IgnoreCase);
         if (!singleEpMatch.Success)
         {
             singleEpMatch = Regex.Match(urlOrText, @"(?:\b|[/-])(?:episode|ep)[_-]?(\d+)\b", RegexOptions.IgnoreCase);
         }
-        if (singleEpMatch.Success)
+        if (singleEpMatch.Success && int.TryParse(singleEpMatch.Groups[1].Value, out int onlyEp))
         {
-            int ep = int.Parse(singleEpMatch.Groups[1].Value);
-            return (null, ep, $"E{ep:D2}");
+            return (null, onlyEp, $"E{onlyEp:D2}");
         }
 
         return (null, null, null);
@@ -258,29 +339,32 @@ public static class MediaHelper
         invalid.Add('/');
         invalid.Add('\\');
 
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(name.Length);
         foreach (var c in name)
         {
-            if (invalid.Contains(c))
-            {
-                sb.Append('-');
-            }
-            else
-            {
-                sb.Append(c);
-            }
+            sb.Append(invalid.Contains(c) ? '-' : c);
         }
 
-        // Clean up multiple consecutive hyphens or spaces
         string clean = Regex.Replace(sb.ToString(), @"[-]{2,}", "-");
         clean = Regex.Replace(clean, @"\s{2,}", " ").Trim(' ', '.', '-');
+        if (string.IsNullOrWhiteSpace(clean)) return "video.mp4";
 
-        return string.IsNullOrWhiteSpace(clean) ? "video.mp4" : clean;
+        string ext = Path.GetExtension(clean);
+        string stem = string.IsNullOrEmpty(ext) ? clean : Path.GetFileNameWithoutExtension(clean);
+        if (WindowsReservedNames.Contains(stem))
+        {
+            stem = "_" + stem;
+        }
+        if (stem.Length > 180)
+        {
+            stem = stem[..180].TrimEnd(' ', '.', '-');
+        }
+        return string.IsNullOrEmpty(ext) ? stem : $"{stem}{ext}";
     }
 
     public static string FindRootWithWwwroot()
     {
-        string[] candidates = new[]
+        string[] candidates =
         {
             AppContext.BaseDirectory,
             Directory.GetCurrentDirectory(),
@@ -313,116 +397,201 @@ public static class MediaHelper
         {
             SslOptions = new System.Net.Security.SslClientAuthenticationOptions
             {
-                RemoteCertificateValidationCallback = (sender, certificate, chain, sslPolicyErrors) => true,
                 EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13
             },
             AutomaticDecompression = System.Net.DecompressionMethods.All,
             UseCookies = false,
-            MaxConnectionsPerServer = 500,
+            MaxConnectionsPerServer = 200,
             EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
             ConnectTimeout = TimeSpan.FromSeconds(10)
         };
 
-        var client = new HttpClient(handler);
-        client.Timeout = TimeSpan.FromMinutes(10);
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMinutes(10)
+        };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36");
         client.DefaultRequestHeaders.Add("Accept", "*/*");
         client.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.9");
         return client;
     }
 
+    public static bool IsPathInsideDirectory(string candidatePath, string rootDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(rootDirectory))
+            return false;
+
+        try
+        {
+            string fullRoot = Path.GetFullPath(rootDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            string fullCandidate = Path.GetFullPath(candidatePath);
+
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return fullCandidate.StartsWith(fullRoot, cmp) ||
+                   string.Equals(fullCandidate + Path.DirectorySeparatorChar, fullRoot, cmp);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryResolveConfinedSubfolder(string? folder, out string resolvedFolder)
+    {
+        string downloadsRoot = GetDownloadsDirectory();
+        resolvedFolder = downloadsRoot;
+
+        if (string.IsNullOrWhiteSpace(folder)) return true;
+
+        string trimmed = folder.Trim();
+        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            string candidate = Path.IsPathRooted(trimmed)
+                ? Path.GetFullPath(trimmed)
+                : Path.GetFullPath(Path.Combine(downloadsRoot, trimmed));
+
+            if (!IsPathInsideDirectory(candidate, downloadsRoot))
+                return false;
+
+            resolvedFolder = candidate;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static string GetAvailableUniqueFilePath(string folder, string fileName)
     {
-        string safeFileName = Path.GetFileName(fileName);
+        string safeFileName = SanitizeFileName(Path.GetFileName(fileName));
         if (string.IsNullOrWhiteSpace(safeFileName)) safeFileName = "download.mp4";
+
         string safeFolder = Path.GetFullPath(folder);
-        string path = Path.GetFullPath(Path.Combine(safeFolder, safeFileName));
-        if (!path.StartsWith(safeFolder, StringComparison.OrdinalIgnoreCase))
+        string candidate = Path.GetFullPath(Path.Combine(safeFolder, safeFileName));
+        if (!IsPathInsideDirectory(candidate, safeFolder))
         {
-            path = Path.Combine(safeFolder, Path.GetFileName(safeFileName));
+            candidate = Path.Combine(safeFolder, "download.mp4");
         }
 
-        if (!File.Exists(path)) return path;
+        if (!File.Exists(candidate)) return candidate;
 
         string nameWithoutExt = Path.GetFileNameWithoutExtension(safeFileName);
         string ext = Path.GetExtension(safeFileName);
         for (int i = 1; i <= 500; i++)
         {
-            string candidate = Path.Combine(safeFolder, $"{nameWithoutExt} ({i}){ext}");
-            if (!File.Exists(candidate)) return candidate;
+            string numbered = Path.Combine(safeFolder, $"{nameWithoutExt} ({i}){ext}");
+            if (!File.Exists(numbered)) return numbered;
         }
-        return Path.Combine(safeFolder, $"{nameWithoutExt}_{DateTime.UtcNow.Ticks.ToString().Substring(10)}{ext}");
+        return Path.Combine(safeFolder, $"{nameWithoutExt}_{Guid.NewGuid().ToString("N")[..8]}{ext}");
     }
 
     public static string GetDownloadsDirectory()
     {
+        string? envDir = Environment.GetEnvironmentVariable("SAVEZONIX_DOWNLOADS_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            try
+            {
+                string fullEnv = Path.GetFullPath(envDir.Trim());
+                Directory.CreateDirectory(fullEnv);
+                if (Directory.Exists(fullEnv)) return fullEnv;
+            }
+            catch { }
+        }
+
         string userDownloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SaveZonix");
         if (!Directory.Exists(userDownloads))
         {
             try { Directory.CreateDirectory(userDownloads); } catch { }
         }
-        if (Directory.Exists(userDownloads)) return userDownloads;
+        if (Directory.Exists(userDownloads)) return Path.GetFullPath(userDownloads);
 
         string localDownloads = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Downloads", "SaveZonix");
         if (!Directory.Exists(localDownloads))
         {
             try { Directory.CreateDirectory(localDownloads); } catch { }
         }
-        return localDownloads;
+        return Path.GetFullPath(localDownloads);
     }
 
-    public static async Task<string?> ResolveMediaFilePathAsync(string? path, string? id, string? fileName, StreamHelper.Services.IDownloadHistoryService? historyService)
+    /// <summary>
+    /// Strictly resolves media files confined inside the SaveZonix Downloads directory.
+    /// Prevents arbitrary file read / LFI outside the downloads root.
+    /// </summary>
+    public static async Task<string?> ResolveMediaFilePathAsync(
+        string? path,
+        string? id,
+        string? fileName,
+        StreamHelper.Services.IDownloadHistoryService? historyService)
     {
-        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
-            return Path.GetFullPath(path);
+        string baseDir = GetDownloadsDirectory();
 
-        string targetFileName = fileName ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            string trimmedPath = path.Trim();
+            if (!trimmedPath.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                try
+                {
+                    string candidate = Path.IsPathRooted(trimmedPath)
+                        ? Path.GetFullPath(trimmedPath)
+                        : Path.GetFullPath(Path.Combine(baseDir, trimmedPath));
+
+                    if (IsPathInsideDirectory(candidate, baseDir) && File.Exists(candidate))
+                        return candidate;
+                }
+                catch { }
+            }
+        }
+
+        string targetFileName = string.IsNullOrWhiteSpace(fileName) ? string.Empty : Path.GetFileName(fileName.Trim());
         if (string.IsNullOrWhiteSpace(targetFileName) && !string.IsNullOrWhiteSpace(id) && historyService != null)
         {
             try
             {
                 var item = await historyService.GetDownloadByIdAsync(id);
                 if (item != null && !string.IsNullOrWhiteSpace(item.FileName))
-                    targetFileName = item.FileName;
+                {
+                    targetFileName = Path.GetFileName(item.FileName);
+                }
             }
             catch { }
         }
 
         if (!string.IsNullOrWhiteSpace(targetFileName))
         {
-            string baseDir = GetDownloadsDirectory();
-            string direct = Path.Combine(baseDir, targetFileName);
-            if (File.Exists(direct)) return direct;
+            targetFileName = SanitizeFileName(targetFileName);
+            string direct = Path.GetFullPath(Path.Combine(baseDir, targetFileName));
+            if (IsPathInsideDirectory(direct, baseDir) && File.Exists(direct))
+                return direct;
 
             try
             {
-                var found = Directory.GetFiles(baseDir, targetFileName, SearchOption.AllDirectories).FirstOrDefault();
-                if (found != null && File.Exists(found)) return found;
-
-                // Also check for unique suffixed files like "video (1).mp4", "video (2).mp4"
-                string nameNoExt = Path.GetFileNameWithoutExtension(targetFileName);
+                var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                string stem = Path.GetFileNameWithoutExtension(targetFileName);
                 string ext = Path.GetExtension(targetFileName);
-                var patternMatch = Directory.GetFiles(baseDir, $"{nameNoExt}*{ext}", SearchOption.AllDirectories)
-                    .OrderByDescending(File.GetLastWriteTimeUtc)
-                    .FirstOrDefault();
-                if (patternMatch != null && File.Exists(patternMatch)) return patternMatch;
-            }
-            catch { }
 
-            string userDownloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            string userDirect = Path.Combine(userDownloads, targetFileName);
-            if (File.Exists(userDirect)) return userDirect;
+                foreach (var candidateFile in Directory.EnumerateFiles(baseDir, "*", SearchOption.AllDirectories)
+                             .OrderByDescending(File.GetLastWriteTimeUtc))
+                {
+                    string candName = Path.GetFileName(candidateFile);
+                    if (string.Equals(candName, targetFileName, cmp))
+                        return Path.GetFullPath(candidateFile);
 
-            try
-            {
-                string nameNoExt = Path.GetFileNameWithoutExtension(targetFileName);
-                string ext = Path.GetExtension(targetFileName);
-                var patternMatch = Directory.GetFiles(userDownloads, $"{nameNoExt}*{ext}", SearchOption.TopDirectoryOnly)
-                    .OrderByDescending(File.GetLastWriteTimeUtc)
-                    .FirstOrDefault();
-                if (patternMatch != null && File.Exists(patternMatch)) return patternMatch;
+                    if (!string.IsNullOrEmpty(stem) &&
+                        candName.StartsWith(stem + " (", cmp) &&
+                        string.Equals(Path.GetExtension(candName), ext, cmp))
+                    {
+                        return Path.GetFullPath(candidateFile);
+                    }
+                }
             }
             catch { }
         }
@@ -432,6 +601,7 @@ public static class MediaHelper
 
     public static string FormatBytes(long bytes)
     {
+        if (bytes < 0) bytes = 0;
         if (bytes < 1024) return $"{bytes} B";
         if (bytes < 1024 * 1024) return $"{(bytes / 1024.0):F1} KB";
         if (bytes < 1024 * 1024 * 1024) return $"{(bytes / (1024.0 * 1024.0)):F1} MB";
@@ -440,22 +610,17 @@ public static class MediaHelper
 
     public static string? GetExtensionDirectory()
     {
-        string[] candidates = new[]
+        string[] candidates =
         {
-            // 1. Installed location (Inno Setup: %LOCALAPPDATA%\Programs\SaveZonix\Extension)
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "SaveZonix", "Extension"),
-            // 2. Project source directory relative to bin/Debug or bin/Release
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Extension"),
             Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "SaveZonix-App", "Extension"),
-            // 3. Current Working Directory and common subpaths
             Path.Combine(Directory.GetCurrentDirectory(), "SaveZonix-App", "Extension"),
             Path.Combine(Directory.GetCurrentDirectory(), "Extension"),
-            // 4. Output folder beside Zonix.exe
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Extension"),
             Path.Combine(AppContext.BaseDirectory, "Extension")
         };
 
-        // First pass: find a candidate that has manifest.json AND the src folder
         foreach (var rawPath in candidates)
         {
             try
@@ -472,28 +637,6 @@ public static class MediaHelper
             catch { }
         }
 
-        // Second pass: if any source folder has src and manifest, synchronize to target output
-        string? completeSource = candidates
-            .Select(c => { try { return Path.GetFullPath(c); } catch { return null; } })
-            .FirstOrDefault(p => !string.IsNullOrEmpty(p) && Directory.Exists(p) && File.Exists(Path.Combine(p, "manifest.json")) && Directory.Exists(Path.Combine(p, "src")));
-
-        if (!string.IsNullOrEmpty(completeSource))
-        {
-            try
-            {
-                var targetDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Extension"));
-                CopyDirectoryRecursive(completeSource, targetDir);
-                if (File.Exists(Path.Combine(targetDir, "manifest.json")) && Directory.Exists(Path.Combine(targetDir, "src")))
-                {
-                    return targetDir;
-                }
-            }
-            catch { }
-
-            return completeSource;
-        }
-
-        // Fallback to any directory that exists with manifest.json
         foreach (var rawPath in candidates)
         {
             try
@@ -512,66 +655,62 @@ public static class MediaHelper
 
     public static string? EnsureExtensionZipExists()
     {
-        try
+        lock (_extensionZipLock)
         {
-            string? extDir = GetExtensionDirectory();
-            if (string.IsNullOrEmpty(extDir)) return null;
-
-            string wwwrootDir = Path.Combine(FindRootWithWwwroot(), "wwwroot");
-            if (!Directory.Exists(wwwrootDir))
-            {
-                wwwrootDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wwwroot");
-            }
-            if (!Directory.Exists(wwwrootDir)) Directory.CreateDirectory(wwwrootDir);
-
-            string zipPath = Path.Combine(wwwrootDir, "SaveZonix-Extension.zip");
-
-            // Also check SaveZonix-Web for pre-existing zip
-            string webZip = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "SaveZonix-Web", "SaveZonix-Extension.zip"));
             try
             {
-                if (File.Exists(webZip) && (!File.Exists(zipPath) || new FileInfo(zipPath).Length == 0))
+                string? extDir = GetExtensionDirectory();
+                if (string.IsNullOrEmpty(extDir)) return null;
+
+                string wwwrootDir = Path.Combine(FindRootWithWwwroot(), "wwwroot");
+                if (!Directory.Exists(wwwrootDir))
                 {
-                    File.Copy(webZip, zipPath, true);
-                    return zipPath;
+                    wwwrootDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wwwroot");
                 }
-            }
-            catch { }
+                if (!Directory.Exists(wwwrootDir)) Directory.CreateDirectory(wwwrootDir);
 
-            if (!File.Exists(zipPath) || new FileInfo(zipPath).Length == 0)
+                string zipPath = Path.Combine(wwwrootDir, "SaveZonix-Extension.zip");
+                string manifestPath = Path.Combine(extDir, "manifest.json");
+
+                bool needsRebuild = !File.Exists(zipPath) || new FileInfo(zipPath).Length == 0;
+                if (!needsRebuild && File.Exists(manifestPath))
+                {
+                    needsRebuild = File.GetLastWriteTimeUtc(manifestPath) > File.GetLastWriteTimeUtc(zipPath);
+                }
+
+                if (needsRebuild)
+                {
+                    string tempZip = Path.Combine(wwwrootDir, $".ext_{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        System.IO.Compression.ZipFile.CreateFromDirectory(
+                            extDir,
+                            tempZip,
+                            System.IO.Compression.CompressionLevel.Fastest,
+                            includeBaseDirectory: false);
+                        File.Move(tempZip, zipPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+                    }
+                }
+
+                return zipPath;
+            }
+            catch (Exception ex)
             {
-                System.IO.Compression.ZipFile.CreateFromDirectory(extDir, zipPath, System.IO.Compression.CompressionLevel.Fastest, false);
+                Console.WriteLine($"[Zip Notice] {ex.Message}");
+                return null;
             }
-
-            return zipPath;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[Zip Notice] {ex.Message}");
-            return null;
-        }
-    }
-
-    private static void CopyDirectoryRecursive(string sourceDir, string targetDir)
-    {
-        Directory.CreateDirectory(targetDir);
-        foreach (var file in Directory.GetFiles(sourceDir))
-        {
-            var dest = Path.Combine(targetDir, Path.GetFileName(file));
-            if (!File.Exists(dest) || File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(dest))
-            {
-                File.Copy(file, dest, true);
-            }
-        }
-        foreach (var dir in Directory.GetDirectories(sourceDir))
-        {
-            var subDest = Path.Combine(targetDir, Path.GetFileName(dir));
-            CopyDirectoryRecursive(dir, subDest);
         }
     }
 
     public static void OpenBrowser(string url)
     {
+        if (string.Equals(Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER"), "true", StringComparison.OrdinalIgnoreCase))
+            return;
+
         if (string.IsNullOrWhiteSpace(url)) return;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
@@ -593,4 +732,3 @@ public static class MediaHelper
         }
     }
 }
-

@@ -1,4 +1,5 @@
-using System.Diagnostics;
+using System.Collections.Concurrent;
+using System.Net;
 using System.Text.RegularExpressions;
 using YoutubeExplode;
 using YoutubeExplode.Videos.Streams;
@@ -32,35 +33,49 @@ public record MediaMetadataResult(
 );
 
 /// <summary>
-/// Fault-Isolated Media Analyzer Engine with Circuit-Breaker Protection.
-/// Safely extracts streams, resolutions, codecs, subtitles, and metadata across
-/// YouTube, CDN direct streams, HLS m3u8, and social platforms without crashing.
+/// Fault-Isolated Media Analyzer Engine with Per-Host Circuit-Breaker Protection &amp; SSRF Safety.
 /// </summary>
-public class MediaAnalyzerEngine
+public class MediaAnalyzerEngine : IDisposable
 {
+    private sealed class HostCircuitState
+    {
+        public readonly object Lock = new();
+        public int ConsecutiveFailures;
+        public DateTime OpenUntilUtc = DateTime.MinValue;
+    }
+
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
     private readonly YoutubeClient _youtubeClient;
-    private int _consecutiveFailures = 0;
-    private DateTime _circuitBreakerUntil = DateTime.MinValue;
+    private readonly ConcurrentDictionary<string, HostCircuitState> _hostBreakers = new(StringComparer.OrdinalIgnoreCase);
 
     public MediaAnalyzerEngine(HttpClient? httpClient = null)
     {
-        _httpClient = httpClient ?? new HttpClient(new SocketsHttpHandler
+        if (httpClient != null)
         {
-            AutomaticDecompression = System.Net.DecompressionMethods.All,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-        })
+            _httpClient = httpClient;
+            _ownsHttpClient = false;
+        }
+        else
         {
-            Timeout = TimeSpan.FromSeconds(30)
-        };
+            _httpClient = StreamSecurityHelper.CreatePublicHttpClient(TimeSpan.FromSeconds(30));
+            _ownsHttpClient = true;
+        }
 
         _youtubeClient = YouTubeClientFactory.SharedClient;
     }
 
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
+        {
+            _httpClient.Dispose();
+        }
+    }
+
     /// <summary>
     /// Analyzes any media URL (YouTube, Direct MP4, CDN, HLS) and returns structured stream metadata.
-    /// Fully shielded against network timeouts and malformed responses.
+    /// Fully shielded against SSRF, network timeouts, and malformed responses.
     /// </summary>
     public async Task<MediaMetadataResult> AnalyzeUrlAsync(string url, CancellationToken ct = default)
     {
@@ -69,30 +84,48 @@ public class MediaAnalyzerEngine
             return new MediaMetadataResult(false, "", "", "", 0, "00:00", "", [], [], [], "URL cannot be empty.");
         }
 
-        url = url.Trim();
-
-        // Circuit breaker check
-        if (DateTime.UtcNow < _circuitBreakerUntil)
+        url = Zonix.Core.Extractors.ExtractorDispatcher.NormalizeTargetUrl(url);
+        if (!StreamSecurityHelper.IsSafePublicDownloadUrl(url, out var urlError, allowBareYouTubeId: false))
         {
+            return new MediaMetadataResult(false, "", "", "", 0, "00:00", "", [], [], [], urlError ?? "Invalid or unsafe URL.");
+        }
+
+        string hostKey = Uri.TryCreate(url, UriKind.Absolute, out var parsedUri) ? parsedUri.Host : "unknown";
+        var breaker = _hostBreakers.GetOrAdd(hostKey, _ => new HostCircuitState());
+
+        DateTime blockedUntil;
+        lock (breaker.Lock)
+        {
+            blockedUntil = breaker.OpenUntilUtc;
+        }
+
+        if (DateTime.UtcNow < blockedUntil)
+        {
+            int waitSec = Math.Max(1, (int)Math.Ceiling((blockedUntil - DateTime.UtcNow).TotalSeconds));
             return new MediaMetadataResult(
                 false, "", "", "", 0, "00:00", "", [], [], [],
-                $"Circuit breaker active due to recent upstream failures. Retrying in {(_circuitBreakerUntil - DateTime.UtcNow).Seconds}s."
+                $"Circuit breaker active for {hostKey} due to recent upstream failures. Retrying in {waitSec}s."
             );
         }
 
         try
         {
-            // Route YouTube
-            if (IsYouTubeUrl(url))
+            if (IsYouTubeUri(parsedUri))
             {
                 var ytRes = await AnalyzeYouTubeAsync(url, ct);
-                ResetCircuitBreaker();
+                ResetCircuitBreaker(breaker);
                 return ytRes;
             }
 
-            // Route Direct / CDN / Generic
-            var directRes = await AnalyzeGenericStreamAsync(url, ct);
-            ResetCircuitBreaker();
+            var directRes = await AnalyzeGenericStreamAsync(url, parsedUri!, ct);
+            if (directRes.Success)
+            {
+                ResetCircuitBreaker(breaker);
+            }
+            else
+            {
+                RecordFailure(breaker);
+            }
             return directRes;
         }
         catch (OperationCanceledException)
@@ -101,7 +134,7 @@ public class MediaAnalyzerEngine
         }
         catch (Exception ex)
         {
-            RecordFailure();
+            RecordFailure(breaker);
             CrashGuard.LogCrashEvent($"MediaAnalyzerEngine.AnalyzeUrlAsync({url})", ex);
             return new MediaMetadataResult(
                 false, "", "", "", 0, "00:00", "", [], [], [],
@@ -201,78 +234,157 @@ public class MediaAnalyzerEngine
         );
     }
 
-    private async Task<MediaMetadataResult> AnalyzeGenericStreamAsync(string url, CancellationToken ct)
+    private async Task<MediaMetadataResult> AnalyzeGenericStreamAsync(string url, Uri targetUri, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Head, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+        string? cookieHdr = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(targetUri);
 
-        HttpResponseMessage resp;
+        HttpResponseMessage? resp = null;
         try
         {
-            resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            resp = await StreamSecurityHelper.SendPublicWithSafeRedirectsAsync(_httpClient, uri =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Head, uri);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                if (!string.IsNullOrEmpty(cookieHdr))
+                    req.Headers.TryAddWithoutValidation("Cookie", cookieHdr);
+                return req;
+            }, targetUri, HttpCompletionOption.ResponseHeadersRead, ct);
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                resp.Dispose();
+                resp = null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
-            // Fallback GET range
-            using var getReq = new HttpRequestMessage(HttpMethod.Get, url);
-            getReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1024);
-            getReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-            resp = await _httpClient.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            resp?.Dispose();
+            resp = null;
         }
 
-        long length = resp.Content.Headers.ContentLength ?? 0;
-        string contentType = resp.Content.Headers.ContentType?.MediaType ?? "video/mp4";
-        string fileName = Path.GetFileName(new Uri(url).AbsolutePath);
-        if (string.IsNullOrWhiteSpace(fileName)) fileName = "Direct_Media_Stream";
-
-        var streams = new List<MediaStreamOption>
+        try
         {
-            new MediaStreamOption(
-                Quality: "Original Source",
-                Container: contentType.Contains("mp4") ? "mp4" : "bin",
-                SizeBytes: length,
-                FormattedSize: FormatBytes(length),
-                Url: url,
-                BitrateKbps: 0,
-                HasVideo: true,
-                HasAudio: true
-            )
-        };
+            if (resp == null)
+            {
+                resp = await StreamSecurityHelper.SendPublicWithSafeRedirectsAsync(_httpClient, uri =>
+                {
+                    var getReq = new HttpRequestMessage(HttpMethod.Get, uri);
+                    getReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1024);
+                    getReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                    if (!string.IsNullOrEmpty(cookieHdr))
+                        getReq.Headers.TryAddWithoutValidation("Cookie", cookieHdr);
+                    return getReq;
+                }, targetUri, HttpCompletionOption.ResponseHeadersRead, ct);
+            }
 
-        return new MediaMetadataResult(
-            Success: true,
-            Title: fileName,
-            Author: new Uri(url).Host,
-            ThumbnailUrl: "",
-            DurationSeconds: 0,
-            FormattedDuration: "Unknown",
-            Description: $"Direct CDN stream ({contentType})",
-            VideoStreams: streams,
-            AudioStreams: [],
-            AvailableSubtitles: [],
-            SourcePlatform: "DirectCDN"
-        );
-    }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new MediaMetadataResult(
+                    false, "", "", "", 0, "00:00", "", [], [], [],
+                    $"Upstream server returned HTTP {(int)resp.StatusCode} ({resp.ReasonPhrase})."
+                );
+            }
 
-    private void RecordFailure()
-    {
-        _consecutiveFailures++;
-        if (_consecutiveFailures >= 5)
+            long length = (resp.StatusCode == HttpStatusCode.PartialContent && resp.Content.Headers.ContentRange?.Length is long crLen)
+                ? crLen
+                : (resp.Content.Headers.ContentLength ?? 0);
+
+            string contentType = resp.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+            if (contentType.Contains("text/html", StringComparison.OrdinalIgnoreCase))
+            {
+                return new MediaMetadataResult(
+                    false, "", "", "", 0, "00:00", "", [], [], [],
+                    "Target URL returned an HTML webpage rather than a direct downloadable media stream."
+                );
+            }
+
+            string fileName = Path.GetFileName(targetUri.AbsolutePath);
+            if (string.IsNullOrWhiteSpace(fileName)) fileName = "Direct_Media_Stream";
+
+            string container = InferContainerExtension(contentType, targetUri.AbsolutePath);
+            bool isAudioOnly = contentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) || container is "mp3" or "m4a" or "aac";
+
+            var streams = new List<MediaStreamOption>
+            {
+                new MediaStreamOption(
+                    Quality: isAudioOnly ? "Original Audio" : "Original Source",
+                    Container: container,
+                    SizeBytes: length,
+                    FormattedSize: FormatBytes(length),
+                    Url: url,
+                    BitrateKbps: 0,
+                    HasVideo: !isAudioOnly,
+                    HasAudio: true
+                )
+            };
+
+            return new MediaMetadataResult(
+                Success: true,
+                Title: fileName,
+                Author: targetUri.Host,
+                ThumbnailUrl: "",
+                DurationSeconds: 0,
+                FormattedDuration: "Unknown",
+                Description: $"Direct CDN stream ({contentType})",
+                VideoStreams: isAudioOnly ? [] : streams,
+                AudioStreams: isAudioOnly ? streams : [],
+                AvailableSubtitles: [],
+                SourcePlatform: container == "m3u8" ? "HLS" : "DirectCDN"
+            );
+        }
+        finally
         {
-            _circuitBreakerUntil = DateTime.UtcNow.AddSeconds(15);
+            resp?.Dispose();
         }
     }
 
-    private void ResetCircuitBreaker()
+    private static string InferContainerExtension(string contentType, string path)
     {
-        _consecutiveFailures = 0;
-        _circuitBreakerUntil = DateTime.MinValue;
+        if (path.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) || contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase))
+            return "m3u8";
+        if (contentType.Contains("webm", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".webm", StringComparison.OrdinalIgnoreCase))
+            return "webm";
+        if (contentType.Contains("mpeg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase))
+            return "mp3";
+        if (contentType.Contains("mp4", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase))
+            return path.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ? "m4a" : "mp4";
+        return "mp4";
     }
 
-    private static bool IsYouTubeUrl(string url)
+    private static void RecordFailure(HostCircuitState breaker)
     {
-        return url.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
+        lock (breaker.Lock)
+        {
+            breaker.ConsecutiveFailures++;
+            if (breaker.ConsecutiveFailures >= 5)
+            {
+                breaker.OpenUntilUtc = DateTime.UtcNow.AddSeconds(15);
+            }
+        }
+    }
+
+    private static void ResetCircuitBreaker(HostCircuitState breaker)
+    {
+        lock (breaker.Lock)
+        {
+            breaker.ConsecutiveFailures = 0;
+            breaker.OpenUntilUtc = DateTime.MinValue;
+        }
+    }
+
+    private static bool IsYouTubeUri(Uri? uri)
+    {
+        if (uri == null) return false;
+        string h = uri.Host;
+        return h.Equals("youtube.com", StringComparison.OrdinalIgnoreCase)
+               || h.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
+               || h.Equals("youtu.be", StringComparison.OrdinalIgnoreCase)
+               || h.Equals("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase)
+               || h.EndsWith(".youtube-nocookie.com", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string FormatBytes(long bytes)

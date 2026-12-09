@@ -20,5 +20,5 @@ public interface IVideoExtractor
     /// <summary>
     /// Analyzes and extracts stream metadata, available qualities, and video/audio URLs.
     /// </summary>
-    Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0);
+    Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default);
 }

@@ -1,0 +1,85 @@
+{
+  "name": "savezonix-desktop",
+  "version": "2.6.4",
+  "description": "SaveZonix MERN Desktop Application (Electron + Express + React)",
+  "main": "main.js",
+  "author": "SaveZonix",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.savezonix.desktop",
+    "productName": "SaveZonix",
+    "asar": true,
+    "afterPack": "afterPack.js",
+    "directories": {
+      "output": "../downloads"
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../client/dist",
+        "to": "client/dist"
+      },
+      {
+        "from": "../extension",
+        "to": "Extension",
+        "filter": [
+          "**/*",
+          "!node_modules/**"
+        ]
+      },
+      {
+        "from": "../server",
+        "to": "server",
+        "filter": [
+          "**/*",
+          "!.env",
+          "!*.env.local",
+          "!ffmpeg.exe",
+          "!temp/**",
+          "!downloads/**",
+          "!test_all_features.js",
+          "!test_plans_and_limits.js",
+          "!node_modules/@types/**",
+          "!node_modules/.cache/**",
+          "!**/*.map",
+          "!**/*.tsbuildinfo"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/app.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SaveZonix",
+      "artifactName": "SaveZonix-Setup.exe",
+      "installerIcon": "assets/app.ico",
+      "uninstallerIcon": "assets/app.ico",
+      "uninstallDisplayName": "SaveZonix"
+    }
+  }
+}

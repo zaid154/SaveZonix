@@ -18,8 +18,11 @@ services:
       - "5000:5000"
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
+      - PORT=5000
       - ASPNETCORE_URLS=http://0.0.0.0:5000
-      - Redis__ConnectionString=redis:6379,abortConnect=false,connectTimeout=4000,allowAdmin=true
+      - SAVEZONIX_DATA_DIR=/app/data
+      - SAVEZONIX_DOWNLOADS_DIR=/app/Downloads
+      - Redis__ConnectionString=redis:6379,abortConnect=false,connectTimeout=4000
     volumes:
       - ./Downloads:/app/Downloads
       - ./app_data:/app/data

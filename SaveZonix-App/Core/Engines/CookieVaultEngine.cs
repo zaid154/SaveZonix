@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Zonix.Core.Engines;
@@ -12,17 +14,17 @@ public record CookieVaultStatus(
 );
 
 /// <summary>
-/// Secure Browser Cookie Vault & Session Synchronizer.
-/// Imports cookies from Chrome, Edge, Safari, or Netscape cookies.txt to unlock:
-/// - 1080p Premium (high-bitrate streams)
-/// - Age-restricted videos
-/// - Members-only streams and private/unlisted media
-/// - Bypass YouTube anti-bot rate-limiting
+/// Secure Browser Cookie Vault &amp; Session Synchronizer.
+/// Thread-safe storage protected at rest under %LocalAppData%/SaveZonix/cookies.dat.
 /// </summary>
 public class CookieVaultEngine
 {
-    private readonly string _cookieFilePath;
-    private readonly CookieContainer _cookieContainer = new();
+    public static CookieVaultEngine? DefaultInstance { get; private set; }
+
+    private readonly object _lock = new();
+    private readonly string _encryptedCookieFilePath;
+    private readonly string _legacyPlaintextPath;
+    private CookieContainer _cookieContainer = new();
     private bool _hasCookies = false;
     private DateTime? _lastUpdated = null;
     private int _cookieCount = 0;
@@ -30,109 +32,222 @@ public class CookieVaultEngine
 
     public CookieVaultEngine()
     {
-        _cookieFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cookies.txt");
+        DefaultInstance ??= this;
+
+        string dataDir = Environment.GetEnvironmentVariable("SAVEZONIX_DATA_DIR")
+                         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SaveZonix");
+        try { Directory.CreateDirectory(dataDir); } catch { }
+
+        _encryptedCookieFilePath = Path.Combine(dataDir, "cookies.dat");
+        _legacyPlaintextPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cookies.txt");
         LoadExistingCookies();
     }
 
     public CookieVaultStatus GetStatus()
     {
-        return new CookieVaultStatus(
-            HasCookies: _hasCookies,
-            CookieCount: _cookieCount,
-            LastUpdated: _lastUpdated,
-            HasYouTubeSession: _hasYouTubeSession,
-            Summary: _hasCookies
-                ? $"Active ({_cookieCount} cookies stored, YouTube session: {(_hasYouTubeSession ? "Authenticated" : "Guest")})"
-                : "No cookies imported. Running in anonymous guest mode."
-        );
+        lock (_lock)
+        {
+            return new CookieVaultStatus(
+                HasCookies: _hasCookies,
+                CookieCount: _cookieCount,
+                LastUpdated: _lastUpdated,
+                HasYouTubeSession: _hasYouTubeSession,
+                Summary: _hasCookies
+                    ? $"Active ({_cookieCount} cookies stored, YouTube session: {(_hasYouTubeSession ? "Authenticated" : "Guest")})"
+                    : "No cookies imported. Running in anonymous guest mode."
+            );
+        }
     }
 
-    public CookieContainer GetContainer() => _cookieContainer;
-
-    public string? GetCookieHeaderForUri(Uri uri)
+    public CookieContainer GetContainer()
     {
-        if (!_hasCookies) return null;
-        try
+        lock (_lock)
         {
-            var header = _cookieContainer.GetCookieHeader(uri);
-            return string.IsNullOrEmpty(header) ? null : header;
+            return _cookieContainer;
         }
-        catch
+    }
+
+    public string? GetCookieHeaderForUri(Uri? uri)
+    {
+        if (uri == null) return null;
+        lock (_lock)
         {
-            return null;
+            if (!_hasCookies) return null;
+            try
+            {
+                var header = _cookieContainer.GetCookieHeader(uri);
+                return string.IsNullOrEmpty(header) ? null : header;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
     /// <summary>
-    /// Imports Netscape format or JSON format cookies.
+    /// Imports Netscape format or JSON format cookies, replacing any prior session cleanly.
     /// </summary>
-    public bool ImportCookies(string rawContent)
+    public bool ImportCookies(string rawContent) => ImportCookiesInternal(rawContent, persist: true);
+
+    private bool ImportCookiesInternal(string rawContent, bool persist)
     {
         if (string.IsNullOrWhiteSpace(rawContent)) return false;
 
-        try
+        lock (_lock)
         {
-            int count = 0;
-            bool ytFound = false;
-
-            // Check if JSON format
-            if (rawContent.TrimStart().StartsWith("["))
+            try
             {
-                count = ParseJsonCookies(rawContent, out ytFound);
-            }
-            else
-            {
-                count = ParseNetscapeCookies(rawContent, out ytFound);
-            }
+                var nextContainer = new CookieContainer();
+                bool ytFound;
+                int count = rawContent.TrimStart().StartsWith('[')
+                    ? ParseJsonCookies(rawContent, nextContainer, out ytFound)
+                    : ParseNetscapeCookies(rawContent, nextContainer, out ytFound);
 
-            if (count > 0)
-            {
-                File.WriteAllText(_cookieFilePath, rawContent);
-                _hasCookies = true;
-                _cookieCount = count;
-                _hasYouTubeSession = ytFound;
-                _lastUpdated = DateTime.UtcNow;
-                CrashGuard.LogMessage($"CookieVault: Successfully imported {count} cookies (YouTube auth: {ytFound}).");
-                return true;
-            }
+                if (count > 0)
+                {
+                    if (persist)
+                    {
+                        WriteEncryptedCookieStore(rawContent);
+                    }
 
-            return false;
-        }
-        catch (Exception ex)
-        {
-            CrashGuard.LogCrashEvent("CookieVaultEngine.ImportCookies", ex);
-            return false;
+                    _cookieContainer = nextContainer;
+                    _hasCookies = true;
+                    _cookieCount = count;
+                    _hasYouTubeSession = ytFound;
+                    _lastUpdated = DateTime.UtcNow;
+                    CrashGuard.LogMessage($"CookieVault: Successfully imported {count} cookies (YouTube auth: {ytFound}).");
+                    return true;
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                CrashGuard.LogCrashEvent("CookieVaultEngine.ImportCookies", ex);
+                return false;
+            }
         }
     }
 
     public void ClearCookies()
     {
-        try
+        lock (_lock)
         {
-            if (File.Exists(_cookieFilePath)) File.Delete(_cookieFilePath);
+            try
+            {
+                if (File.Exists(_encryptedCookieFilePath)) File.Delete(_encryptedCookieFilePath);
+                if (File.Exists(_legacyPlaintextPath)) File.Delete(_legacyPlaintextPath);
+            }
+            catch { }
+
+            _cookieContainer = new CookieContainer();
             _hasCookies = false;
             _cookieCount = 0;
             _hasYouTubeSession = false;
             _lastUpdated = null;
             CrashGuard.LogMessage("CookieVault: Cookies cleared.");
         }
-        catch { }
     }
 
     private void LoadExistingCookies()
     {
         try
         {
-            if (File.Exists(_cookieFilePath))
+            if (File.Exists(_encryptedCookieFilePath))
             {
-                string content = File.ReadAllText(_cookieFilePath);
-                ImportCookies(content);
+                string? decrypted = ReadEncryptedCookieStore();
+                if (!string.IsNullOrWhiteSpace(decrypted))
+                {
+                    ImportCookiesInternal(decrypted, persist: false);
+                }
+                return;
+            }
+
+            // Migrate legacy plaintext cookies.txt out of BaseDirectory if present
+            if (File.Exists(_legacyPlaintextPath))
+            {
+                string legacy = File.ReadAllText(_legacyPlaintextPath);
+                if (ImportCookiesInternal(legacy, persist: true))
+                {
+                    try { File.Delete(_legacyPlaintextPath); } catch { }
+                }
             }
         }
         catch { }
     }
 
-    private int ParseNetscapeCookies(string text, out bool ytFound)
+    private byte[] DeriveStorageKey()
+    {
+        string seed = $"{Environment.MachineName}|{Environment.UserName}|{_encryptedCookieFilePath}|SaveZonixVault_v1";
+        return SHA256.HashData(Encoding.UTF8.GetBytes(seed));
+    }
+
+    private void WriteEncryptedCookieStore(string rawContent)
+    {
+        byte[] key = DeriveStorageKey();
+        byte[] plaintext = Encoding.UTF8.GetBytes(rawContent);
+        byte[] nonce = RandomNumberGenerator.GetBytes(12);
+        byte[] tag = new byte[16];
+        byte[] ciphertext = new byte[plaintext.Length];
+
+        using (var aes = new AesGcm(key, 16))
+        {
+            aes.Encrypt(nonce, plaintext, ciphertext, tag);
+        }
+
+        using var ms = new MemoryStream();
+        ms.Write(Encoding.ASCII.GetBytes("SZXC1"));
+        ms.Write(nonce);
+        ms.Write(tag);
+        ms.Write(ciphertext);
+
+        string tempPath = _encryptedCookieFilePath + ".tmp";
+        File.WriteAllBytes(tempPath, ms.ToArray());
+        if (!OperatingSystem.IsWindows())
+        {
+            try { File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+        }
+        File.Move(tempPath, _encryptedCookieFilePath, overwrite: true);
+    }
+
+    private string? ReadEncryptedCookieStore()
+    {
+        byte[] blob = File.ReadAllBytes(_encryptedCookieFilePath);
+        if (blob.Length < 5 + 12 + 16) return null;
+        if (Encoding.ASCII.GetString(blob, 0, 5) != "SZXC1") return null;
+
+        byte[] key = DeriveStorageKey();
+        byte[] nonce = blob.AsSpan(5, 12).ToArray();
+        byte[] tag = blob.AsSpan(17, 16).ToArray();
+        byte[] ciphertext = blob.AsSpan(33).ToArray();
+        byte[] plaintext = new byte[ciphertext.Length];
+
+        using var aes = new AesGcm(key, 16);
+        aes.Decrypt(nonce, ciphertext, tag, plaintext);
+        return Encoding.UTF8.GetString(plaintext);
+    }
+
+    private static string SanitizeCookieValue(string value)
+    {
+        string cleaned = (value ?? string.Empty).Replace("\r", "").Replace("\n", "");
+        if ((cleaned.Contains(',') || cleaned.Contains(';')) && !(cleaned.StartsWith('"') && cleaned.EndsWith('"')))
+        {
+            cleaned = $"\"{cleaned.Replace("\"", "")}\"";
+        }
+        return cleaned;
+    }
+
+    private static string NormalizeCookieDomain(string domain, bool includeSubdomains)
+    {
+        string trimmed = (domain ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed)) return string.Empty;
+        if (includeSubdomains && !trimmed.StartsWith('.'))
+            return "." + trimmed;
+        return trimmed;
+    }
+
+    private static int ParseNetscapeCookies(string text, CookieContainer targetContainer, out bool ytFound)
     {
         int count = 0;
         ytFound = false;
@@ -140,23 +255,28 @@ public class CookieVaultEngine
 
         foreach (var line in lines)
         {
-            var l = line.Trim();
-            if (string.IsNullOrEmpty(l) || l.StartsWith("#")) continue;
+            var l = line.TrimEnd('\r', '\n');
+            if (string.IsNullOrWhiteSpace(l) || l.TrimStart().StartsWith('#')) continue;
 
             var parts = l.Split('\t');
             if (parts.Length < 7) continue;
 
-            string domain = parts[0];
-            string path = parts[2];
-            string name = parts[5];
-            string value = parts[6];
+            bool includeSubdomains = parts[1].Trim().Equals("TRUE", StringComparison.OrdinalIgnoreCase);
+            string domain = NormalizeCookieDomain(parts[0], includeSubdomains);
+            string path = string.IsNullOrWhiteSpace(parts[2]) ? "/" : parts[2].Trim();
+            string name = parts[5].Trim();
+            string value = SanitizeCookieValue(parts[6]);
 
-            if (domain.Contains("youtube.com")) ytFound = true;
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(domain)) continue;
+            if (domain.Contains("youtube.com", StringComparison.OrdinalIgnoreCase)) ytFound = true;
 
             try
             {
-                var cookie = new Cookie(name, value, path, domain.TrimStart('.'));
-                _cookieContainer.Add(cookie);
+                var cookie = new Cookie(name, value, path, domain)
+                {
+                    Secure = parts[3].Trim().Equals("TRUE", StringComparison.OrdinalIgnoreCase)
+                };
+                targetContainer.Add(cookie);
                 count++;
             }
             catch { }
@@ -165,7 +285,7 @@ public class CookieVaultEngine
         return count;
     }
 
-    private int ParseJsonCookies(string json, out bool ytFound)
+    private static int ParseJsonCookies(string json, CookieContainer targetContainer, out bool ytFound)
     {
         int count = 0;
         ytFound = false;
@@ -177,18 +297,18 @@ public class CookieVaultEngine
             {
                 foreach (var el in doc.RootElement.EnumerateArray())
                 {
-                    string name = el.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                    string value = el.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "";
-                    string domain = el.TryGetProperty("domain", out var d) ? d.GetString() ?? "" : "";
-                    string path = el.TryGetProperty("path", out var p) ? p.GetString() ?? "/" : "/";
+                    string name = el.TryGetProperty("name", out var n) ? n.GetString()?.Trim() ?? "" : "";
+                    string value = el.TryGetProperty("value", out var v) ? SanitizeCookieValue(v.GetString() ?? "") : "";
+                    string domain = el.TryGetProperty("domain", out var d) ? (d.GetString() ?? "").Trim() : "";
+                    string path = el.TryGetProperty("path", out var p) && !string.IsNullOrWhiteSpace(p.GetString()) ? p.GetString()!.Trim() : "/";
 
                     if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(domain))
                     {
-                        if (domain.Contains("youtube.com")) ytFound = true;
+                        if (domain.Contains("youtube.com", StringComparison.OrdinalIgnoreCase)) ytFound = true;
                         try
                         {
-                            var cookie = new Cookie(name, value, path, domain.TrimStart('.'));
-                            _cookieContainer.Add(cookie);
+                            var cookie = new Cookie(name, value, path, domain);
+                            targetContainer.Add(cookie);
                             count++;
                         }
                         catch { }

@@ -216,4 +216,5 @@
         cleanTitle: cleanTitleString,
         parseIsoDuration: parseIsoDuration
     };
+    root.extractPageMetadata = extractPageMetadata;
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

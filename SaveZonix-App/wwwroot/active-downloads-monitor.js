@@ -57,13 +57,17 @@
                     }
                 } catch { }
 
-                // Immediate UI feedback: update visible progress bars to Cancelled
-                document.querySelectorAll('.active-dl-card').forEach(card => {
-                    const statusBadge = card.querySelector('.active-dl-status');
+                // Immediate UI feedback: update visible status pills to Cancelled
+                document.querySelectorAll('.playlist-job-card').forEach(card => {
+                    const statusBadge = card.querySelector('.job-status-pill');
                     if (statusBadge) {
-                        statusBadge.className = 'active-dl-status status-failed';
+                        statusBadge.className = 'job-status-pill status-pill-failed';
                         statusBadge.textContent = 'Cancelled';
                     }
+                    card.querySelectorAll('[id^="status_"]').forEach(itemStatus => {
+                        itemStatus.textContent = 'Cancelled';
+                        itemStatus.style.color = '#94a3b8';
+                    });
                 });
 
                 setTimeout(() => {
@@ -130,7 +134,7 @@
                             const singleResp = await fetch(`/api/playlist/status/${session.jobId}`);
                             if (singleResp.ok) {
                                 const singleJob = await singleResp.json();
-                                if (singleJob && singleJob.status !== 'Completed' && singleJob.status !== 'Cancelled') {
+                                if (singleJob && singleJob.status !== 'Completed' && singleJob.status !== 'Cancelled' && singleJob.status !== 'Failed' && singleJob.status !== 'Completed with Errors') {
                                     activeJobs = [singleJob];
                                 } else {
                                     localStorage.removeItem(STORAGE_KEY_ACTIVE_JOB);
@@ -297,7 +301,7 @@
                 <div class="playlist-job-header" style="display: flex; align-items: center; justify-content: space-between; padding: 14px 18px;">
                     <div class="job-header-left" style="display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;">
                         <div class="media-thumb-container" style="width: 44px; height: 44px; min-width: 44px; border-radius: 8px; overflow: hidden; background: #1e293b; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-                            ${task.thumbnailUrl ? `<img src="${escapeHtml(task.thumbnailUrl)}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.onerror=null; this.parentElement.innerHTML='<span style=\\'font-size:20px;\\'>🎬</span>';" />` : `<span style="font-size: 20px;">🎬</span>`}
+                            ${task.thumbnailUrl ? `<img src="${escapeHtml(safeHttpUrl(task.thumbnailUrl))}" style="width: 100%; height: 100%; object-fit: cover;" data-fallback-emoji="🎬" /><span class="active-thumb-fallback" style="display:none; font-size:20px;">🎬</span>` : `<span style="font-size: 20px;">🎬</span>`}
                         </div>
                         <div class="job-info-wrap" style="min-width: 0; flex: 1;">
                             <h3 class="job-title" title="${escapeHtml(title)}" style="font-size: 13.5px; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 0 4px 0;">
@@ -319,7 +323,7 @@
                         </span>
                     </div>
                     <div class="job-header-actions" style="display: flex; gap: 8px; align-items: center; flex-shrink: 0;">
-                        <button type="button" class="btn-job-action btn-job-cancel" onclick="cancelSingleActiveTask('${task.taskId}')" title="Cancel this download">
+                        <button type="button" class="btn-job-action btn-job-cancel" data-cancel-task="${escapeHtml(task.taskId)}" title="Cancel this download">
                             Cancel
                         </button>
                     </div>
@@ -621,7 +625,7 @@
                 row.className = 'active-item-row';
                 row.innerHTML = `
                     <span class="active-item-index pl-sub-id-badge" title="${escapeHtml(displaySubId)}">${escapeHtml(displaySubId)}</span>
-                    <img src="${thumb}" alt="Thumb" class="active-item-thumb" onerror="this.src='/icons/icon48.png';" />
+                    <img src="${escapeHtml(safeHttpUrl(thumb, '/icons/icon48.png'))}" alt="Thumb" class="active-item-thumb" />
                     <div class="active-item-details">
                         <div class="active-item-title-wrap">
                             <span class="active-item-title" title="${escapeHtml(title)}">${escapeHtml(title)}</span>
@@ -681,6 +685,16 @@
                         });
                         setTimeout(pollActiveJobs, 300);
                     });
+                }
+
+                const imgEl = row.querySelector('.active-item-thumb');
+                if (imgEl) {
+                    imgEl.addEventListener('error', () => {
+                        if (!imgEl.dataset.fallbackApplied) {
+                            imgEl.dataset.fallbackApplied = '1';
+                            imgEl.src = '/icons/icon48.png';
+                        }
+                    }, { once: true });
                 }
 
                 listContainer.appendChild(row);
@@ -812,6 +826,15 @@
         return `${mbps.toFixed(1)} MB/s`;
     }
 
+    function safeHttpUrl(str, fallback = '/icons/icon48.png') {
+        try {
+            const parsed = new URL(String(str || ''), window.location.origin);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : fallback;
+        } catch {
+            return fallback;
+        }
+    }
+
     function escapeHtml(str) {
         if (!str) return '';
         return String(str)
@@ -820,6 +843,27 @@
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
+    }
+
+    if (activeDownloadsContainer) {
+        activeDownloadsContainer.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-cancel-task]');
+            if (btn) {
+                const tid = btn.getAttribute('data-cancel-task');
+                if (tid && typeof window.cancelSingleActiveTask === 'function') {
+                    window.cancelSingleActiveTask(tid);
+                }
+            }
+        });
+        activeDownloadsContainer.addEventListener('error', (e) => {
+            const img = e.target;
+            if (img && img.tagName === 'IMG' && img.dataset.fallbackEmoji && !img.dataset.fallbackApplied) {
+                img.dataset.fallbackApplied = '1';
+                img.style.display = 'none';
+                const fb = img.nextElementSibling;
+                if (fb && fb.classList.contains('active-thumb-fallback')) fb.style.display = 'inline';
+            }
+        }, true);
     }
 
     // Run Monitoring on Page Load

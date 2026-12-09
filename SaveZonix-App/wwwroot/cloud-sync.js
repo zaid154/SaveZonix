@@ -1,10 +1,31 @@
 // SaveZonix Cloud Sync & In-App Auth Controller (OTA Updates, Guest Limits, VIP Gatekeeper, OTP Auth)
 (function () {
-    let CURRENT_VERSION = '2.5.2';
+    let CURRENT_VERSION = '2.5.4';
     const CLOUD_API_BASE = 'https://savezonix.onrender.com';
 
     let cloudConfig = null;
     let currentUser = null;
+    let docDropdownClickBound = false;
+
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(raw, fallback = '#') {
+        if (!raw || typeof raw !== 'string') return fallback;
+        try {
+            const u = new URL(raw, window.location.origin);
+            return (u.protocol === 'https:' || u.protocol === 'http:') ? u.toString() : fallback;
+        } catch {
+            return fallback;
+        }
+    }
 
     // Load user session from storage
     try {
@@ -119,7 +140,7 @@
                 el.style.cssText = 'background: linear-gradient(90deg, #0284c7, #7c3aed); color: #fff; padding: 8px 16px; text-align: center; font-size: 13px; font-weight: 700; z-index: 999;';
                 document.body.prepend(el);
             }
-            el.innerHTML = ` ${cloudConfig.announcementMessage}`;
+            el.textContent = cloudConfig.announcementMessage;
             el.style.display = 'block';
         }
 
@@ -206,10 +227,10 @@
         const barWidth = typeof percent === 'number' ? Math.max(0, Math.min(100, percent)) : 0;
         toast.innerHTML = `
             <div style="display: flex; align-items: center; justify-content: space-between;">
-                <span>${msg}</span>
+                <span>${escapeHtml(msg)}</span>
             </div>
             <div style="width: 100%; height: 4px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; margin-top: 4px;">
-                
+                <div style="width: ${barWidth}%; height: 100%; background: linear-gradient(90deg, #0ea5e9, #38bdf8); transition: width 0.25s ease;"></div>
             </div>
         `;
     }
@@ -244,10 +265,12 @@
             if (navbar) navbar.parentNode.insertBefore(el, navbar.nextSibling);
             else document.body.prepend(el);
         }
+        const safeLatestVer = escapeHtml(cloudConfig?.latestAppVersion || CURRENT_VERSION);
+        const safeDlUrl = safeHttpUrl(cloudConfig?.appDownloadUrl, 'https://github.com/zaid154/SaveZonix/releases/latest');
         el.innerHTML = `
-            <span>New SaveZonix v${cloudConfig.latestAppVersion} available!</span>
-            <a href="${cloudConfig.appDownloadUrl}" target="_blank" style="padding: 3px 10px; background: #f59e0b; color: #000; border-radius: 6px; font-weight: 700; text-decoration: none; font-size: 12px;">Download Update</a>
-            <button id="btnDismissUpdate" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 14px; margin-left: 8px;"></button>
+            <span>New SaveZonix v${safeLatestVer} available!</span>
+            <a href="${escapeHtml(safeDlUrl)}" target="_blank" rel="noopener noreferrer" style="padding: 3px 10px; background: #f59e0b; color: #000; border-radius: 6px; font-weight: 700; text-decoration: none; font-size: 12px;">Download Update</a>
+            <button id="btnDismissUpdate" aria-label="Dismiss update banner" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 14px; margin-left: 8px;">✕</button>
         `;
         document.getElementById('btnDismissUpdate')?.addEventListener('click', () => {
             el.style.display = 'none';
@@ -261,13 +284,14 @@
             modal = document.createElement('div');
             modal.id = 'cloudForceUpdateModal';
             modal.style.cssText = 'position: fixed; inset: 0; background: rgba(3, 7, 18, 0.95); z-index: 999999; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(12px); padding: 20px;';
+            const safeCurVer = escapeHtml(CURRENT_VERSION);
+            const safeLatestVer = escapeHtml(cloudConfig?.latestAppVersion || CURRENT_VERSION);
+            const safeDlUrl = safeHttpUrl(cloudConfig?.appDownloadUrl, 'https://github.com/zaid154/SaveZonix/releases/latest');
             modal.innerHTML = `
                 <div style="max-width: 460px; width: 100%; background: #0f172a; border: 2px solid #ef4444; border-radius: 16px; padding: 32px 24px; text-align: center; box-shadow: 0 25px 50px rgba(0,0,0,0.8);">
-                    
                     <h2 style="color: #f8fafc; font-size: 22px; font-weight: 800; margin: 0 0 8px 0;">Update Required</h2>
-                    <p style="color: #94a3b8; font-size: 13.5px; line-height: 1.5; margin: 0 0 20px 0;">Your current version (v${CURRENT_VERSION}) is deprecated. To continue downloading high-speed streams, please install the latest update (v${cloudConfig?.latestAppVersion || '2.5.0'}).
-                    </p>
-                    <a href="${cloudConfig?.appDownloadUrl || 'https://github.com/zaid154/SaveZonix/releases/latest'}" target="_blank" style="display: block; padding: 14px 24px; background: #ef4444; color: #fff; font-weight: 800; font-size: 15px; border-radius: 8px; text-decoration: none;">
+                    <p style="color: #94a3b8; font-size: 13.5px; line-height: 1.5; margin: 0 0 20px 0;">Your current version (v${safeCurVer}) is deprecated. To continue downloading high-speed streams, please install the latest update (v${safeLatestVer}).</p>
+                    <a href="${escapeHtml(safeDlUrl)}" target="_blank" rel="noopener noreferrer" style="display: block; padding: 14px 24px; background: #ef4444; color: #fff; font-weight: 800; font-size: 15px; border-radius: 8px; text-decoration: none;">
                         ⬇ Download Latest Installer (.exe)
                     </a>
                 </div>
@@ -295,19 +319,14 @@
 
         modal.innerHTML = `
             <div style="max-width: 520px; width: 100%; background: linear-gradient(180deg, #0f172a 0%, #080d19 100%); border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 20px; padding: 36px 28px; text-align: center; box-shadow: 0 30px 70px rgba(0,0,0,0.85); position: relative; overflow: hidden;">
-                
-                
-                
-
                 <div style="display: inline-flex; align-items: center; gap: 8px; padding: 4px 14px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 20px; color: #fbbf24; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 14px;">
                     <span style="width: 7px; height: 7px; border-radius: 50%; background: #f59e0b; display: inline-block;"></span>Scheduled Fleet Maintenance
                 </div>
 
-                <h2 style="color: #ffffff; font-size: 22px; font-weight: 800; margin: 0 0 10px 0; letter-spacing: -0.3px;">Engines Under Optimization
-                </h2>
+                <h2 style="color: #ffffff; font-size: 22px; font-weight: 800; margin: 0 0 10px 0; letter-spacing: -0.3px;">Engines Under Optimization</h2>
 
                 <p style="color: #94a3b8; font-size: 13.5px; line-height: 1.6; margin: 0 0 24px 0;">
-                    ${msg}
+                    ${escapeHtml(msg)}
                 </p>
 
                 <!-- Countdown Timer Display -->
@@ -430,22 +449,24 @@
             const isVip = currentUser.isVip === true;
             const dailyLimit = cloudConfig?.freeDailyLimit || 10;
             const used = currentUser.dailyDownloads || 0;
-            const badgeLabel = isVip ? 'VIP Pro' : `${currentUser.name.split(' ')[0]} (${used}/${dailyLimit})`;
+            const safeFullName = (currentUser.name || currentUser.email || 'User').toString().trim();
+            const firstName = safeFullName.split(/\s+/)[0] || 'User';
+            const badgeLabel = isVip ? 'VIP Pro' : `${firstName} (${used}/${dailyLimit})`;
 
             badgeContainer.innerHTML = `
                 <div style="position: relative; display: inline-block;">
                     <button id="btnCloudUserMenu" style="padding: 6px 14px; background: ${isVip ? 'rgba(245,158,11,0.15)' : 'rgba(16,185,129,0.15)'}; border: 1px solid ${isVip ? '#f59e0b' : '#10b981'}; color: ${isVip ? '#fbbf24' : '#34d399'}; border-radius: 20px; font-size: 12.5px; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 6px;">
-                        <span>${badgeLabel}</span>
+                        <span>${escapeHtml(badgeLabel)}</span>
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                     </button>
                     <div id="cloudUserDropdown" style="display: none; position: absolute; top: calc(100% + 6px); right: 0; width: 220px; background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); z-index: 1000;">
-                        <div style="font-weight: 700; color: #f8fafc; font-size: 13px;">${currentUser.name}</div>
-                        <div style="color: #64748b; font-size: 11.5px; margin-bottom: 8px;">${currentUser.email}</div>
+                        <div style="font-weight: 700; color: #f8fafc; font-size: 13px;">${escapeHtml(safeFullName)}</div>
+                        <div style="color: #64748b; font-size: 11.5px; margin-bottom: 8px;">${escapeHtml(currentUser.email || '')}</div>
                         <div style="padding: 6px 10px; background: #030712; border-radius: 6px; font-size: 11.5px; color: ${isVip ? '#fbbf24' : '#38bdf8'}; margin-bottom: 10px; font-weight: 600;">
                             ${isVip ? 'Unlimited 4K Downloads' : `${Math.max(0, dailyLimit - used)} free downloads left today`}
                         </div>
                         ${!isVip ? `
-                        <a href="https://savezonix-pro.vercel.app/#pricing" target="_blank" style="display: block; width: 100%; padding: 6px; background: rgba(245,158,11,0.15); border: 1px solid #f59e0b; color: #fbbf24; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600; text-align: center; text-decoration: none; margin-bottom: 6px; box-sizing: border-box;">Upgrade to VIP Pro
+                        <a href="https://savezonix-pro.vercel.app/#pricing" target="_blank" rel="noopener noreferrer" style="display: block; width: 100%; padding: 6px; background: rgba(245,158,11,0.15); border: 1px solid #f59e0b; color: #fbbf24; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600; text-align: center; text-decoration: none; margin-bottom: 6px; box-sizing: border-box;">Upgrade to VIP Pro
                         </a>
                         ` : ''}
                         <button id="btnCloudLogout" style="width: 100%; padding: 6px; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); color: #f87171; border-radius: 6px; font-size: 12px; cursor: pointer; font-weight: 600;">Sign Out
@@ -458,11 +479,15 @@
             const dropdown = document.getElementById('cloudUserDropdown');
             btnMenu?.addEventListener('click', (e) => {
                 e.stopPropagation();
-                dropdown.style.display = dropdown.style.display === 'none' ? 'block' : 'none';
+                if (dropdown) dropdown.style.display = dropdown.style.display === 'none' ? 'block' : 'none';
             });
-            document.addEventListener('click', () => {
-                if (dropdown) dropdown.style.display = 'none';
-            });
+            if (!docDropdownClickBound) {
+                docDropdownClickBound = true;
+                document.addEventListener('click', () => {
+                    const dd = document.getElementById('cloudUserDropdown');
+                    if (dd) dd.style.display = 'none';
+                });
+            }
             document.getElementById('btnCloudLogout')?.addEventListener('click', handleLogout);
         } else {
             // Stable Guest Mode Badge (Pre-rendered by Razor to prevent any flicker)
@@ -479,7 +504,7 @@
             const btnAuth = document.getElementById('btnOpenAuthModal');
             if (btnAuth && !btnAuth.dataset.bound) {
                 btnAuth.dataset.bound = 'true';
-                btnAuth.addEventListener('click', () => openAuthModal('login'));
+                btnAuth.addEventListener('click', () => openAuthModal('signIn'));
             }
         }
     }
@@ -582,10 +607,10 @@
         modal.style.cssText = 'display: none; position: fixed; inset: 0; background: rgba(3, 7, 18, 0.88); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(10px); padding: 20px; box-sizing: border-box;';
         modal.innerHTML = `
             <div style="max-width: 440px; width: 100%; background: #0a0f1d; border: 1px solid #1e293b; border-radius: 18px; padding: 30px 26px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.85); position: relative; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; box-sizing: border-box;">
-                <button id="btnCloudAuthClose" aria-label="Close" style="position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 14px; cursor: pointer; transition: all 0.2s ease;"></button>
+                <button id="btnCloudAuthClose" aria-label="Close" style="position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 14px; cursor: pointer; transition: all 0.2s ease;">✕</button>
 
                 <!-- Status Message -->
-                
+                <div id="cloudAuthMessage" role="alert" style="display: none; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 14px; line-height: 1.4;"></div>
 
                 <!-- VIEW 0: GUEST LIMIT REACHED -->
                 <div id="viewLimitReached" style="display: none; text-align: center;">
@@ -598,6 +623,7 @@
                         <div>
                             <div style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; letter-spacing: 0.5px;">Today's Guest Usage</div>
                             <div id="lblLimitCount" style="font-size: 18px; font-weight: 800; color: #f59e0b; margin-top: 3px;">5 / 5 Used</div>
+                            <div id="lblLimitSummary" style="font-size: 11px; color: #64748b; margin-top: 2px;">5 guest downloads</div>
                         </div>
                         
                         <div>
@@ -745,7 +771,7 @@
         document.getElementById('btnBackToSignInFromForgot')?.addEventListener('click', () => switchAuthView('signIn'));
         document.getElementById('btnBackFromOtp')?.addEventListener('click', () => switchAuthView('register'));
 
-        // Handle Sign In Submit
+        // Handle Sign In Submit (uses same-origin ASP.NET session endpoint on desktop host)
         document.getElementById('formSignIn')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const email = document.getElementById('inputSignInEmail').value.trim();
@@ -757,19 +783,22 @@
             showAuthMessage('');
 
             try {
-                const res = await fetch(`${CLOUD_API_BASE}/api/auth/login`, {
+                const res = await fetch('/api/auth/login', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email, password })
+                    body: JSON.stringify({ Email: email, Password: password })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Login failed');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Login failed');
 
-                localStorage.setItem('savezonix_cloud_token', data.token);
-                localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
-                currentUser = data.user;
+                if (data.token) localStorage.setItem('savezonix_cloud_token', data.token);
+                if (data.user) {
+                    localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
+                    currentUser = data.user;
+                }
                 renderUserBadge();
                 closeAuthModal();
+                window.location.reload();
             } catch (err) {
                 showAuthMessage(err.message, 'error');
             } finally {
@@ -791,13 +820,13 @@
             showAuthMessage('');
 
             try {
-                const res = await fetch(`${CLOUD_API_BASE}/api/auth/send-register-otp`, {
+                const res = await fetch('/api/auth/send-registration-otp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, email, password })
+                    body: JSON.stringify({ FullName: name, Email: email, Password: password, AcceptTerms: true })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed to send OTP');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Failed to send OTP');
 
                 pendingRegisterData = { name, email, password };
                 document.getElementById('txtOtpNotice').textContent = `We sent a 6-digit verification code to ${email}`;
@@ -807,7 +836,7 @@
                 showAuthMessage(err.message, 'error');
             } finally {
                 btn.disabled = false;
-                btn.textContent = 'Send Verification Code';
+                btn.textContent = 'Create Free Account';
             }
         });
 
@@ -841,13 +870,13 @@
             if (!pendingRegisterData || desktopCooldown > 0) return;
             showAuthMessage('');
             try {
-                const res = await fetch(`${CLOUD_API_BASE}/api/auth/send-register-otp`, {
+                const res = await fetch('/api/auth/resend-registration-otp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(pendingRegisterData)
+                    body: JSON.stringify({ Email: pendingRegisterData.email })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Failed to resend OTP');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Failed to resend OTP');
                 showAuthMessage(`New verification code sent to ${pendingRegisterData.email}!`, 'success');
                 startDesktopCooldown(60);
             } catch (err) {
@@ -872,20 +901,22 @@
             showAuthMessage('');
 
             try {
-                const res = await fetch(`${CLOUD_API_BASE}/api/auth/verify-register-otp`, {
+                const res = await fetch('/api/auth/verify-registration-otp', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ email: pendingRegisterData.email, otp })
+                    body: JSON.stringify({ Email: pendingRegisterData.email, Otp: otp })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Invalid OTP code');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Invalid OTP code');
 
-                localStorage.setItem('savezonix_cloud_token', data.token);
-                localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
-                currentUser = data.user;
+                if (data.token) localStorage.setItem('savezonix_cloud_token', data.token);
+                if (data.user) {
+                    localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
+                    currentUser = data.user;
+                }
                 renderUserBadge();
                 closeAuthModal();
-                alert('Welcome to SaveZonix! Your account has been verified.');
+                window.location.reload();
             } catch (err) {
                 showAuthMessage(err.message, 'error');
             } finally {
@@ -910,7 +941,9 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || data.message || 'Failed to send reset code');
+
                 pendingResetEmail = email;
                 showAuthMessage(`Reset code sent to ${email}. Check your inbox!`, 'success');
                 document.getElementById('formForgotStep1').style.display = 'none';
@@ -940,15 +973,20 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ email: pendingResetEmail, otp, newPassword })
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.error || 'Password reset failed');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || data.message || 'Password reset failed');
 
-                localStorage.setItem('savezonix_cloud_token', data.token);
-                localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
-                currentUser = data.user;
+                if (data.token) localStorage.setItem('savezonix_cloud_token', data.token);
+                if (data.user) {
+                    localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
+                    currentUser = data.user;
+                }
                 renderUserBadge();
                 showAuthMessage('Password updated successfully! You are now logged in.', 'success');
-                setTimeout(closeAuthModal, 1200);
+                setTimeout(() => {
+                    closeAuthModal();
+                    window.location.reload();
+                }, 1200);
             } catch (err) {
                 showAuthMessage(err.message, 'error');
             } finally {

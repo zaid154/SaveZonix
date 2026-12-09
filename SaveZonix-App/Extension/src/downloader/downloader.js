@@ -354,10 +354,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         elSelThreads.addEventListener('change', () => {
             const count = parseInt(elSelThreads.value, 10) || 64;
             processor.setConcurrency(count);
-            if (elThreadsBadge) {
-                elThreadsBadge.textContent = `â¡ ${count} Threads`;
-            }
-            if (elValActiveWorkers) {
+                        if (elValActiveWorkers) {
                 elValActiveWorkers.textContent = `${count} Workers`;
             }
             if (elStatusHeading && !elStatusHeading.textContent.includes('complete') && !elStatusHeading.textContent.includes('Paused')) {
@@ -774,6 +771,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 a.click();
                 document.body.removeChild(a);
             }
+            setTimeout(() => {
+                try { URL.revokeObjectURL(blobUrl); } catch { }
+            }, 60000);
 
             // Save to persistent storage history
             if (window.Storage && window.Storage.saveCompletedDownload) {
@@ -905,7 +905,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function showError(msg) {
         if (elStatusHeading) elStatusHeading.textContent = 'Download failed';
-        if (elErrorMessage) elErrorMessage.innerHTML = msg;
+        if (elErrorMessage) elErrorMessage.textContent = msg == null ? 'Download failed.' : String(msg);
         if (elErrorBox) elErrorBox.classList.remove('hidden');
         if (elBtnPause) elBtnPause.classList.add('hidden');
         if (elBtnCancel) elBtnCancel.classList.add('hidden');
@@ -914,6 +914,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             elBtnSavePartialError.textContent = `Save Partial (${currentPct}%)`;
         }
         document.title = `Failed — ${finalFileName}`;
+    }
+
+    function showErrorHtml(safeHtml) {
+        showError('');
+        if (elErrorMessage) elErrorMessage.innerHTML = safeHtml;
     }
 
     // Launch pipeline immediately

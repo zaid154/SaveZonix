@@ -101,7 +101,7 @@ public class DownloadHistory
     public string? AudioVideoDetails { get; set; }
 
     [MaxLength(64)]
-    public string AppVersion { get; set; } = "SaveZonix v2.5.2";
+    public string AppVersion { get; set; } = $"SaveZonix v{SaveZonix.Core.AppConstants.AppVersion}";
 
     [MaxLength(128)]
     public string SystemVersion { get; set; } = ".NET 10.0 Windows";

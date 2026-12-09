@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace SaveZonix.Services;
 
@@ -18,7 +20,15 @@ public class EmailService : IEmailService
 {
     private readonly IConfiguration _config;
     private readonly ILogger<EmailService> _logger;
-    private static readonly HttpClient _httpClient = new();
+    private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+    private static readonly SemaphoreSlim _senderLock = new(1, 1);
     private static string? _cachedBrevoSender;
     private static DateTime _cachedBrevoSenderExpiry = DateTime.MinValue;
 
@@ -60,45 +70,58 @@ public class EmailService : IEmailService
             return _cachedBrevoSender;
         }
 
+        await _senderLock.WaitAsync();
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.brevo.com/v3/senders");
-            req.Headers.Add("api-key", brevoApiKey);
-            using var res = await _httpClient.SendAsync(req);
-            if (res.IsSuccessStatusCode)
+            if (!string.IsNullOrWhiteSpace(_cachedBrevoSender) && DateTime.UtcNow < _cachedBrevoSenderExpiry)
             {
-                var body = await res.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(body);
-                if (doc.RootElement.TryGetProperty("senders", out var sendersArr) && sendersArr.ValueKind == JsonValueKind.Array)
+                return _cachedBrevoSender;
+            }
+
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.brevo.com/v3/senders");
+                req.Headers.Add("api-key", brevoApiKey);
+                using var res = await _httpClient.SendAsync(req);
+                if (res.IsSuccessStatusCode)
                 {
-                    string? firstActive = null;
-                    foreach (var s in sendersArr.EnumerateArray())
+                    var body = await res.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.TryGetProperty("senders", out var sendersArr) && sendersArr.ValueKind == JsonValueKind.Array)
                     {
-                        bool active = s.TryGetProperty("active", out var actProp) && actProp.GetBoolean();
-                        string? email = s.TryGetProperty("email", out var emProp) ? emProp.GetString() : null;
-                        if (active && !string.IsNullOrWhiteSpace(email))
+                        string? firstActive = null;
+                        foreach (var s in sendersArr.EnumerateArray())
                         {
-                            firstActive ??= email.Trim();
-                            if (!email.EndsWith("@gmail.com", StringComparison.OrdinalIgnoreCase))
+                            bool active = s.TryGetProperty("active", out var actProp) && actProp.GetBoolean();
+                            string? email = s.TryGetProperty("email", out var emProp) ? emProp.GetString() : null;
+                            if (active && !string.IsNullOrWhiteSpace(email))
                             {
-                                _cachedBrevoSender = email.Trim();
-                                _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
-                                return _cachedBrevoSender;
+                                firstActive ??= email.Trim();
+                                if (!email.EndsWith("@gmail.com", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _cachedBrevoSender = email.Trim();
+                                    _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
+                                    return _cachedBrevoSender;
+                                }
                             }
                         }
-                    }
-                    if (!string.IsNullOrWhiteSpace(firstActive))
-                    {
-                        _cachedBrevoSender = firstActive;
-                        _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
-                        return _cachedBrevoSender;
+                        if (!string.IsNullOrWhiteSpace(firstActive))
+                        {
+                            _cachedBrevoSender = firstActive;
+                            _cachedBrevoSenderExpiry = DateTime.UtcNow.AddMinutes(30);
+                            return _cachedBrevoSender;
+                        }
                     }
                 }
             }
+            catch
+            {
+                // Fall back to configured admin/SMTP sender below
+            }
         }
-        catch
+        finally
         {
-            // Fall back to configured admin/SMTP sender below
+            _senderLock.Release();
         }
 
         return GetCfg("ADMIN_EMAIL", "SUPPORT_EMAIL", "Smtp:User", "SMTP_USER", "SMTP_EMAIL")
@@ -106,10 +129,21 @@ public class EmailService : IEmailService
             ?? "noreply@savezonix.local";
     }
 
+    private static string EncodeHttpLink(string rawLink)
+    {
+        if (!Uri.TryCreate(rawLink?.Trim(), UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return "https://savezonix-pro.vercel.app";
+        }
+        return WebUtility.HtmlEncode(uri.AbsoluteUri);
+    }
+
     public async Task SendOtpVerificationEmailAsync(string toEmail, string otp, string userName)
     {
-        string subject = $"{otp} is your SaveZonix verification code";
-        string displayName = string.IsNullOrWhiteSpace(userName) ? "there" : userName.Trim();
+        string safeOtp = WebUtility.HtmlEncode((otp ?? "").Trim());
+        string displayName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(userName) ? "there" : userName.Trim());
+        string subject = $"{(otp ?? "").Trim()} is your SaveZonix verification code";
 
         string body = $@"
         <!DOCTYPE html>
@@ -124,8 +158,6 @@ public class EmailService : IEmailService
                 <tr>
                     <td align=""center"">
                         <table width=""100%"" border=""0"" cellspacing=""0"" cellpadding=""0"" style=""max-width: 500px; text-align: left;"">
-                            
-                            <!-- Header / Brand -->
                             <tr>
                                 <td style=""padding: 0 4px 20px;"">
                                     <table border=""0"" cellspacing=""0"" cellpadding=""0"">
@@ -140,8 +172,6 @@ public class EmailService : IEmailService
                                     </table>
                                 </td>
                             </tr>
-
-                            <!-- Main Body Card -->
                             <tr>
                                 <td style=""background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 34px 30px; box-shadow: 0 4px 14px rgba(15,23,42,0.04);"">
                                     <div style=""color: #0284c7; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 10px;"">ACCOUNT VERIFICATION</div>
@@ -150,32 +180,26 @@ public class EmailService : IEmailService
                                         Hi {displayName},<br>
                                         Use the verification code below to complete your SaveZonix account setup. This code is valid for 10 minutes.
                                     </p>
-
-                                    <!-- OTP Box -->
                                     <div style=""background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 10px; padding: 20px 16px; text-align: center; margin: 22px 0;"">
                                         <div style=""color: #0369a1; font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 8px;"">One-Time Verification Code</div>
                                         <div style=""font-family: -apple-system, BlinkMacSystemFont, 'SF Mono', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 34px; font-weight: 800; letter-spacing: 10px; color: #0f172a; margin: 8px 0; line-height: 1;"">
-                                            {otp}
+                                            {safeOtp}
                                         </div>
                                         <div style=""font-size: 12px; color: #64748b; margin-top: 6px;"">
                                             Expires in 10 minutes • Do not share this code with anyone
                                         </div>
                                     </div>
-
                                     <div style=""margin-top: 26px; padding-top: 18px; border-top: 1px solid #f1f5f9; font-size: 12.5px; color: #64748b; line-height: 1.6;"">
-                                        If you didn't request this code, you can safely ignore this email. Someone may have entered your address by mistake.
+                                        If you didn't request this code, you can safely ignore this email.
                                     </div>
                                 </td>
                             </tr>
-
-                            <!-- Footer -->
                             <tr>
                                 <td style=""padding: 22px 12px 0; text-align: center; font-size: 12px; color: #94a3b8; line-height: 1.6;"">
                                     SaveZonix Universal Media Platform • Automated notification<br>
                                     © {DateTime.UtcNow.Year} SaveZonix. All rights reserved.
                                 </td>
                             </tr>
-
                         </table>
                     </td>
                 </tr>
@@ -189,7 +213,7 @@ public class EmailService : IEmailService
     public async Task SendWelcomeEmailAsync(string toEmail, string toName)
     {
         string subject = "Welcome to SaveZonix";
-        string displayName = string.IsNullOrWhiteSpace(toName) ? "User" : toName.Trim();
+        string displayName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(toName) ? "User" : toName.Trim());
 
         string body = $@"
         <!DOCTYPE html>
@@ -201,20 +225,6 @@ public class EmailService : IEmailService
                     <td align=""center"">
                         <table width=""100%"" border=""0"" cellspacing=""0"" cellpadding=""0"" style=""max-width: 500px; text-align: left;"">
                             <tr>
-                                <td style=""padding: 0 4px 20px;"">
-                                    <table border=""0"" cellspacing=""0"" cellpadding=""0"">
-                                        <tr>
-                                            <td style=""vertical-align: middle; padding-right: 10px;"">
-                                                <div style=""width: 30px; height: 30px; border-radius: 8px; background: #0284c7; text-align: center; line-height: 30px; font-weight: 800; color: #ffffff; font-size: 15px;"">S</div>
-                                            </td>
-                                            <td style=""vertical-align: middle;"">
-                                                <span style=""font-size: 19px; font-weight: 800; letter-spacing: -0.5px; color: #0f172a;"">SaveZonix</span>
-                                            </td>
-                                        </tr>
-                                    </table>
-                                </td>
-                            </tr>
-                            <tr>
                                 <td style=""background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 34px 30px; box-shadow: 0 4px 14px rgba(15,23,42,0.04);"">
                                     <h2 style=""color: #0f172a; margin: 0 0 12px 0; font-size: 22px; font-weight: 700;"">Welcome aboard, {displayName}</h2>
                                     <p style=""color: #475569; font-size: 14.5px; line-height: 1.6; margin: 0 0 20px 0;"">
@@ -222,9 +232,6 @@ public class EmailService : IEmailService
                                     </p>
                                     <div style=""margin: 24px 0;"">
                                         <a href=""https://savezonix-pro.vercel.app"" style=""background-color: #0284c7; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;"">Explore Features</a>
-                                    </div>
-                                    <div style=""margin-top: 24px; padding-top: 18px; border-top: 1px solid #f1f5f9; font-size: 12.5px; color: #64748b;"">
-                                        Need help getting started? Visit our documentation or reach out anytime.
                                     </div>
                                 </td>
                             </tr>
@@ -246,6 +253,7 @@ public class EmailService : IEmailService
     public async Task SendEmailConfirmationAsync(string email, string confirmationLink)
     {
         string subject = "Confirm your SaveZonix account";
+        string safeLink = EncodeHttpLink(confirmationLink);
         string body = $@"
         <!DOCTYPE html>
         <html>
@@ -255,7 +263,7 @@ public class EmailService : IEmailService
                 <div style=""color: #0284c7; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 8px;"">ACCOUNT VERIFICATION</div>
                 <h2 style=""color: #0f172a; font-size: 22px; font-weight: 700; margin: 0 0 12px 0;"">Confirm your email address</h2>
                 <p style=""color: #475569; font-size: 14.5px; line-height: 1.6; margin: 0 0 24px 0;"">Please click the button below to verify your email address and activate your SaveZonix account:</p>
-                <p><a href=""{confirmationLink}"" style=""background-color: #0284c7; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;"">Verify Email</a></p>
+                <p><a href=""{safeLink}"" style=""background-color: #0284c7; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;"">Verify Email</a></p>
                 <div style=""margin-top: 24px; padding-top: 18px; border-top: 1px solid #f1f5f9; font-size: 12.5px; color: #64748b;"">If you didn't create an account, you can safely disregard this email.</div>
             </div>
         </body>
@@ -267,6 +275,7 @@ public class EmailService : IEmailService
     public async Task SendPasswordResetAsync(string email, string resetLink)
     {
         string subject = "Reset your SaveZonix password";
+        string safeLink = EncodeHttpLink(resetLink);
         string body = $@"
         <!DOCTYPE html>
         <html>
@@ -276,7 +285,7 @@ public class EmailService : IEmailService
                 <div style=""color: #0284c7; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; margin-bottom: 8px;"">ACCOUNT SECURITY</div>
                 <h2 style=""color: #0f172a; font-size: 22px; font-weight: 700; margin: 0 0 12px 0;"">Password reset request</h2>
                 <p style=""color: #475569; font-size: 14.5px; line-height: 1.6; margin: 0 0 24px 0;"">You requested a password reset for your SaveZonix account. Click the button below to choose a new password:</p>
-                <p><a href=""{resetLink}"" style=""background-color: #0284c7; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;"">Reset Password</a></p>
+                <p><a href=""{safeLink}"" style=""background-color: #0284c7; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;"">Reset Password</a></p>
                 <div style=""margin-top: 24px; padding-top: 18px; border-top: 1px solid #f1f5f9; font-size: 12.5px; color: #64748b;"">If you did not request this, please ignore this email. Your password will remain unchanged.</div>
             </div>
         </body>
@@ -293,9 +302,8 @@ public class EmailService : IEmailService
             brevoApiKey = null;
         }
 
-        bool sentViaBrevo = false;
+        string? lastError = null;
 
-        // 1. Primary: High-speed Brevo HTTP API v3 (Port 443 firewall proof)
         if (!string.IsNullOrWhiteSpace(brevoApiKey))
         {
             try
@@ -316,61 +324,63 @@ public class EmailService : IEmailService
                 using var response = await _httpClient.SendAsync(request);
                 if (response.IsSuccessStatusCode)
                 {
-                    sentViaBrevo = true;
-                    _logger.LogInformation("✓ Email delivered via Brevo API to {Email}", email);
+                    _logger.LogInformation("Email delivered via Brevo API to {Email}", email);
+                    return;
                 }
-                else
-                {
-                    var err = await response.Content.ReadAsStringAsync();
-                    _logger.LogWarning("Brevo API delivery note: {Error}", err);
-                }
+
+                lastError = await response.Content.ReadAsStringAsync();
+                _logger.LogWarning("Brevo API delivery note: {Error}", lastError);
             }
             catch (Exception ex)
             {
+                lastError = ex.Message;
                 _logger.LogWarning("Brevo API dispatch note: {Message}", ex.Message);
             }
         }
 
-        // 2. Secondary Fallback: Gmail SMTP Dispatcher
-        if (!sentViaBrevo)
+        var host = GetCfg("Smtp:Host", "SMTP_HOST", "SMTP_SERVER") ?? "smtp.gmail.com";
+        var port = int.TryParse(GetCfg("Smtp:Port", "SMTP_PORT"), out var p) ? p : 587;
+        // System.Net.Mail.SmtpClient only supports explicit STARTTLS (port 587/25), not implicit SSL on 465.
+        if (port == 465) port = 587;
+
+        var user = GetCfg("Smtp:User", "SMTP_USER", "SMTP_EMAIL");
+        var pass = GetCfg("Smtp:Password", "SMTP_PASS", "SMTP_PASSWORD");
+        if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass))
         {
-            try
+            string msg = string.IsNullOrWhiteSpace(lastError)
+                ? "Email delivery failed: configure Brevo:ApiKey / BREVO_API_KEY or Smtp:User + Smtp:Password."
+                : $"Email delivery failed: {lastError}";
+            _logger.LogWarning("{Message}", msg);
+            throw new InvalidOperationException(msg);
+        }
+
+        try
+        {
+            var fromAddress = ExtractEmailAddress(GetCfg("Smtp:From", "SMTP_FROM")) ?? user;
+
+            using var client = new SmtpClient(host, port)
             {
-                var host = GetCfg("Smtp:Host", "SMTP_HOST", "SMTP_SERVER") ?? "smtp.gmail.com";
-                var port = int.TryParse(GetCfg("Smtp:Port", "SMTP_PORT"), out var p) ? p : 587;
-                var user = GetCfg("Smtp:User", "SMTP_USER", "SMTP_EMAIL");
-                var pass = GetCfg("Smtp:Password", "SMTP_PASS", "SMTP_PASSWORD");
-                if (string.IsNullOrWhiteSpace(user) || string.IsNullOrWhiteSpace(pass))
-                {
-                    _logger.LogWarning("Email skipped: configure Brevo:ApiKey / BREVO_API_KEY or Smtp:User + Smtp:Password.");
-                    return;
-                }
+                Credentials = new NetworkCredential(user, pass),
+                EnableSsl = true,
+                Timeout = 10000
+            };
 
-                var fromAddress = ExtractEmailAddress(GetCfg("Smtp:From", "SMTP_FROM")) ?? user;
-
-                using var client = new SmtpClient(host, port)
-                {
-                    Credentials = new NetworkCredential(user, pass),
-                    EnableSsl = true,
-                    Timeout = 10000
-                };
-
-                using var mail = new MailMessage
-                {
-                    From = new MailAddress(fromAddress, "SaveZonix"),
-                    Subject = subject,
-                    Body = htmlMessage,
-                    IsBodyHtml = true
-                };
-                mail.To.Add(email);
-
-                await client.SendMailAsync(mail);
-                _logger.LogInformation("✓ Email delivered via Gmail SMTP to {Email}", email);
-            }
-            catch (Exception ex)
+            using var mail = new MailMessage
             {
-                _logger.LogError("SMTP delivery error for {Email}: {Message}", email, ex.Message);
-            }
+                From = new MailAddress(fromAddress, "SaveZonix"),
+                Subject = subject,
+                Body = htmlMessage,
+                IsBodyHtml = true
+            };
+            mail.To.Add(email);
+
+            await client.SendMailAsync(mail);
+            _logger.LogInformation("Email delivered via SMTP ({Host}:{Port}) to {Email}", host, port, email);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError("SMTP delivery error for {Email}: {Message}", email, ex.Message);
+            throw new InvalidOperationException($"Email delivery failed: {ex.Message}", ex);
         }
     }
 }

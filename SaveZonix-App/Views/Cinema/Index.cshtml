@@ -630,7 +630,7 @@ body.cinema-lights-off .cinema-exit-lights-off {
             <div class="cinema-player-frame" id="cinemaPlayerFrame">
                 @if (!string.IsNullOrEmpty(posterUrl) && streamType != "youtube")
                 {
-                    <div class="cinema-poster-overlay" id="cinemaPosterOverlay" style="background-image: url('@posterUrl')">
+                    <div class="cinema-poster-overlay" id="cinemaPosterOverlay" data-poster="@posterUrl">
                         <div class="play-icon-circle">
                             <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
                                 <polygon points="5 3 19 12 5 21 5 3"></polygon>
@@ -652,7 +652,7 @@ body.cinema-lights-off .cinema-exit-lights-off {
                 else if (streamType == "hls" || streamType == "direct")
                 {
                     <video id="cinemaVideo" controls playsinline crossorigin="anonymous"
-                           @(string.IsNullOrEmpty(posterUrl) ? "" : $"poster=\"{posterUrl}\"")>
+                           poster="@(string.IsNullOrEmpty(posterUrl) ? null : posterUrl)">
                         @if (streamType == "direct")
                         {
                             <source src="@streamUrl" type="video/mp4" />
@@ -661,17 +661,17 @@ body.cinema-lights-off .cinema-exit-lights-off {
                 }
                 else
                 {
-                    <!-- Sandboxed iframe for embed URLs — blocks ALL popups & redirects -->
+                    <!-- Sandboxed iframe for embed URLs — blocks popups, redirects & same-origin access -->
                     <div class="cinema-embed-banner" style="position: absolute; top: 10px; left: 10px; right: 10px; z-index: 10; background: rgba(15, 23, 42, 0.9); backdrop-filter: blur(8px); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #cbd5e1; box-shadow: 0 4px 12px rgba(0,0,0,0.4);">
                         <span>
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: -1px; margin-right: 4px;"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
                             <strong>Webpage Frame:</strong> If player is blank due to site security, click Download to stream locally.
                         </span>
-                        <a href="/?url=@Uri.EscapeDataString(originalUrl)&autoDownload=1" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 700; margin-left: 8px;">Download Stream</a>
+                        <a href="/?url=@Uri.EscapeDataString(originalUrl)" target="_blank" style="color: #38bdf8; text-decoration: underline; font-weight: 700; margin-left: 8px;">Download Stream</a>
                     </div>
                     <iframe id="cinemaIframe"
                             src="@streamUrl"
-                            sandbox="allow-scripts allow-same-origin allow-presentation allow-forms"
+                            sandbox="allow-scripts allow-presentation allow-forms"
                             allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                             allowfullscreen
                             loading="lazy"
@@ -791,12 +791,24 @@ body.cinema-lights-off .cinema-exit-lights-off {
     }
 
     // ─── Theatre Player Logic ───────────────────────────────────────────
-    const streamUrl = '@Html.Raw(streamUrl.Replace("'", "\\'"))';
-    const originalDownloadUrl = '@Html.Raw(originalUrl.Replace("'", "\\'"))';
-    const streamType = '@streamType';
+    @{
+        var cinemaJsonOpts = new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Default };
+    }
+    const streamUrl = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(streamUrl, cinemaJsonOpts));
+    const originalDownloadUrl = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(originalUrl, cinemaJsonOpts));
+    const streamType = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(streamType, cinemaJsonOpts));
     const video = document.getElementById('cinemaVideo');
     const posterOverlay = document.getElementById('cinemaPosterOverlay');
     const playerFrame = document.getElementById('cinemaPlayerFrame');
+
+    if (posterOverlay && posterOverlay.dataset.poster) {
+        try {
+            const pUrl = new URL(posterOverlay.dataset.poster);
+            if (pUrl.protocol === 'http:' || pUrl.protocol === 'https:') {
+                posterOverlay.style.backgroundImage = `url("${pUrl.href.replace(/"/g, '%22')}")`;
+            }
+        } catch { }
+    }
 
     function showStreamFallback(reason) {
         if (!playerFrame || playerFrame.querySelector('.cinema-fallback-box')) return;
@@ -804,19 +816,27 @@ body.cinema-lights-off .cinema-exit-lights-off {
         const fallback = document.createElement('div');
         fallback.className = 'cinema-fallback-box';
         fallback.style.cssText = 'position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(9,13,22,0.94); z-index:20; padding:28px; text-align:center;';
-        fallback.innerHTML = `
-            <div style="width:56px; height:56px; border-radius:50%; background:rgba(14,165,233,0.12); border:1px solid rgba(14,165,233,0.3); display:flex; align-items:center; justify-content:center; color:#38bdf8; margin-bottom:16px;">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
-            </div>
-            <h3 style="color:#fff; font-size:17px; font-weight:800; margin-bottom:6px;">Stream Requires Direct Saver</h3>
-            <p style="color:#94a3b8; font-size:13px; max-width:460px; line-height:1.5; margin-bottom:20px;">
-                ${reason || 'This provider uses dynamic cross-domain tokens that prevent inline browser playback. You can download and play it offline smoothly without ads.'}
-            </p>
-            <a href="/?url=${encodeURIComponent(originalDownloadUrl)}&autoDownload=1" target="_blank" style="display:inline-flex; align-items:center; gap:8px; padding:11px 24px; background:linear-gradient(135deg, #0ea5e9, #2563eb); color:#fff; border-radius:10px; font-size:13px; font-weight:700; text-decoration:none; box-shadow:0 4px 16px rgba(14,165,233,0.4);">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                Download Stream Ad-Free (Zonix Turbo)
-            </a>
-        `;
+
+        const iconBox = document.createElement('div');
+        iconBox.style.cssText = 'width:56px; height:56px; border-radius:50%; background:rgba(14,165,233,0.12); border:1px solid rgba(14,165,233,0.3); display:flex; align-items:center; justify-content:center; color:#38bdf8; margin-bottom:16px;';
+        iconBox.innerHTML = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>';
+
+        const heading = document.createElement('h3');
+        heading.style.cssText = 'color:#fff; font-size:17px; font-weight:800; margin-bottom:6px;';
+        heading.textContent = 'Stream Requires Direct Saver';
+
+        const desc = document.createElement('p');
+        desc.style.cssText = 'color:#94a3b8; font-size:13px; max-width:460px; line-height:1.5; margin-bottom:20px;';
+        desc.textContent = reason || 'This provider uses dynamic cross-domain tokens that prevent inline browser playback. You can download and play it offline smoothly without ads.';
+
+        const dlLink = document.createElement('a');
+        dlLink.href = '/?url=' + encodeURIComponent(originalDownloadUrl || '');
+        dlLink.target = '_blank';
+        dlLink.rel = 'noopener noreferrer';
+        dlLink.style.cssText = 'display:inline-flex; align-items:center; gap:8px; padding:11px 24px; background:linear-gradient(135deg, #0ea5e9, #2563eb); color:#fff; border-radius:10px; font-size:13px; font-weight:700; text-decoration:none; box-shadow:0 4px 16px rgba(14,165,233,0.4);';
+        dlLink.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Download Stream Ad-Free (Zonix Turbo)</span>';
+
+        fallback.append(iconBox, heading, desc, dlLink);
         playerFrame.appendChild(fallback);
     }
 

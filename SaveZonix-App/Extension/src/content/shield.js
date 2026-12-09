@@ -1263,6 +1263,9 @@
                                 const globalEnabled = (typeof res?.savezonix_shield_enabled === 'boolean') ? res.savezonix_shield_enabled : true;
                                 const whitelist = Array.isArray(res?.savezonix_shield_whitelist) ? res.savezonix_shield_whitelist : [];
                                 configureShieldState(globalEnabled, whitelist);
+                                if (isShieldEnabled) {
+                                    startDomDefense();
+                                }
                             });
                         }
                     }
@@ -1281,10 +1284,12 @@
             if (msg.action === 'updateShieldStatus') {
                 const globalEnabled = Boolean(msg.enabled);
                 configureShieldState(globalEnabled, cachedWhitelist);
+                if (isShieldEnabled) startDomDefense();
                 sendResponse({ success: true, isShieldEnabled });
             } else if (msg.action === 'updateShieldWhitelist') {
                 const whitelist = Array.isArray(msg.whitelist) ? msg.whitelist : cachedWhitelist;
                 configureShieldState(isShieldEnabled, whitelist);
+                if (isShieldEnabled) startDomDefense();
                 sendResponse({ success: true, isShieldEnabled });
             }
         });

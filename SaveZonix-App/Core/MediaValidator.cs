@@ -17,6 +17,7 @@ public enum MediaIntegrityStatus
     MissingTracks,
     CodecError,
     DurationMismatch,
+    ResolutionMismatch,
     FormatUnknown
 }
 
@@ -41,7 +42,7 @@ public class MediaValidationResult
 
 public static class MediaValidator
 {
-    public const string CurrentAppVersion = "SaveZonix v2.5.2";
+    public static readonly string CurrentAppVersion = $"SaveZonix v{SaveZonix.Core.AppConstants.AppVersion}";
     public static readonly string CurrentSystemVersion = $"{System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} {System.Runtime.InteropServices.RuntimeInformation.OSDescription} ({System.Runtime.InteropServices.RuntimeInformation.OSArchitecture})";
 
     public static async Task<MediaValidationResult> ValidateMediaFileAsync(string filePath, int expectedDurationSeconds = 0, string targetFormat = "MP4", bool requireAudio = false, string? expectedResolution = null)
@@ -171,7 +172,7 @@ public static class MediaValidator
                 (result.Width != expectedWidth || result.Height != expectedHeight))
             {
                 result.IsValid = false;
-                result.IntegrityStatus = MediaIntegrityStatus.DurationMismatch;
+                result.IntegrityStatus = MediaIntegrityStatus.ResolutionMismatch;
                 result.ErrorReason = $"Downloaded resolution ({result.Width}x{result.Height}) does not match the analyzed video stream ({expectedWidth}x{expectedHeight}).";
                 return result;
             }
@@ -225,6 +226,7 @@ public static class MediaValidator
             if (isIso || filePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase))
             {
                 bool hasMoov = false, hasMoof = false, hasMdat = false;
+                bool? moovHasVideo = null, moovHasAudio = null;
                 double durationSec = 0;
                 int width = 0, height = 0;
 
@@ -244,26 +246,40 @@ public static class MediaValidator
                     if (boxType == "moov")
                     {
                         hasMoov = true;
-                        if (boxSize > 8 && boxSize < 1048576)
+                        long payloadLen = boxSize == 1 ? 0 : (long)boxSize;
+                        if (payloadLen > 8 && payloadLen < 4 * 1048576)
                         {
-                            int readLen = (int)Math.Min((long)boxSize, fileSize - currentPos);
+                            int readLen = (int)Math.Min(payloadLen, fileSize - currentPos);
                             byte[] moovBytes = new byte[readLen];
                             fs.Seek(currentPos, SeekOrigin.Begin);
                             fs.ReadExactly(moovBytes, 0, readLen);
                             string moovStr = Encoding.ASCII.GetString(moovBytes);
-                            int mvhdIdx = moovStr.IndexOf("mvhd");
-                            if (mvhdIdx >= 0 && mvhdIdx + 28 <= moovBytes.Length)
+                            if (moovStr.Contains("hdlr"))
+                            {
+                                moovHasVideo = moovStr.Contains("vide");
+                                moovHasAudio = moovStr.Contains("soun");
+                            }
+
+                            int mvhdIdx = moovStr.IndexOf("mvhd", StringComparison.Ordinal);
+                            if (mvhdIdx >= 0 && mvhdIdx + 24 <= moovBytes.Length)
                             {
                                 int version = moovBytes[mvhdIdx + 4];
                                 int timeScaleOffset = mvhdIdx + 4 + (version == 1 ? 20 : 12);
                                 int durationOffset = timeScaleOffset + 4;
-                                if (durationOffset + 8 <= moovBytes.Length)
+                                int requiredDurationBytes = version == 1 ? 8 : 4;
+                                if (durationOffset + requiredDurationBytes <= moovBytes.Length)
                                 {
-                                    uint timeScale = (uint)((moovBytes[timeScaleOffset] << 24) | (moovBytes[timeScaleOffset + 1] << 16) | (moovBytes[timeScaleOffset + 2] << 8) | moovBytes[timeScaleOffset + 3]);
+                                    uint timeScale = ((uint)moovBytes[timeScaleOffset] << 24) |
+                                                     ((uint)moovBytes[timeScaleOffset + 1] << 16) |
+                                                     ((uint)moovBytes[timeScaleOffset + 2] << 8) |
+                                                     moovBytes[timeScaleOffset + 3];
                                     ulong dur = (version == 1)
-                                        ? (ulong)((moovBytes[durationOffset] << 56) | (moovBytes[durationOffset + 1] << 48) | (moovBytes[durationOffset + 2] << 40) | (moovBytes[durationOffset + 3] << 32) |
-                                                  (moovBytes[durationOffset + 4] << 24) | (moovBytes[durationOffset + 5] << 16) | (moovBytes[durationOffset + 6] << 8) | moovBytes[durationOffset + 7])
-                                        : (uint)((moovBytes[durationOffset] << 24) | (moovBytes[durationOffset + 1] << 16) | (moovBytes[durationOffset + 2] << 8) | moovBytes[durationOffset + 3]);
+                                        ? (((ulong)moovBytes[durationOffset] << 56) | ((ulong)moovBytes[durationOffset + 1] << 48) |
+                                           ((ulong)moovBytes[durationOffset + 2] << 40) | ((ulong)moovBytes[durationOffset + 3] << 32) |
+                                           ((ulong)moovBytes[durationOffset + 4] << 24) | ((ulong)moovBytes[durationOffset + 5] << 16) |
+                                           ((ulong)moovBytes[durationOffset + 6] << 8) | moovBytes[durationOffset + 7])
+                                        : (((uint)moovBytes[durationOffset] << 24) | ((uint)moovBytes[durationOffset + 1] << 16) |
+                                           ((uint)moovBytes[durationOffset + 2] << 8) | moovBytes[durationOffset + 3]);
                                     if (timeScale > 0)
                                         durationSec = (double)dur / timeScale;
                                 }
@@ -275,15 +291,22 @@ public static class MediaValidator
 
                     if (boxSize == 1)
                     {
+                        if (currentPos + 16 > fileSize) break;
                         byte[] extSize = new byte[8];
-                        fs.ReadExactly(extSize, 0, 8);
+                        if (fs.Read(extSize, 0, 8) < 8) break;
                         ulong lSize = ((ulong)extSize[0] << 56) | ((ulong)extSize[1] << 48) | ((ulong)extSize[2] << 40) | ((ulong)extSize[3] << 32) |
                                       ((ulong)extSize[4] << 24) | ((ulong)extSize[5] << 16) | ((ulong)extSize[6] << 8) | extSize[7];
-                        if (lSize <= 0) break;
+                        if (lSize < 16 || lSize > (ulong)(fileSize - currentPos)) break;
                         currentPos += (long)lSize;
                     }
-                    else if (boxSize == 0) break;
-                    else currentPos += boxSize;
+                    else if (boxSize == 0 || boxSize < 8)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        currentPos += boxSize;
+                    }
 
                     boxCount++;
                 }
@@ -294,18 +317,20 @@ public static class MediaValidator
                     fs.Seek(fileSize - tailScan, SeekOrigin.Begin);
                     byte[] tailBytes = new byte[tailScan];
                     int tr = fs.Read(tailBytes, 0, tailBytes.Length);
-                    if (Encoding.ASCII.GetString(tailBytes, 0, tr).Contains("moov"))
+                    if (Encoding.ASCII.GetString(tailBytes, 0, tr).Contains("moov", StringComparison.Ordinal))
                         hasMoov = true;
                 }
 
+                bool likelyAudio = moovHasAudio ?? !targetFormat.Equals("VideoOnly", StringComparison.OrdinalIgnoreCase);
+                bool likelyVideo = moovHasVideo ?? !filePath.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase);
+
                 if (hasMoof && hasMdat)
-                    return (true, MediaIntegrityStatus.Passed, "", "Fragmented MP4 (fMP4)", true, true, "H.264 / AV1", "AAC", durationSec, width, height);
+                    return (true, MediaIntegrityStatus.Passed, "", "Fragmented MP4 (fMP4)", likelyVideo, likelyAudio, "H.264 / AV1", "AAC", durationSec, width, height);
 
-                if (hasMoov || hasMdat || isIso)
-                    return (true, MediaIntegrityStatus.Passed, "", "MP4 ISO Container", true, true, "H.264 / AVC", "AAC", durationSec, width, height);
+                if (hasMoov && hasMdat)
+                    return (true, MediaIntegrityStatus.Passed, "", "MP4 ISO Container", likelyVideo, likelyAudio, "H.264 / AVC", "AAC", durationSec, width, height);
 
-                if (fileSize < 102400)
-                    return (false, MediaIntegrityStatus.Corrupted, "MP4 container is missing required moov, moof, and mdat atoms. File is corrupted or truncated.", "MP4", false, false, "", "", 0, 0, 0);
+                return (false, MediaIntegrityStatus.Corrupted, "MP4 container is missing required moov/moof and mdat atoms. File is corrupted or truncated.", "MP4", false, false, "", "", 0, 0, 0);
             }
 
             // WebM / Matroska
@@ -316,10 +341,14 @@ public static class MediaValidator
             if ((header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33) || (header[0] == 0xFF && (header[1] & 0xE0) == 0xE0))
                 return (true, MediaIntegrityStatus.Passed, "", "MP3 Audio", false, true, "None", "MP3", 0, 0, 0);
 
-            if (fileSize > 102400)
-                return (true, MediaIntegrityStatus.Passed, "", "Binary Media Container", true, true, "H.264 / AAC", "AAC", 0, 0, 0);
+            // Ogg / FLAC / RIFF AVI/WAV
+            if (bytesRead >= 12 &&
+                ((header[0] == 'O' && header[1] == 'g' && header[2] == 'g' && header[3] == 'S') ||
+                 (header[0] == 'f' && header[1] == 'L' && header[2] == 'a' && header[3] == 'C') ||
+                 (header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F')))
+                return (true, MediaIntegrityStatus.Passed, "", "Standard Media Container", true, true, "Codec", "Audio", 0, 0, 0);
 
-            return (false, MediaIntegrityStatus.FormatUnknown, "Unknown or corrupted file format header.", "Unknown", false, false, "", "", 0, 0, 0);
+            return (false, MediaIntegrityStatus.FormatUnknown, "Unknown or corrupted file format header (not a valid MP4/TS/WebM/MP3 container).", "Unknown", false, false, "", "", 0, 0, 0);
         }
         catch (Exception ex)
         {
@@ -327,40 +356,20 @@ public static class MediaValidator
         }
     }
 
-    private static string GetProbeToolPath(string tool)
-    {
-        string ffmpeg = SaveZonix.Core.MediaHelper.GetFfmpegPath();
-        if (tool.Equals("ffmpeg", StringComparison.OrdinalIgnoreCase)) return ffmpeg;
-        string probe = ffmpeg.Replace("ffmpeg", tool);
-        return File.Exists(probe) ? probe : tool;
-    }
+    private static string GetProbeToolPath(string tool) =>
+        tool.Equals("ffprobe", StringComparison.OrdinalIgnoreCase)
+            ? SaveZonix.Core.MediaHelper.GetFfprobePath()
+            : SaveZonix.Core.MediaHelper.GetFfmpegPath();
 
     private static async Task<bool> TryProbeWithFFprobeAsync(string filePath, MediaValidationResult result)
     {
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = GetProbeToolPath("ffprobe"),
-                Arguments = $"-v error -show_format -show_streams -print_format json \"{filePath}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            var args = new[] { "-v", "error", "-show_format", "-show_streams", "-print_format", "json", filePath };
+            var (success, _, jsonOutput, _, _) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
+                GetProbeToolPath("ffprobe"), args, TimeSpan.FromSeconds(8));
 
-            using var process = Process.Start(startInfo);
-            if (process == null) return false;
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var outputTask = process.StandardOutput.ReadToEndAsync();
-            var errorTask = process.StandardError.ReadToEndAsync();
-
-            await process.WaitForExitAsync(cts.Token);
-            string jsonOutput = await outputTask;
-            await errorTask;
-
-            if (process.ExitCode == 0 && !string.IsNullOrWhiteSpace(jsonOutput))
+            if (success && !string.IsNullOrWhiteSpace(jsonOutput))
             {
                 using var doc = JsonDocument.Parse(jsonOutput);
                 var root = doc.RootElement;
@@ -369,7 +378,8 @@ public static class MediaValidator
                 {
                     if (fmtEl.TryGetProperty("format_name", out var fn))
                         result.ContainerFormat = fn.GetString() ?? "MP4";
-                    if (fmtEl.TryGetProperty("duration", out var durEl) && double.TryParse(durEl.GetString(), out var dur))
+                    if (fmtEl.TryGetProperty("duration", out var durEl) &&
+                        double.TryParse(durEl.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dur))
                         result.ProbedDurationSeconds = dur;
                 }
 
@@ -384,8 +394,8 @@ public static class MediaValidator
                         {
                             result.HasVideo = true;
                             result.VideoCodec = codecName.ToUpperInvariant();
-                            if (s.TryGetProperty("width", out var w)) result.Width = w.GetInt32();
-                            if (s.TryGetProperty("height", out var h)) result.Height = h.GetInt32();
+                            if (s.TryGetProperty("width", out var w) && w.TryGetInt32(out var wi)) result.Width = wi;
+                            if (s.TryGetProperty("height", out var h) && h.TryGetInt32(out var hi)) result.Height = hi;
                         }
                         else if (codecType == "audio" && !result.HasAudio)
                         {
@@ -407,24 +417,11 @@ public static class MediaValidator
     {
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = GetProbeToolPath("ffmpeg"),
-                Arguments = $"-hide_banner -i \"{filePath}\"",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            using var process = Process.Start(startInfo);
-            if (process == null) return false;
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            var outputTask = process.StandardOutput.ReadToEndAsync();
-            var errorTask = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync(cts.Token);
-            string report = (await outputTask) + "\n" + (await errorTask);
+            var args = new[] { "-nostdin", "-hide_banner", "-i", filePath };
+            var (_, _, stdOut, stdErr, timedOut) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
+                GetProbeToolPath("ffmpeg"), args, TimeSpan.FromSeconds(8));
+            if (timedOut) return false;
+            string report = stdOut + "\n" + stdErr;
 
             var duration = Regex.Match(report, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
             if (duration.Success &&
@@ -471,22 +468,14 @@ public static class MediaValidator
     {
         try
         {
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = GetProbeToolPath("ffmpeg"),
-                Arguments = $"-v error -i \"{filePath}\" -f null -",
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            string ffmpegPath = GetProbeToolPath("ffmpeg");
+            // Bounds verification runtime even on multi-hour 4K files while catching corrupt frames/headers
+            var args = new[] { "-nostdin", "-v", "error", "-t", "30", "-i", filePath, "-f", "null", "-" };
+            var (success, exitCode, _, errors, timedOut) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
+                ffmpegPath, args, TimeSpan.FromSeconds(25));
 
-            using var process = Process.Start(startInfo);
-            if (process == null) return (true, "");
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var errTask = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync(cts.Token);
-            string errors = await errTask;
+            if (timedOut)
+                return (false, "Media stream verification timed out.");
 
             if (errors.Contains("Invalid NAL unit size", StringComparison.OrdinalIgnoreCase))
             {
@@ -495,7 +484,7 @@ public static class MediaValidator
                     return (false, $"Media stream has corrupted NAL units ({nalCount} framing errors).");
             }
 
-            if (process.ExitCode != 0)
+            if (!success && exitCode != 0)
             {
                 string firstLine = errors.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "Fatal decoding error";
                 return (false, $"Media stream is corrupted during decoding: {firstLine}");
@@ -503,9 +492,18 @@ public static class MediaValidator
 
             return (true, "");
         }
-        catch
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // FFmpeg binary missing from PATH/AppData — rely on binary container validation above
+            return (true, "");
+        }
+        catch (FileNotFoundException)
         {
             return (true, "");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Media stream verification failed: {ex.Message}");
         }
     }
 }

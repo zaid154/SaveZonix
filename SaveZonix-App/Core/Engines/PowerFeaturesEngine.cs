@@ -1,6 +1,7 @@
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using SaveZonix.Core;
 using YoutubeExplode;
 using YoutubeExplode.Videos.ClosedCaptions;
 
@@ -20,34 +21,41 @@ public record SubtitleTrackInfo(
 
 /// <summary>
 /// Powerhouse Feature Engine for SaveZonix:
-/// - SponsorBlock automatic segment removal
-/// - Subtitle extraction & MKV/MP4 container embedding
-/// - Video time trimming / clipping before download
-/// - Studio-grade 320kbps MP3 extraction with embedded ID3v2 album art
+/// SponsorBlock segment detection, subtitles extraction/embedding, lossless trimming, and 320kbps MP3 art tagging.
 /// </summary>
-public class PowerFeaturesEngine
+public class PowerFeaturesEngine : IDisposable
 {
+    private static readonly Regex SafeLangCodeRegex = new(@"^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$", RegexOptions.Compiled);
     private readonly HttpClient _httpClient;
+    private readonly bool _ownsHttpClient;
     private readonly TranscoderEngine _transcoder;
     private readonly YoutubeClient _youtubeClient;
 
     public PowerFeaturesEngine(TranscoderEngine transcoder, HttpClient? httpClient = null)
     {
         _transcoder = transcoder;
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        if (httpClient != null)
+        {
+            _httpClient = httpClient;
+            _ownsHttpClient = false;
+        }
+        else
+        {
+            _httpClient = MediaHelper.CreateConfiguredHttpClient();
+            _httpClient.Timeout = TimeSpan.FromSeconds(15);
+            _ownsHttpClient = true;
+        }
         _youtubeClient = YouTubeClientFactory.SharedClient;
     }
 
-    /// <summary>
-    /// Queries the SponsorBlock public API to find sponsor, intro, and selfpromo segments for a YouTube video.
-    /// </summary>
     public async Task<List<SponsorSegment>> GetSponsorSegmentsAsync(string videoId, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(videoId)) return [];
 
         try
         {
-            string url = $"https://sponsor.ajay.app/api/skipSegments?videoID={Uri.EscapeDataString(videoId)}&categories=[\"sponsor\",\"intro\",\"outro\",\"selfpromo\",\"preview\"]";
+            string categoriesJson = Uri.EscapeDataString("[\"sponsor\",\"intro\",\"outro\",\"selfpromo\",\"preview\"]");
+            string url = $"https://sponsor.ajay.app/api/skipSegments?videoID={Uri.EscapeDataString(videoId.Trim())}&categories={categoriesJson}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             using var resp = await _httpClient.SendAsync(req, ct);
 
@@ -55,7 +63,9 @@ public class PowerFeaturesEngine
 
             var json = await resp.Content.ReadAsStringAsync(ct);
             var segments = JsonSerializer.Deserialize<List<SponsorSegment>>(json);
-            return segments ?? [];
+            return segments?
+                .Where(s => s.Segment != null && s.Segment.Length >= 2 && s.Segment[1] > s.Segment[0] && s.Segment[0] >= 0)
+                .ToList() ?? [];
         }
         catch (Exception ex)
         {
@@ -64,16 +74,13 @@ public class PowerFeaturesEngine
         }
     }
 
-    /// <summary>
-    /// Fetches all available subtitle tracks for a YouTube video.
-    /// </summary>
     public async Task<List<SubtitleTrackInfo>> GetAvailableSubtitlesAsync(string videoId, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(videoId)) return [];
 
         try
         {
-            var trackManifest = await _youtubeClient.Videos.ClosedCaptions.GetManifestAsync(videoId, ct);
+            var trackManifest = await _youtubeClient.Videos.ClosedCaptions.GetManifestAsync(videoId.Trim(), ct);
             return trackManifest.Tracks.Select(t => new SubtitleTrackInfo(
                 LanguageName: t.Language.Name,
                 LanguageCode: t.Language.Code,
@@ -88,14 +95,11 @@ public class PowerFeaturesEngine
         }
     }
 
-    /// <summary>
-    /// Downloads a closed caption track and saves it as an SRT file.
-    /// </summary>
     public async Task<string?> DownloadSubtitleSrtAsync(string videoId, string languageCode, string outputSrtPath, CancellationToken ct = default)
     {
         try
         {
-            var trackManifest = await _youtubeClient.Videos.ClosedCaptions.GetManifestAsync(videoId, ct);
+            var trackManifest = await _youtubeClient.Videos.ClosedCaptions.GetManifestAsync(videoId.Trim(), ct);
             var track = trackManifest.Tracks.FirstOrDefault(t => t.Language.Code.Equals(languageCode, StringComparison.OrdinalIgnoreCase))
                         ?? trackManifest.Tracks.FirstOrDefault(t => t.Language.Code.StartsWith(languageCode, StringComparison.OrdinalIgnoreCase))
                         ?? trackManifest.Tracks.FirstOrDefault();
@@ -115,48 +119,60 @@ public class PowerFeaturesEngine
         }
     }
 
-    /// <summary>
-    /// Embeds an SRT subtitle track directly into an MP4/MKV video container without re-encoding video.
-    /// </summary>
     public async Task<bool> EmbedSubtitlesAsync(string inputVideoPath, string inputSrtPath, string outputVideoPath, string langCode = "eng", CancellationToken ct = default)
     {
         if (!File.Exists(inputVideoPath) || !File.Exists(inputSrtPath)) return false;
+        if (string.Equals(Path.GetFullPath(inputVideoPath), Path.GetFullPath(outputVideoPath), StringComparison.OrdinalIgnoreCase))
+            return false;
 
+        string safeLang = SafeLangCodeRegex.IsMatch(langCode?.Trim() ?? "") ? langCode!.Trim().ToLowerInvariant() : "eng";
         string ext = Path.GetExtension(outputVideoPath).ToLowerInvariant();
         string subCodec = ext == ".mkv" ? "srt" : "mov_text";
 
-        string args = $"-i \"{inputVideoPath}\" -i \"{inputSrtPath}\" -c copy -c:s {subCodec} -metadata:s:s:0 language={langCode} \"{outputVideoPath}\" -y";
-        return await RunFfmpegRawAsync(args, ct);
+        var args = new[]
+        {
+            "-nostdin", "-i", inputVideoPath, "-i", inputSrtPath,
+            "-c", "copy", "-c:s", subCodec,
+            "-metadata:s:s:0", $"language={safeLang}",
+            "-y", outputVideoPath
+        };
+
+        var res = await MediaHelper.RunProcessAsync(_transcoder.FfmpegPath, args, TimeSpan.FromMinutes(10), ct);
+        return res.Success && File.Exists(outputVideoPath) && new FileInfo(outputVideoPath).Length > 1024;
     }
 
-    /// <summary>
-    /// Trims / cuts a video between start and end timestamps.
-    /// Uses ultra-fast stream seek (-ss and -to with -c copy).
-    /// </summary>
     public async Task<bool> TrimVideoAsync(string inputPath, string outputPath, TimeSpan startTime, TimeSpan endTime, CancellationToken ct = default)
     {
         if (!File.Exists(inputPath)) return false;
+        if (startTime < TimeSpan.Zero || endTime <= startTime) return false;
+        if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            return false;
 
-        string startStr = startTime.ToString(@"hh\:mm\:ss\.fff");
-        string durationStr = (endTime - startTime).ToString(@"hh\:mm\:ss\.fff");
+        string? outDir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir)) Directory.CreateDirectory(outDir);
 
-        // Pass 1: Fast copy cut
-        string fastArgs = $"-ss {startStr} -i \"{inputPath}\" -t {durationStr} -c copy -movflags +faststart \"{outputPath}\" -y";
-        bool success = await RunFfmpegRawAsync(fastArgs, ct);
+        string startStr = FormatFfmpegTimestamp(startTime);
+        string durationStr = FormatFfmpegTimestamp(endTime - startTime);
 
-        if (success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
+        var fastArgs = new[]
         {
+            "-nostdin", "-ss", startStr, "-i", inputPath, "-t", durationStr,
+            "-c", "copy", "-movflags", "+faststart", "-y", outputPath
+        };
+        var fastRes = await MediaHelper.RunProcessAsync(_transcoder.FfmpegPath, fastArgs, TimeSpan.FromMinutes(10), ct);
+        if (fastRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024)
             return true;
-        }
 
-        // Pass 2: Fallback re-encode cut for non-keyframe alignment precision
-        string preciseArgs = $"-ss {startStr} -i \"{inputPath}\" -t {durationStr} -c:v libx264 -preset veryfast -crf 20 -c:a aac -movflags +faststart \"{outputPath}\" -y";
-        return await RunFfmpegRawAsync(preciseArgs, ct);
+        var preciseArgs = new[]
+        {
+            "-nostdin", "-ss", startStr, "-i", inputPath, "-t", durationStr,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+            "-c:a", "aac", "-movflags", "+faststart", "-y", outputPath
+        };
+        var preciseRes = await MediaHelper.RunProcessAsync(_transcoder.FfmpegPath, preciseArgs, TimeSpan.FromMinutes(15), ct);
+        return preciseRes.Success && File.Exists(outputPath) && new FileInfo(outputPath).Length > 1024;
     }
 
-    /// <summary>
-    /// Extracts Studio-Quality MP3 (320 kbps) with embedded cover art thumbnail, Artist, Title, and Album metadata.
-    /// </summary>
     public async Task<bool> ExtractStudioAudioWithArtworkAsync(
         string inputMediaOrAudioPath,
         string outputMp3Path,
@@ -166,51 +182,63 @@ public class PowerFeaturesEngine
         CancellationToken ct = default)
     {
         if (!File.Exists(inputMediaOrAudioPath)) return false;
+        if (string.Equals(Path.GetFullPath(inputMediaOrAudioPath), Path.GetFullPath(outputMp3Path), StringComparison.OrdinalIgnoreCase))
+            return false;
 
-        string safeTitle = title.Replace("\"", "'");
-        string safeArtist = artist.Replace("\"", "'");
+        string safeTitle = SanitizeMetadata(title, "Unknown Title");
+        string safeArtist = SanitizeMetadata(artist, "Unknown Artist");
 
-        string args;
+        var args = new List<string> { "-nostdin", "-i", inputMediaOrAudioPath };
         if (!string.IsNullOrEmpty(thumbnailPath) && File.Exists(thumbnailPath))
         {
-            // Embed thumbnail as ID3v2 APIC cover art
-            args = $"-i \"{inputMediaOrAudioPath}\" -i \"{thumbnailPath}\" -map 0:a -map 1:0 -c:a libmp3lame -b:a 320k -c:v copy -id3v2_version 3 " +
-                   $"-metadata:s:v title=\"Album cover\" -metadata:s:v comment=\"Cover (front)\" " +
-                   $"-metadata title=\"{safeTitle}\" -metadata artist=\"{safeArtist}\" -metadata album=\"{safeArtist}\" \"{outputMp3Path}\" -y";
+            string thumbExt = Path.GetExtension(thumbnailPath).ToLowerInvariant();
+            string coverCodec = (thumbExt is ".jpg" or ".jpeg" or ".png") ? "copy" : "mjpeg";
+            args.AddRange(new[]
+            {
+                "-i", thumbnailPath, "-map", "0:a", "-map", "1:0",
+                "-c:a", "libmp3lame", "-b:a", "320k", "-c:v", coverCodec, "-id3v2_version", "3",
+                "-metadata:s:v", "title=Album cover",
+                "-metadata:s:v", "comment=Cover (front)",
+                "-metadata", $"title={safeTitle}",
+                "-metadata", $"artist={safeArtist}",
+                "-metadata", $"album={safeArtist}"
+            });
         }
         else
         {
-            args = $"-i \"{inputMediaOrAudioPath}\" -vn -c:a libmp3lame -b:a 320k -id3v2_version 3 " +
-                   $"-metadata title=\"{safeTitle}\" -metadata artist=\"{safeArtist}\" \"{outputMp3Path}\" -y";
+            args.AddRange(new[]
+            {
+                "-vn", "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3",
+                "-metadata", $"title={safeTitle}",
+                "-metadata", $"artist={safeArtist}"
+            });
         }
 
-        return await RunFfmpegRawAsync(args, ct);
+        args.Add("-y");
+        args.Add(outputMp3Path);
+
+        var res = await MediaHelper.RunProcessAsync(_transcoder.FfmpegPath, args, TimeSpan.FromMinutes(10), ct);
+        return res.Success && File.Exists(outputMp3Path) && new FileInfo(outputMp3Path).Length > 1024;
     }
 
-    private async Task<bool> RunFfmpegRawAsync(string args, CancellationToken ct)
+    private static string FormatFfmpegTimestamp(TimeSpan ts)
     {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = _transcoder.FfmpegPath,
-                Arguments = args,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+        int totalHours = (int)ts.TotalHours;
+        return $"{totalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}.{ts.Milliseconds:D3}";
+    }
 
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
+    private static string SanitizeMetadata(string? value, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return fallback;
+        string cleaned = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? fallback : cleaned;
+    }
 
-            await proc.WaitForExitAsync(ct);
-            return proc.ExitCode == 0;
-        }
-        catch (Exception ex)
+    public void Dispose()
+    {
+        if (_ownsHttpClient)
         {
-            CrashGuard.LogCrashEvent($"RunFfmpegRawAsync: {args}", ex);
-            return false;
+            _httpClient.Dispose();
         }
     }
 }

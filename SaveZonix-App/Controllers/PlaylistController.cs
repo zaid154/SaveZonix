@@ -7,8 +7,10 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using SaveZonix.Core;
 using SaveZonix.Models;
 using SaveZonix.Services;
+using Zonix.Core;
 
 namespace Zonix.Controllers;
 
@@ -34,8 +36,10 @@ public class PlaylistController : Controller
     }
 
     [HttpPost("/api/playlist/load")]
-    public async Task<IActionResult> LoadPlaylist([FromBody] PlaylistLoadRequest req, CancellationToken ct)
+    public async Task<IActionResult> LoadPlaylist([FromBody] PlaylistLoadRequest? req, CancellationToken ct)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
         if (!string.IsNullOrWhiteSpace(req?.QueueKey))
         {
             var imported = _playlistService.GetImportedQueue(req.QueueKey);
@@ -45,9 +49,10 @@ public class PlaylistController : Controller
             }
         }
 
-        if (string.IsNullOrWhiteSpace(req?.Url))
+        string? urlErr = null;
+        if (string.IsNullOrWhiteSpace(req?.Url) || !IsSafePlaylistInput(req.Url, out urlErr))
         {
-            return BadRequest(new { success = false, message = "Playlist URL is required." });
+            return BadRequest(new { success = false, message = urlErr ?? "Playlist URL is required." });
         }
 
         var result = await _playlistService.LoadPlaylistAsync(req.Url, req.Limit, req.Offset, req.LastVideoId, ct);
@@ -61,26 +66,27 @@ public class PlaylistController : Controller
 
     [HttpGet("/api/playlist/fetch")]
     public async Task<IActionResult> FetchPlaylist(
-        [FromQuery] string url, 
-        [FromQuery] int? startIndex, 
+        [FromQuery] string url,
+        [FromQuery] int? startIndex,
         [FromQuery] string? limit,
         [FromQuery] string? lastVideoId,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(url))
+        string? urlErr = null;
+        if (string.IsNullOrWhiteSpace(url) || !IsSafePlaylistInput(url, out urlErr))
         {
-            return BadRequest(new { success = false, message = "Playlist URL is required." });
+            return BadRequest(new { success = false, message = urlErr ?? "Playlist URL is required." });
         }
 
         int offset = (startIndex.HasValue && startIndex.Value > 1) ? startIndex.Value - 1 : 0;
         int parsedLimit = 25;
         if (string.Equals(limit, "all", StringComparison.OrdinalIgnoreCase))
         {
-            parsedLimit = 0; // 0 indicates load all
+            parsedLimit = 0;
         }
         else if (int.TryParse(limit, out var numLimit))
         {
-            parsedLimit = numLimit;
+            parsedLimit = Math.Clamp(numLimit, 1, 500);
         }
 
         var result = await _playlistService.LoadPlaylistAsync(url, parsedLimit, offset, lastVideoId, ct);
@@ -94,20 +100,23 @@ public class PlaylistController : Controller
 
     [HttpPost("/api/playlist/fetch")]
     public async Task<IActionResult> FetchPlaylistPost(
-        [FromBody] PlaylistLoadRequest req, 
-        [FromQuery] int? startIndex, 
-        [FromQuery] string? limit, 
+        [FromBody] PlaylistLoadRequest? req,
+        [FromQuery] int? startIndex,
+        [FromQuery] string? limit,
         CancellationToken ct)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
         string? targetUrl = req?.Url;
-        if (string.IsNullOrWhiteSpace(targetUrl))
+        string? urlErr = null;
+        if (string.IsNullOrWhiteSpace(targetUrl) || !IsSafePlaylistInput(targetUrl, out urlErr))
         {
-            return BadRequest(new { success = false, message = "Playlist URL is required." });
+            return BadRequest(new { success = false, message = urlErr ?? "Playlist URL is required." });
         }
 
-        int offset = (startIndex.HasValue && startIndex.Value > 1) 
-            ? startIndex.Value - 1 
-            : (req?.Offset ?? 0);
+        int offset = (startIndex.HasValue && startIndex.Value > 1)
+            ? startIndex.Value - 1
+            : Math.Max(0, req?.Offset ?? 0);
 
         int parsedLimit = 25;
         if (string.Equals(limit, "all", StringComparison.OrdinalIgnoreCase))
@@ -116,11 +125,11 @@ public class PlaylistController : Controller
         }
         else if (int.TryParse(limit, out var numLimit))
         {
-            parsedLimit = numLimit;
+            parsedLimit = Math.Clamp(numLimit, 1, 500);
         }
         else if (req?.Limit.HasValue == true)
         {
-            parsedLimit = req.Limit.Value;
+            parsedLimit = req.Limit.Value == 0 ? 0 : Math.Clamp(req.Limit.Value, 1, 500);
         }
 
         var result = await _playlistService.LoadPlaylistAsync(targetUrl, parsedLimit, offset, req?.LastVideoId, ct);
@@ -133,8 +142,10 @@ public class PlaylistController : Controller
     }
 
     [HttpPost("/api/playlist/import-tab-queue")]
-    public IActionResult ImportTabQueue([FromBody] ImportTabQueueRequest req)
+    public IActionResult ImportTabQueue([FromBody] ImportTabQueueRequest? req)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
         if (req?.Items == null || req.Items.Count == 0)
         {
             return BadRequest(new { success = false, message = "No items provided in tab queue." });
@@ -156,8 +167,10 @@ public class PlaylistController : Controller
     }
 
     [HttpPost("/api/playlist/probe")]
-    public async Task<IActionResult> ProbeVideo([FromBody] PlaylistProbeRequest req, CancellationToken ct)
+    public async Task<IActionResult> ProbeVideo([FromBody] PlaylistProbeRequest? req, CancellationToken ct)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
         if (string.IsNullOrWhiteSpace(req?.VideoId))
         {
             return BadRequest(new { success = false, message = "Video ID is required." });
@@ -165,12 +178,11 @@ public class PlaylistController : Controller
 
         var resolutions = await _playlistService.GetAvailableResolutionsAsync(req.VideoId, ct);
 
-        // Fetch real duration from YouTube for enrichment (fixes 00:00 from extension scrape)
         string formattedDuration = "";
         int durationSeconds = 0;
         try
         {
-            var ytClient = Zonix.Core.YouTubeClientFactory.SharedClient;
+            var ytClient = YouTubeClientFactory.SharedClient;
             var video = await ytClient.Videos.GetAsync(req.VideoId, ct);
             if (video.Duration.HasValue)
             {
@@ -187,8 +199,10 @@ public class PlaylistController : Controller
 
     [HttpPost("/api/playlist/download-batch")]
     [HttpPost("/api/playlist/start-batch")]
-    public async Task<IActionResult> DownloadBatch([FromBody] PlaylistBatchDownloadRequest req)
+    public async Task<IActionResult> DownloadBatch([FromBody] PlaylistBatchDownloadRequest? req)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
         if (req?.VideoIds == null || req.VideoIds.Count == 0)
         {
             return BadRequest(new { success = false, message = "Please select at least one video to download." });
@@ -196,65 +210,9 @@ public class PlaylistController : Controller
 
         string? userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         string? userEmail = User.FindFirstValue(ClaimTypes.Email);
-        string? userName = User.Identity?.Name ?? (userEmail != null ? userEmail.Split('@')[0] : "Guest");
-        string? role = User.FindFirstValue(ClaimTypes.Role);
+        string userName = User.Identity?.Name ?? (!string.IsNullOrEmpty(userEmail) ? userEmail.Split('@')[0] : "Guest");
 
-        // Strict VIP PRO enforcement for Batch Playlist Studio
-        bool isVip = false;
-
-        // 1. Direct Admin Check (Admin Role or configured ADMIN_KEY header)
-        var configuredAdminKey = Environment.GetEnvironmentVariable("ADMIN_KEY");
-        if (User.IsInRole("Admin") ||
-            string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase) ||
-            (!string.IsNullOrEmpty(configuredAdminKey) && Request.Headers["x-admin-key"] == configuredAdminKey))
-        {
-            isVip = true;
-        }
-        else if (User.FindFirst("isVip")?.Value == "true")
-        {
-            isVip = true;
-        }
-        else if (!string.IsNullOrEmpty(userEmail) && _usersCollection != null)
-        {
-            try
-            {
-                var filter = Builders<BsonDocument>.Filter.Or(
-                    Builders<BsonDocument>.Filter.Eq("email", userEmail.ToLowerInvariant()),
-                    Builders<BsonDocument>.Filter.Eq("Email", userEmail.ToLowerInvariant())
-                );
-                var userDoc = await _usersCollection.Find(filter).FirstOrDefaultAsync();
-                if (userDoc != null)
-                {
-                    string docRole = userDoc.Contains("role") ? userDoc["role"].AsString :
-                                    (userDoc.Contains("Role") ? userDoc["Role"].AsString : "User");
-                    if (string.Equals(docRole, "Admin", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(userEmail, "zaidm1323@gmail.com", StringComparison.OrdinalIgnoreCase))
-                    {
-                        isVip = true;
-                    }
-                    else if (userDoc.Contains("isVip") && !userDoc["isVip"].IsBsonNull && userDoc["isVip"].ToBoolean())
-                    {
-                        // Check if VIP expired
-                        if (userDoc.Contains("vipExpiresAt") && !userDoc["vipExpiresAt"].IsBsonNull)
-                        {
-                            var expiry = userDoc["vipExpiresAt"].ToUniversalTime();
-                            if (expiry >= DateTime.UtcNow)
-                            {
-                                isVip = true;
-                            }
-                        }
-                        else
-                        {
-                            // Null expiry = Lifetime VIP
-                            isVip = true;
-                        }
-                    }
-                }
-            }
-            catch { }
-        }
-
-        if (!isVip)
+        if (!await HasActiveVipOrAdminAccessAsync())
         {
             return StatusCode(403, new
             {
@@ -265,7 +223,6 @@ public class PlaylistController : Controller
             });
         }
 
-        // Use CancellationToken.None — background downloads must survive browser page refresh/navigation.
         var job = await _queueManager.StartBatchDownloadAsync(req, userId, userEmail, userName, CancellationToken.None);
         return Ok(new
         {
@@ -279,7 +236,12 @@ public class PlaylistController : Controller
     [HttpGet("/api/playlist/active-jobs")]
     public IActionResult GetActiveJobs()
     {
-        var jobs = _queueManager.GetActiveJobs();
+        string? callerId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        bool isAdmin = User.IsInRole("Admin");
+
+        var jobs = _queueManager.GetActiveJobs()
+            .Where(j => isAdmin || string.IsNullOrEmpty(j.UserId) || (!string.IsNullOrEmpty(callerId) && string.Equals(j.UserId, callerId, StringComparison.Ordinal)))
+            .ToList();
         return Ok(jobs);
     }
 
@@ -291,6 +253,7 @@ public class PlaylistController : Controller
         {
             return NotFound(new { success = false, message = "Job not found." });
         }
+        if (!CanAccessJob(job.UserId)) return Forbid();
 
         return Ok(job);
     }
@@ -298,20 +261,44 @@ public class PlaylistController : Controller
     [HttpPost("/api/playlist/cancel/{jobId}")]
     public IActionResult CancelBatch(string jobId)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
+        var job = _queueManager.GetJobState(jobId);
+        if (job != null && !CanAccessJob(job.UserId)) return Forbid();
+
         bool cancelled = _queueManager.CancelBatchJob(jobId);
         return Ok(new { success = cancelled });
     }
 
     [HttpPost("/api/playlist/cancel-item")]
-    public IActionResult CancelItem([FromBody] CancelPlaylistItemRequest req)
+    public IActionResult CancelItem([FromBody] CancelPlaylistItemRequest? req)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+        if (req == null || string.IsNullOrWhiteSpace(req.JobId) || string.IsNullOrWhiteSpace(req.VideoId))
+            return BadRequest(new { success = false, message = "JobId and VideoId are required." });
+
+        var job = _queueManager.GetJobState(req.JobId);
+        if (job != null && !CanAccessJob(job.UserId)) return Forbid();
+
         bool cancelled = _queueManager.CancelPlaylistItem(req.JobId, req.VideoId);
         return Ok(new { success = cancelled });
     }
 
     [HttpPost("/api/playlist/retry-item")]
-    public async Task<IActionResult> RetryItem([FromBody] RetryPlaylistItemRequest req)
+    public async Task<IActionResult> RetryItem([FromBody] RetryPlaylistItemRequest? req)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+        if (req == null || string.IsNullOrWhiteSpace(req.JobId) || string.IsNullOrWhiteSpace(req.VideoId))
+            return BadRequest(new { success = false, message = "JobId and VideoId are required." });
+
+        if (!await HasActiveVipOrAdminAccessAsync())
+        {
+            return StatusCode(403, new { success = false, isVipRequired = true, message = "VIP subscription required for playlist batch retries." });
+        }
+
+        var job = _queueManager.GetJobState(req.JobId);
+        if (job != null && !CanAccessJob(job.UserId)) return Forbid();
+
         bool retried = await _queueManager.RetryPlaylistItemAsync(req.JobId, req.VideoId, req.TaskId);
         return Ok(new { success = retried });
     }
@@ -319,6 +306,16 @@ public class PlaylistController : Controller
     [HttpPost("/api/playlist/retry-all-failed/{jobId}")]
     public async Task<IActionResult> RetryAllFailed(string jobId, [FromQuery] string? groupKey = null)
     {
+        if (!IsTrustedOrigin()) return Forbid();
+
+        if (!await HasActiveVipOrAdminAccessAsync())
+        {
+            return StatusCode(403, new { success = false, isVipRequired = true, message = "VIP subscription required for playlist batch retries." });
+        }
+
+        var job = _queueManager.GetJobState(jobId);
+        if (job != null && !CanAccessJob(job.UserId)) return Forbid();
+
         bool retried = await _queueManager.RetryFailedByGroupAsync(jobId, groupKey);
         return Ok(new { success = retried });
     }
@@ -326,76 +323,177 @@ public class PlaylistController : Controller
     [HttpPost("/api/playlist/open-folder")]
     public IActionResult OpenFolder([FromBody] PlaylistBatchDownloadRequest? req)
     {
-        string? folder = null;
+        if (!IsTrustedOrigin()) return Forbid();
 
-        // 1. Explicit OutputFolder
-        if (!string.IsNullOrWhiteSpace(req?.OutputFolder) && Directory.Exists(req.OutputFolder))
+        string downloadsRoot = MediaHelper.GetDownloadsDirectory();
+        string folder = downloadsRoot;
+
+        if (!string.IsNullOrWhiteSpace(req?.OutputFolder) &&
+            MediaHelper.TryResolveConfinedSubfolder(req.OutputFolder, out string explicitDir) &&
+            Directory.Exists(explicitDir))
         {
-            folder = req.OutputFolder;
+            folder = explicitDir;
         }
-
-        // 2. Lookup by JobId
-        if (folder == null && !string.IsNullOrWhiteSpace(req?.JobId))
+        else if (!string.IsNullOrWhiteSpace(req?.JobId))
         {
             var job = _queueManager.GetJobState(req.JobId);
-            if (job != null && !string.IsNullOrWhiteSpace(job.OutputFolder) && Directory.Exists(job.OutputFolder))
+            if (job != null &&
+                !string.IsNullOrWhiteSpace(job.OutputFolder) &&
+                MediaHelper.TryResolveConfinedSubfolder(job.OutputFolder, out string jobDir) &&
+                Directory.Exists(jobDir))
             {
-                folder = job.OutputFolder;
+                folder = jobDir;
             }
         }
-
-        // 3. Resolve by Playlist Title
-        if (folder == null && !string.IsNullOrWhiteSpace(req?.PlaylistTitle))
+        else if (!string.IsNullOrWhiteSpace(req?.PlaylistTitle))
         {
             string rawTitle = req.PlaylistTitle.Trim();
-            // Strip leading browser tab notification counters like "(15) "
-            string safeTitle = System.Text.RegularExpressions.Regex.Replace(rawTitle, @"^\(\d+\)\s*", "");
-            var invalid = new HashSet<char>(Path.GetInvalidFileNameChars()) { '<', '>', ':', '"', '/', '\\', '|', '?', '*' };
-            var sb = new System.Text.StringBuilder();
-            foreach (var c in safeTitle)
+            string cleanTitle = System.Text.RegularExpressions.Regex.Replace(rawTitle, @"^\(\d+\)\s*", "");
+            string safeFolderName = MediaHelper.SanitizeFileName(cleanTitle);
+            if (!string.IsNullOrEmpty(safeFolderName) && safeFolderName != "." && safeFolderName != "..")
             {
-                if (!invalid.Contains(c)) sb.Append(c);
-            }
-            safeTitle = sb.ToString().Trim();
-
-            string baseAppDownloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SaveZonix");
-            string cand1 = Path.Combine(baseAppDownloads, safeTitle);
-            string legacyBase = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            string cand2 = Path.Combine(legacyBase, safeTitle);
-
-            if (Directory.Exists(cand1)) folder = cand1;
-            else if (Directory.Exists(cand2)) folder = cand2;
-        }
-
-        // 4. Fallback to main SaveZonix download root
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
-        {
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SaveZonix");
-            if (!Directory.Exists(folder))
-            {
-                try { Directory.CreateDirectory(folder); } catch { }
-            }
-            if (!Directory.Exists(folder))
-            {
-                folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Downloads", "SaveZonix");
-                if (!Directory.Exists(folder))
+                string candidate = Path.GetFullPath(Path.Combine(downloadsRoot, safeFolderName));
+                if (MediaHelper.IsPathInsideDirectory(candidate, downloadsRoot) && Directory.Exists(candidate))
                 {
-                    try { Directory.CreateDirectory(folder); } catch { }
+                    folder = candidate;
                 }
             }
         }
 
+        if (!Directory.Exists(folder))
+        {
+            try { Directory.CreateDirectory(folder); } catch { }
+        }
+
         try
         {
-            Process.Start(new ProcessStartInfo
+            if (OperatingSystem.IsWindows())
             {
-                FileName = "explorer.exe",
-                Arguments = $"\"{folder}\"",
-                UseShellExecute = true
-            });
+                var psi = new ProcessStartInfo { FileName = "explorer.exe", UseShellExecute = false };
+                psi.ArgumentList.Add(folder);
+                Process.Start(psi)?.Dispose();
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                var psi = new ProcessStartInfo { FileName = "open", UseShellExecute = false };
+                psi.ArgumentList.Add(folder);
+                Process.Start(psi)?.Dispose();
+            }
+            else
+            {
+                var psi = new ProcessStartInfo { FileName = "xdg-open", UseShellExecute = false };
+                psi.ArgumentList.Add(folder);
+                Process.Start(psi)?.Dispose();
+            }
         }
         catch { }
 
         return Ok(new { success = true, path = folder });
+    }
+
+    private bool IsTrustedOrigin() =>
+        StreamSecurityHelper.IsTrustedLocalOrigin(Request.Headers.Origin, Request.Host.Value);
+
+    private bool CanAccessJob(string? jobUserId)
+    {
+        if (string.IsNullOrWhiteSpace(jobUserId)) return true;
+        if (User.IsInRole("Admin")) return true;
+        string? callerId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        return User.Identity?.IsAuthenticated == true &&
+               !string.IsNullOrEmpty(callerId) &&
+               string.Equals(jobUserId, callerId, StringComparison.Ordinal);
+    }
+
+    private static bool IsSafePlaylistInput(string url, out string? error)
+    {
+        error = null;
+        string trimmed = url.Trim();
+        if (System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"^[a-zA-Z0-9_-]{10,64}$"))
+            return true;
+
+        return StreamSecurityHelper.IsSafePublicDownloadUrl(trimmed, out error, allowBareYouTubeId: true);
+    }
+
+    private async Task<bool> HasActiveVipOrAdminAccessAsync()
+    {
+        var configuredAdminKey = Environment.GetEnvironmentVariable("ADMIN_KEY");
+        if (!string.IsNullOrWhiteSpace(configuredAdminKey) &&
+            StreamSecurityHelper.ConstantTimeEquals(Request.Headers["x-admin-key"].FirstOrDefault(), configuredAdminKey))
+        {
+            return true;
+        }
+
+        if (User.Identity?.IsAuthenticated != true) return false;
+
+        string? role = User.FindFirstValue(ClaimTypes.Role);
+        if (User.IsInRole("Admin") || string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string? userEmail = User.FindFirstValue(ClaimTypes.Email);
+        if (!string.IsNullOrWhiteSpace(userEmail) && _usersCollection != null)
+        {
+            try
+            {
+                var norm = userEmail.Trim().ToLowerInvariant();
+                var filter = Builders<BsonDocument>.Filter.Or(
+                    Builders<BsonDocument>.Filter.Eq("email", norm),
+                    Builders<BsonDocument>.Filter.Eq("Email", norm)
+                );
+                var userDoc = await _usersCollection.Find(filter).FirstOrDefaultAsync();
+                if (userDoc != null)
+                {
+                    if (ReadBsonBool(userDoc, "isActive", "IsActive") == false) return false;
+
+                    string docRole = ReadBsonString(userDoc, "role", "Role") ?? "User";
+                    if (string.Equals(docRole, "Admin", StringComparison.OrdinalIgnoreCase)) return true;
+
+                    bool hasVip = ReadBsonBool(userDoc, "isVip", "IsVip") == true;
+                    if (hasVip)
+                    {
+                        DateTime? expiry = ReadBsonDateTime(userDoc, "vipExpiresAt", "VipExpiresAt");
+                        return expiry == null || expiry >= DateTime.UtcNow;
+                    }
+                    return false;
+                }
+            }
+            catch { }
+        }
+
+        return string.Equals(User.FindFirst("isVip")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ReadBsonString(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var val) && val != null && !val.IsBsonNull)
+                return val.IsString ? val.AsString : val.ToString();
+        }
+        return null;
+    }
+
+    private static bool? ReadBsonBool(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var val) && val != null && !val.IsBsonNull && val.IsBoolean)
+                return val.AsBoolean;
+        }
+        return null;
+    }
+
+    private static DateTime? ReadBsonDateTime(BsonDocument doc, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (doc.TryGetValue(k, out var val) && val != null && !val.IsBsonNull)
+            {
+                if (val.IsValidDateTime) return val.ToUniversalTime();
+                if (val.IsString && DateTime.TryParse(val.AsString, out var dt)) return dt.ToUniversalTime();
+            }
+        }
+        return null;
     }
 }

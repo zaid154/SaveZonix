@@ -1,15 +1,34 @@
 using System.Net;
 using System.Net.Http;
 using YoutubeExplode;
+using Zonix.Core.Engines;
 
 namespace Zonix.Core;
 
 /// <summary>
 /// Centralized Factory for YouTube clients with optimized network sockets,
-/// compression, and mobile client emulation to bypass 429 rate limits and anti-bot blocks.
+/// compression, and live CookieVault session injection.
 /// </summary>
 public static class YouTubeClientFactory
 {
+    private sealed class CookieVaultDelegatingHandler : DelegatingHandler
+    {
+        public CookieVaultDelegatingHandler(HttpMessageHandler innerHandler) : base(innerHandler) { }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri != null && !request.Headers.Contains("Cookie"))
+            {
+                string? cookieHeader = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(request.RequestUri);
+                if (!string.IsNullOrEmpty(cookieHeader))
+                {
+                    request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                }
+            }
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
     private static readonly HttpClient _sharedHttpClient = CreateConfiguredHttpClient();
     private static readonly YoutubeClient _sharedClient = new(_sharedHttpClient);
 
@@ -22,17 +41,16 @@ public static class YouTubeClientFactory
             EnableMultipleHttp2Connections = true,
             PooledConnectionLifetime = TimeSpan.FromMinutes(15),
             PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-            ConnectTimeout = TimeSpan.FromSeconds(15)
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            UseCookies = false
         };
 
-        var client = new HttpClient(handler)
+        var client = new HttpClient(new CookieVaultDelegatingHandler(handler), disposeHandler: true)
         {
             Timeout = TimeSpan.FromMinutes(5)
         };
 
-        // Android YouTube Client signature — highly trusted by YouTube servers,
-        // bypasses web 429 rate limiting and bot verification challenges.
-        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 14; US) gzip");
+        // Preserve YoutubeExplode's per-client User-Agent headers rather than pinning Android globally.
         client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
 
         return client;

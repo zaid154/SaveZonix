@@ -5,28 +5,36 @@ namespace Zonix.Core.Extractors;
 
 public class PornhubExtractor : IVideoExtractor
 {
-    private readonly HttpClient _httpClient;
     private readonly M3U8Parser _parser;
 
     public string Name => "Pornhub";
     public int Priority => 60; // Higher than OtherSites (0)
 
-    public PornhubExtractor(HttpClient httpClient, M3U8Parser parser)
+    public PornhubExtractor(HttpClient _, M3U8Parser parser)
     {
-        _httpClient = httpClient;
         _parser = parser;
     }
 
     public bool CanHandle(Uri uri)
     {
-        string host = uri.Host.ToLowerInvariant();
-        return host.Contains("pornhub.com") || host.Contains("pornhub.org") || host.Contains("phncdn.com");
+        if (uri == null) return false;
+        string host = uri.Host;
+        return host.Equals("pornhub.com", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".pornhub.com", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("pornhub.org", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".pornhub.org", StringComparison.OrdinalIgnoreCase) ||
+               host.Equals("phncdn.com", StringComparison.OrdinalIgnoreCase) ||
+               host.EndsWith(".phncdn.com", StringComparison.OrdinalIgnoreCase);
     }
 
-    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            throw new InvalidOperationException("Invalid Pornhub URL.");
+        }
+
         Console.WriteLine($"[Pornhub Extractor] Extracting stream for: {url}");
-        var uri = new Uri(url);
         var result = new StreamAnalysisResult
         {
             Platform = "Pornhub",
@@ -35,18 +43,18 @@ public class PornhubExtractor : IVideoExtractor
 
         string targetMasterUrl = url;
 
-        // If it is a webpage URL, fetch HTML and find mediaDefinitions
         if (!url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
         {
             string? html = null;
             try
             {
-                var (content, _, _) = await _parser.FetchContentWithNegotiationAsync(url);
+                var (content, _, _) = await _parser.FetchContentWithNegotiationAsync(url, cancellationToken);
                 if (!string.IsNullOrWhiteSpace(content) && content.Length > 200)
                 {
                     html = content;
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch { }
 
             if (string.IsNullOrWhiteSpace(html))
@@ -61,7 +69,6 @@ public class PornhubExtractor : IVideoExtractor
 
             _parser.ExtractMetadataFromHtml(html, result);
 
-            // Extract duration from video_duration if not yet populated
             if (result.DurationSeconds == 0)
             {
                 var durMatch = Regex.Match(html, @"[""']video_duration[""']\s*:\s*(\d+)", RegexOptions.IgnoreCase);
@@ -72,7 +79,6 @@ public class PornhubExtractor : IVideoExtractor
                 }
             }
 
-            // Extract thumbnail from posterUrl if empty
             if (string.IsNullOrEmpty(result.ThumbnailUrl))
             {
                 var posterMatch = Regex.Match(html, @"[""']posterUrl[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase);
@@ -82,24 +88,21 @@ public class PornhubExtractor : IVideoExtractor
                 }
             }
 
-            // Extract mediaDefinitions JSON array for all qualities
-            var mediaDefMatch = Regex.Match(html, @"[""']mediaDefinitions[""']\s*:\s*(\[[^\]]+\])", RegexOptions.IgnoreCase);
-            if (mediaDefMatch.Success)
+            // Balanced JSON extraction (supports nested quality arrays like "quality": [1080, 720])
+            string? mediaDefJson = M3U8Parser.ExtractBalancedJsonBlock(html, "mediaDefinitions", '[', ']');
+            if (!string.IsNullOrEmpty(mediaDefJson))
             {
                 try
                 {
-                    using var doc = System.Text.Json.JsonDocument.Parse(mediaDefMatch.Groups[1].Value);
+                    using var doc = System.Text.Json.JsonDocument.Parse(mediaDefJson);
                     foreach (var el in doc.RootElement.EnumerateArray())
                     {
                         if (el.TryGetProperty("videoUrl", out var vUrlProp) && !string.IsNullOrWhiteSpace(vUrlProp.GetString()))
                         {
                             string vUrl = vUrlProp.GetString()!.Replace("\\/", "/");
-                            if (string.IsNullOrWhiteSpace(vUrl)) continue;
+                            if (string.IsNullOrWhiteSpace(vUrl) || vUrl.Contains("/video/get_media", StringComparison.OrdinalIgnoreCase))
+                                continue;
 
-                            // Exclude temporary get_media token endpoints (they return short-lived 410 Gone fMP4 streams)
-                            if (vUrl.Contains("/video/get_media", StringComparison.OrdinalIgnoreCase)) continue;
-
-                            string format = el.TryGetProperty("format", out var fProp) ? fProp.GetString() ?? "" : "";
                             string qualityStr = "";
                             if (el.TryGetProperty("quality", out var qProp))
                             {
@@ -110,11 +113,9 @@ public class PornhubExtractor : IVideoExtractor
 
                             int height = el.TryGetProperty("height", out var hProp) && hProp.TryGetInt32(out var h) ? h : 0;
                             int width = el.TryGetProperty("width", out var wProp) && wProp.TryGetInt32(out var w) ? w : 0;
-
                             if (height == 0 && int.TryParse(qualityStr, out var parsedH)) height = parsedH;
 
                             string res = (width > 0 && height > 0) ? $"{width}x{height}" : (height > 0 ? $"{height}p" : "Adaptive");
-                            string dName = height >= 1080 ? $"{height}p Full HD" : (height >= 720 ? $"{height}p HD" : (height > 0 ? $"{height}p SD" : "Direct Stream"));
 
                             long bw = 0;
                             var kMatch = Regex.Match(vUrl, @"_(\d+)K_", RegexOptions.IgnoreCase);
@@ -132,17 +133,12 @@ public class PornhubExtractor : IVideoExtractor
                                      height >= 360  ? 750000L : 450000L;
                             }
 
-                            // Convert master.m3u8 directly to index-v1-a1.m3u8 subplaylist with same auth query
-                            string streamPlaylistUrl = vUrl.Contains("master.m3u8") 
-                                ? vUrl.Replace("master.m3u8", "index-v1-a1.m3u8") 
-                                : vUrl;
-
                             result.Qualities.Add(new StreamQuality
                             {
                                 Resolution = res,
                                 Bandwidth = bw,
-                                Url = streamPlaylistUrl,
-                                IsDirectFile = false,
+                                Url = vUrl,
+                                IsDirectFile = !vUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase),
                                 DurationSeconds = result.DurationSeconds
                             });
                         }
@@ -154,16 +150,19 @@ public class PornhubExtractor : IVideoExtractor
             if (result.Qualities.Count > 0)
             {
                 result.Qualities = result.Qualities
-                    .OrderByDescending(q => {
+                    .OrderByDescending(q =>
+                    {
                         var m = Regex.Match(q.Resolution, @"(\d+)x(\d+)");
-                        return m.Success ? int.Parse(m.Groups[2].Value) : (int.TryParse(Regex.Match(q.Resolution, @"\d+").Value, out var h) ? h : 0);
+                        if (m.Success && int.TryParse(m.Groups[2].Value, out var rh)) return rh;
+                        var hm = Regex.Match(q.Resolution, @"\d+");
+                        return hm.Success && int.TryParse(hm.Value, out var sh) ? sh : 0;
                     })
+                    .ThenByDescending(q => q.Bandwidth)
                     .ToList();
                 targetMasterUrl = result.Qualities[0].Url;
             }
             else
             {
-                // Fallback: Extract master.m3u8 from mediaDefinitions / flashvars
                 var masterMatch = Regex.Match(html, @"[""']videoUrl[""']\s*:\s*[""']([^""']*master\.m3u8[^""']*)[""']", RegexOptions.IgnoreCase);
                 if (masterMatch.Success)
                 {
@@ -171,31 +170,34 @@ public class PornhubExtractor : IVideoExtractor
                 }
                 else
                 {
-                    var anyVideoMatch = Regex.Match(html, @"[""']videoUrl[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase);
-                    if (anyVideoMatch.Success)
+                    foreach (Match anyVideoMatch in Regex.Matches(html, @"[""']videoUrl[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase))
                     {
-                        targetMasterUrl = anyVideoMatch.Groups[1].Value.Replace("\\/", "/");
+                        string cand = anyVideoMatch.Groups[1].Value.Replace("\\/", "/");
+                        if (!cand.Contains("/video/get_media", StringComparison.OrdinalIgnoreCase) &&
+                            (cand.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || cand.Contains(".mp4", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            targetMasterUrl = cand;
+                            break;
+                        }
                     }
                 }
             }
         }
 
-        if (string.IsNullOrWhiteSpace(targetMasterUrl))
+        if (string.IsNullOrWhiteSpace(targetMasterUrl) || !Uri.TryCreate(targetMasterUrl, UriKind.Absolute, out var masterUri))
         {
             throw new Exception("Could not find a valid video stream in this Pornhub video.");
         }
 
-        // Fetch master playlist content using curl with proper headers
-        var masterUri = new Uri(targetMasterUrl);
         string? masterContent = await M3U8Parser.FetchHtmlWithCurlAsync(targetMasterUrl, masterUri);
         if (string.IsNullOrWhiteSpace(masterContent))
         {
-            // Fallback to negotiation
             try
             {
-                var (c, _, _) = await _parser.FetchContentWithNegotiationAsync(targetMasterUrl);
+                var (c, _, _) = await _parser.FetchContentWithNegotiationAsync(targetMasterUrl, cancellationToken);
                 masterContent = c;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch { }
         }
 
@@ -208,30 +210,30 @@ public class PornhubExtractor : IVideoExtractor
         {
             result.IsMaster = true;
             var parsedSubQualities = M3U8Parser.ParseMasterPlaylistStatic(masterContent, masterUri);
-            if (result.Qualities.Count == 0 && parsedSubQualities.Count > 0)
+            if (parsedSubQualities.Count > 0)
             {
                 result.Qualities = parsedSubQualities;
             }
 
-            // Ensure every quality is marked as HLS stream (never direct MP4 file)
             foreach (var q in result.Qualities)
             {
                 q.IsDirectFile = false;
                 if (result.DurationSeconds > 0) q.DurationSeconds = result.DurationSeconds;
             }
 
-            // Pre-resolve segments from best quality sub-playlist
             string bestSubUrl = parsedSubQualities.Count > 0 ? parsedSubQualities[0].Url : targetMasterUrl;
-            var subUri = new Uri(bestSubUrl);
-            string? subContent = await M3U8Parser.FetchHtmlWithCurlAsync(bestSubUrl, subUri);
-            if (!string.IsNullOrWhiteSpace(subContent))
+            if (Uri.TryCreate(bestSubUrl, UriKind.Absolute, out var subUri))
             {
-                var (segments, duration) = M3U8Parser.ParseMediaPlaylistWithDurationStatic(subContent, subUri);
-                result.SegmentUrls = segments;
-                result.TotalSegments = segments.Count;
-                if (duration > 0 && result.DurationSeconds == 0)
+                string? subContent = await M3U8Parser.FetchHtmlWithCurlAsync(bestSubUrl, subUri);
+                if (!string.IsNullOrWhiteSpace(subContent))
                 {
-                    result.DurationSeconds = duration;
+                    var (segments, duration) = M3U8Parser.ParseMediaPlaylistWithDurationStatic(subContent, subUri);
+                    result.SegmentUrls = segments;
+                    result.TotalSegments = segments.Count;
+                    if (duration > 0 && result.DurationSeconds == 0)
+                    {
+                        result.DurationSeconds = duration;
+                    }
                 }
             }
 
@@ -242,9 +244,6 @@ public class PornhubExtractor : IVideoExtractor
         {
             result.IsMaster = false;
             var (segments, duration) = M3U8Parser.ParseMediaPlaylistWithDurationStatic(masterContent, masterUri);
-            Console.WriteLine($"[Pornhub Extractor] Parsed media playlist: {segments.Count} segments, {duration}s duration from {masterContent.Length} bytes content");
-            if (segments.Count > 0) Console.WriteLine($"[Pornhub Extractor] First segment: {segments[0].Substring(0, Math.Min(120, segments[0].Length))}...");
-            if (segments.Count > 1) Console.WriteLine($"[Pornhub Extractor] Last segment: {segments[segments.Count - 1].Substring(0, Math.Min(120, segments[segments.Count - 1].Length))}...");
             result.SegmentUrls = segments;
             result.TotalSegments = segments.Count;
             if (duration > 0 && result.DurationSeconds == 0)

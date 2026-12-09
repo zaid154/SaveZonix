@@ -1,18 +1,32 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 
-export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
-  const [selectedPlan, setSelectedPlan] = useState('annual');
+export default function UpgradeVipModal({ isOpen, onClose, onSuccess, onOpenAuth, user, appConfig }) {
+  const [selectedPlan, setSelectedPlan] = useState('monthly');
+  const [paymentMode, setPaymentMode] = useState(appConfig?.paymentMode || 'test');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetch('/api/payment/mode')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && data.mode) setPaymentMode(data.mode);
+      })
+      .catch(() => {});
+  }, [isOpen]);
+  const monthlyPrice = Number(appConfig?.vipMonthlyPriceINR) || 99;
+  const annualPrice = Number(appConfig?.vipAnnualPriceINR) || Math.round(monthlyPrice * 12 * 0.8);
+  const lifetimePrice = Number(appConfig?.vipLifetimePriceINR) || 1999;
+  const selectedPlanPrice = selectedPlan === 'monthly'
+    ? monthlyPrice
+    : selectedPlan === 'annual'
+    ? annualPrice
+    : lifetimePrice;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Guest inputs
-  const [guestEmail, setGuestEmail] = useState('');
-  const [guestName, setGuestName] = useState('');
-
-  // Offline license key
-  const [showKeyInput, setShowKeyInput] = useState(false);
-  const [licenseKey, setLicenseKey] = useState('');
+  const [ageAndTermsAccepted, setAgeAndTermsAccepted] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   if (!isOpen) return null;
 
@@ -31,34 +45,38 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
 
   async function handleCheckout() {
     setError('');
+    if (!user) {
+      onClose?.();
+      if (onOpenAuth) onOpenAuth();
+      return;
+    }
+    if (!ageAndTermsAccepted) {
+      setError('Before checkout, please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
+      return;
+    }
     setLoading(true);
 
     try {
-      const email = user?.email || guestEmail.trim();
-      const name = user?.name || guestName.trim() || 'Customer';
-
-      if (!email) {
-        setError('Please enter a valid email address to associate with your subscription.');
-        setLoading(false);
-        return;
-      }
+      const email = user.email;
+      const name = user.name || 'Customer';
 
       const scriptLoaded = await loadRazorpayScript();
       if (!scriptLoaded) {
         throw new Error('Unable to load payment gateway. Check your internet connection.');
       }
 
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_cloud_token') || '';
+      const token = localStorage.getItem('savezonix_token') || '';
       const orderRes = await fetch('/api/payment/create-order', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { 'Authorization': `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
           plan: selectedPlan,
-          email,
-          name
+          ageAndTermsAccepted: true,
+          marketingOptIn: Boolean(marketingOptIn)
         })
       });
 
@@ -86,7 +104,11 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
             setLoading(true);
             const verifyRes = await fetch('/api/payment/verify', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+              },
               body: JSON.stringify({
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
@@ -105,11 +127,9 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
 
             if (verifyData.token) {
               localStorage.setItem('savezonix_token', verifyData.token);
-              localStorage.setItem('savezonix_cloud_token', verifyData.token);
             }
             if (verifyData.user) {
               localStorage.setItem('savezonix_user', JSON.stringify(verifyData.user));
-              localStorage.setItem('savezonix_cloud_user', JSON.stringify(verifyData.user));
             }
 
             setSuccessMsg(`Your ${selectedPlan} VIP subscription is now active! All restrictions have been unlocked.`);
@@ -135,50 +155,6 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
     }
   }
 
-  async function handleRedeemKey(e) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-
-    try {
-      const email = user?.email || guestEmail.trim();
-      if (!email) {
-        setError('Please enter your email to bind the license key to your account.');
-        setLoading(false);
-        return;
-      }
-
-      const token = localStorage.getItem('savezonix_token') || localStorage.getItem('savezonix_cloud_token') || '';
-      const res = await fetch('/api/payment/redeem-license', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        },
-        body: JSON.stringify({ licenseKey, email })
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Invalid or expired key');
-
-      if (data.token) {
-        localStorage.setItem('savezonix_token', data.token);
-        localStorage.setItem('savezonix_cloud_token', data.token);
-      }
-      if (data.user) {
-        localStorage.setItem('savezonix_user', JSON.stringify(data.user));
-        localStorage.setItem('savezonix_cloud_user', JSON.stringify(data.user));
-      }
-
-      setSuccessMsg('License key activated successfully! All VIP capabilities are enabled.');
-      if (onSuccess) onSuccess(data.user);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
   return (
     <div
       style={{
@@ -194,31 +170,37 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
       }}
     >
       <div
+        className="sz-modal-box sz-vip-modal-box"
         style={{
           width: '100%',
           maxWidth: '560px',
           background: '#0d131f',
           border: '1px solid #1e293b',
-          borderRadius: '16px',
-          padding: '28px',
           boxShadow: '0 25px 50px rgba(0, 0, 0, 0.7)',
           position: 'relative',
-          maxHeight: '90vh',
+          maxHeight: '90dvh',
           overflowY: 'auto'
         }}
       >
         {/* Close Button */}
         <button
           onClick={onClose}
+          aria-label="Close modal"
           style={{
             position: 'absolute',
-            top: '18px',
-            right: '18px',
+            top: '12px',
+            right: '12px',
             background: 'transparent',
             border: 'none',
             color: '#64748b',
             fontSize: '18px',
-            cursor: 'pointer'
+            cursor: 'pointer',
+            minWidth: '44px',
+            minHeight: '44px',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '8px'
           }}
         >
           ✕
@@ -284,14 +266,28 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
                   marginBottom: '10px'
                 }}
               >
-                VIP Pro Membership
+                VIP Pro
               </span>
               <h2 style={{ fontSize: '20px', fontWeight: 700, color: '#f8fafc', margin: '0 0 6px 0' }}>
-                Unlock Full Engine Capabilities
+                Upgrade SaveZonix Plan
               </h2>
-              <p style={{ color: '#64748b', fontSize: '12.5px', margin: 0 }}>
-                High-throughput gigabit speed, 4K HDR streams, and unlimited daily downloads.
+              <p style={{ color: '#94a3b8', fontSize: '13px', margin: 0 }}>
+                Higher daily download quotas, up to 4K YouTube resolution, and playlist support.
               </p>
+              {paymentMode !== 'live' && (
+                <div style={{
+                  marginTop: '12px',
+                  padding: '8px 12px',
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  borderRadius: '8px',
+                  color: '#fbbf24',
+                  fontSize: '12.5px',
+                  fontWeight: 700
+                }}>
+                  Demo mode: no real money will be charged.
+                </div>
+              )}
             </div>
 
             {error && (
@@ -301,7 +297,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
             )}
 
             {/* Plan Selector Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', marginBottom: '18px' }}>
+            <div className="vip-plans-grid" style={{ marginBottom: '18px' }}>
               {/* Monthly */}
               <div
                 onClick={() => setSelectedPlan('monthly')}
@@ -317,7 +313,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
               >
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>Monthly</div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#f8fafc', margin: '4px 0 2px 0' }}>
-                  ₹99
+                  ₹{monthlyPrice}
                 </div>
                 <div style={{ fontSize: '10.5px', color: '#64748b' }}>30 Days</div>
               </div>
@@ -355,9 +351,9 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>Annual</div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#f8fafc', margin: '4px 0 2px 0' }}>
-                  ₹799
+                  ₹{annualPrice}
                 </div>
-                <div style={{ fontSize: '10.5px', color: '#38bdf8' }}>Save ₹389</div>
+                <div style={{ fontSize: '10.5px', color: '#38bdf8' }}>Save ₹{Math.max(0, (monthlyPrice * 12) - annualPrice)}</div>
               </div>
 
               {/* Lifetime */}
@@ -393,7 +389,7 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#94a3b8', fontWeight: 600 }}>Lifetime</div>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: '#f8fafc', margin: '4px 0 2px 0' }}>
-                  ₹1,999
+                  ₹{lifetimePrice}
                 </div>
                 <div style={{ fontSize: '10.5px', color: '#fbbf24' }}>One-Time</div>
               </div>
@@ -401,111 +397,101 @@ export default function UpgradeVipModal({ isOpen, onClose, onSuccess, user }) {
 
             {/* Feature Checklist */}
             <div style={{ background: '#060a12', border: '1px solid #1a2333', borderRadius: '10px', padding: '14px', marginBottom: '18px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12px', color: '#94a3b8' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <div className="vip-checklist-grid">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>Uncapped Gigabit Speeds</span>
+                  <span>Higher daily quota (fair-use limits apply)</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>4K / 8K HDR Stream Extraction</span>
+                  <span>Up to 4K YouTube video quality</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>Unlimited Daily Downloads</span>
+                  <span>Priority stream resolution</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span style={{ color: '#10b981', fontWeight: 700 }}>✓</span>
-                  <span>128-Thread Direct Tunneling</span>
+                  <span>Up to 320kbps MP3 &amp; YouTube playlists</span>
                 </div>
               </div>
             </div>
 
-            {/* User Details Input if Guest */}
-            {!user && (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '16px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', color: '#94a3b8', marginBottom: '4px' }}>
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    value={guestEmail}
-                    onChange={(e) => setGuestEmail(e.target.value)}
-                    placeholder="user@example.com"
-                    style={{ width: '100%', padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                  />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '11.5px', color: '#94a3b8', marginBottom: '4px' }}>
-                    Full Name (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={guestName}
-                    onChange={(e) => setGuestName(e.target.value)}
-                    placeholder="Your Name"
-                    style={{ width: '100%', padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Action Buttons */}
-            <button
-              onClick={handleCheckout}
-              disabled={loading}
-              style={{
-                width: '100%',
-                padding: '12px',
-                background: '#2563eb',
-                border: 'none',
-                borderRadius: '8px',
-                color: '#ffffff',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: 'pointer',
+            {/* Require authenticated sign-in before checkout */}
+            {!user ? (
+              <div style={{
+                background: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.25)',
+                borderRadius: '10px',
+                padding: '14px',
+                textAlign: 'center',
                 marginBottom: '12px'
-              }}
-            >
-              {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlan === 'monthly' ? '99' : selectedPlan === 'annual' ? '799' : '1,999'})`}
-            </button>
-
-            {/* License Key Redemption Toggle */}
-            <div style={{ textAlign: 'center' }}>
-              <button
-                type="button"
-                onClick={() => setShowKeyInput(!showKeyInput)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#64748b',
-                  fontSize: '11.5px',
-                  textDecoration: 'underline',
-                  cursor: 'pointer'
-                }}
-              >
-                {showKeyInput ? 'Hide license redemption' : 'Have an offline license key? Redeem here'}
-              </button>
-            </div>
-
-            {showKeyInput && (
-              <form onSubmit={handleRedeemKey} style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
-                <input
-                  type="text"
-                  value={licenseKey}
-                  onChange={(e) => setLicenseKey(e.target.value)}
-                  placeholder="SZ-VIP-..."
-                  style={{ flex: 1, padding: '8px 10px', background: '#060a12', border: '1px solid #1e293b', borderRadius: '6px', color: '#f8fafc', fontSize: '12px' }}
-                />
+              }}>
+                <p style={{ color: '#e2e8f0', fontSize: '12.5px', margin: '0 0 10px 0' }}>
+                  Please sign in to your SaveZonix account before purchasing or upgrading a subscription.
+                </p>
                 <button
-                  type="submit"
-                  disabled={loading}
-                  style={{ padding: '8px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: '6px', color: '#f8fafc', fontSize: '12px', cursor: 'pointer' }}
+                  type="button"
+                  onClick={() => { onClose?.(); if (onOpenAuth) onOpenAuth(); }}
+                  style={{
+                    width: '100%',
+                    padding: '11px',
+                    background: '#0284c7',
+                    border: 'none',
+                    borderRadius: '8px',
+                    color: '#ffffff',
+                    fontSize: '13.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
                 >
-                  Activate
+                  Sign In / Create Account to Continue
                 </button>
-              </form>
+              </div>
+            ) : (
+              <>
+                {/* Consent & Age Checkboxes (DPDP compliance - unchecked by default) */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#e2e8f0', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={ageAndTermsAccepted}
+                      onChange={(e) => setAgeAndTermsAccepted(e.target.checked)}
+                      style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                    />
+                    <span>I confirm I am 18+ and agree to the Terms / Refund / Privacy Policy (required).</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: '#94a3b8', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      style={{ marginTop: '2px', accentColor: '#2563eb' }}
+                    />
+                    <span>I want to receive product updates and offer alerts via email (optional).</span>
+                  </label>
+                </div>
+
+                {/* Action Button */}
+                <button
+                  onClick={handleCheckout}
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    background: '#2563eb',
+                    border: 'none',
+                    borderRadius: '8px',
+                    color: '#ffffff',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    marginBottom: '6px'
+                  }}
+                >
+                  {loading ? 'Processing...' : `Pay via UPI / Card (₹${selectedPlanPrice.toLocaleString('en-IN')})`}
+                </button>
+              </>
             )}
           </>
         )}

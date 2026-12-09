@@ -19,6 +19,7 @@ Write-Host "Master Asset: $masterLogo"
 Add-Type -AssemblyName System.Drawing
 
 $masterBmp = [System.Drawing.Bitmap]::FromFile($masterLogo)
+try {
 
 # Helper function to resize and save as PNG
 function Save-ResizedPng {
@@ -173,11 +174,17 @@ if (Test-Path "$rootDir\SaveZonix-Web\client\dist") {
     Copy-Item "$rootDir\SaveZonix-Web\client\public\favicon.ico" "$rootDir\SaveZonix-Web\client\dist\favicon.ico" -Force -ErrorAction SilentlyContinue
 }
 
-Write-Host "`n[3/5] Updating Chrome Extension Assets..." -ForegroundColor Yellow
+Write-Host "`n[3/5] Updating Chrome Extension Assets & Zip..." -ForegroundColor Yellow
 Save-ResizedPng -SourceBmp $masterBmp -Width 512 -Height 512 -DestPath "$rootDir\SaveZonix-App\Extension\assets\logo.png"
 Save-ResizedPng -SourceBmp $masterBmp -Width 16 -Height 16 -DestPath "$rootDir\SaveZonix-App\Extension\icons\icon16.png"
 Save-ResizedPng -SourceBmp $masterBmp -Width 48 -Height 48 -DestPath "$rootDir\SaveZonix-App\Extension\icons\icon48.png"
 Save-ResizedPng -SourceBmp $masterBmp -Width 128 -Height 128 -DestPath "$rootDir\SaveZonix-App\Extension\icons\icon128.png"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$extZip = "$rootDir\SaveZonix-App\wwwroot\SaveZonix-Extension.zip"
+$tempZip = Join-Path $env:TEMP ("sz_ext_" + [guid]::NewGuid().ToString("N") + ".zip")
+[System.IO.Compression.ZipFile]::CreateFromDirectory("$rootDir\SaveZonix-App\Extension", $tempZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+Move-Item -Path $tempZip -Destination $extZip -Force
+Write-Host " -> Rebuilt Extension archive: $extZip" -ForegroundColor Green
 
 Write-Host "`n[4/5] Updating Pre-compiled Output Caches & Installed App..." -ForegroundColor Yellow
 $extraTargets = @(
@@ -233,7 +240,9 @@ try {
     Write-Host " -> Notice: Shortcut update skipped ($($_.Message))" -ForegroundColor DarkGray
 }
 
-$masterBmp.Dispose()
+} finally {
+    if ($masterBmp) { $masterBmp.Dispose() }
+}
 
 Write-Host "`n==========================================================" -ForegroundColor Cyan
 Write-Host "  SUCCESS! Brand Assets Synchronized Across All Targets!" -ForegroundColor Cyan

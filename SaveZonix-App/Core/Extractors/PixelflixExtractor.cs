@@ -18,13 +18,18 @@ public class PixelflixExtractor : IVideoExtractor
 
     public bool CanHandle(Uri uri)
     {
-        return uri.Host.Contains("pixelflix.cc", StringComparison.OrdinalIgnoreCase) ||
-               uri.Host.Contains("pixelflix", StringComparison.OrdinalIgnoreCase);
+        if (uri == null) return false;
+        return uri.Host.Equals("pixelflix.cc", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.EndsWith(".pixelflix.cc", StringComparison.OrdinalIgnoreCase);
     }
 
-    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
-        var targetUri = new Uri(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var targetUri))
+        {
+            throw new InvalidOperationException("Invalid Pixelflix URL.");
+        }
+
         var result = new StreamAnalysisResult
         {
             Title = "Pixelflix Video Stream",
@@ -33,13 +38,15 @@ public class PixelflixExtractor : IVideoExtractor
 
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            using var req = new HttpRequestMessage(HttpMethod.Get, targetUri);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
             req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
             req.Headers.TryAddWithoutValidation("Referer", "https://pixelflix.cc/");
 
-            using var resp = await _httpClient.SendAsync(req);
-            string html = resp.IsSuccessStatusCode ? await resp.Content.ReadAsStringAsync() : string.Empty;
+            using var pageCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            pageCts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var resp = await _httpClient.SendAsync(req, pageCts.Token);
+            string html = resp.IsSuccessStatusCode ? await resp.Content.ReadAsStringAsync(pageCts.Token) : string.Empty;
 
             // 1. Extract Title
             string rawTitle = "Pixelflix Video Stream";
@@ -57,10 +64,9 @@ public class PixelflixExtractor : IVideoExtractor
                 }
             }
 
-            // Smart Season & Episode formatting (e.g. "My Girlfriend is an Alien - S02E01")
             result.Title = MediaHelper.FormatEpisodeTitle(rawTitle, url);
 
-            // 2. Extract Thumbnail (from TMDB poster or HTML meta)
+            // 2. Extract Thumbnail
             var thumbMatch = Regex.Match(html, @"(https:\/\/image\.tmdb\.org\/t\/p\/[^\s""'<>]+?\.(?:jpg|png|webp))", RegexOptions.IgnoreCase);
             if (thumbMatch.Success)
             {
@@ -75,15 +81,14 @@ public class PixelflixExtractor : IVideoExtractor
                 }
             }
 
-            // 3. ReelsDownload API Stream Resolver for TV & Movies (e.g. /watch/tv/92779?season=2&episode=1 or /watch/movie/926172)
+            // 3. Embed stream resolver for TV & Movies
             var pfMatch = Regex.Match(url, @"pixelflix\.cc/(?:watch|title)/(tv|movie)/(\d+)", RegexOptions.IgnoreCase);
             if (pfMatch.Success)
             {
-                string type = pfMatch.Groups[1].Value.ToLower();
+                string type = pfMatch.Groups[1].Value.ToLowerInvariant();
                 string tmdbId = pfMatch.Groups[2].Value;
 
-                var uriObj = new Uri(url);
-                var queryParams = System.Web.HttpUtility.ParseQueryString(uriObj.Query);
+                var queryParams = System.Web.HttpUtility.ParseQueryString(targetUri.Query);
                 string season = queryParams["season"] ?? queryParams["s"] ?? "1";
                 string episode = queryParams["episode"] ?? queryParams["ep"] ?? queryParams["e"] ?? "1";
 
@@ -95,8 +100,6 @@ public class PixelflixExtractor : IVideoExtractor
                     result.Description = $"Season {sNum}, Episode {eNum}";
                 }
 
-                // For movies: Never pass season/episode (it invalidates the lookup on providers).
-                // CinemaOS extract is the fastest and most reliable provider returning adaptive DASH & MP4.
                 var extractApis = type == "tv"
                     ? new[]
                     {
@@ -113,12 +116,17 @@ public class PixelflixExtractor : IVideoExtractor
                         $"https://embed.reelsdownload.online/api/rive-extract?type=movie&tmdb_id={tmdbId}"
                     };
 
-                string referer = type == "tv"
-                    ? $"https://embed.reelsdownload.online/player/{tmdbId}/{sNum}/{eNum}?key=k_5661ac637169a1733857dc50"
-                    : $"https://embed.reelsdownload.online/player/{tmdbId}?key=k_5661ac637169a1733857dc50";
+                string? embedKey = Environment.GetEnvironmentVariable("REELSDOWNLOAD_EMBED_KEY");
+                string refererBase = type == "tv"
+                    ? $"https://embed.reelsdownload.online/player/{tmdbId}/{sNum}/{eNum}"
+                    : $"https://embed.reelsdownload.online/player/{tmdbId}";
+                string referer = !string.IsNullOrWhiteSpace(embedKey)
+                    ? $"{refererBase}?key={Uri.EscapeDataString(embedKey)}"
+                    : refererBase;
 
                 foreach (var api in extractApis)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
                         using var apiReq = new HttpRequestMessage(HttpMethod.Get, api);
@@ -126,14 +134,14 @@ public class PixelflixExtractor : IVideoExtractor
                         apiReq.Headers.TryAddWithoutValidation("Origin", "https://embed.reelsdownload.online");
                         apiReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
 
-                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        cts.CancelAfter(TimeSpan.FromSeconds(8));
                         using var apiRes = await _httpClient.SendAsync(apiReq, cts.Token);
                         if (apiRes.IsSuccessStatusCode)
                         {
-                            var jsonContent = await apiRes.Content.ReadAsStringAsync();
+                            var jsonContent = await apiRes.Content.ReadAsStringAsync(cts.Token);
                             if (string.IsNullOrWhiteSpace(jsonContent)) continue;
 
-                            // Providers stream newline-delimited JSON objects
                             var lines = jsonContent.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                             var extractedStreams = new List<(string url, string quality, string type, string label)>();
 
@@ -174,7 +182,6 @@ public class PixelflixExtractor : IVideoExtractor
 
                             if (extractedStreams.Count > 0)
                             {
-                                // Prefer DASH streams (resilient CloudFront CDN, zero rate-limiting)
                                 var dashStream = extractedStreams.FirstOrDefault(s => s.type.Equals("dash", StringComparison.OrdinalIgnoreCase) || s.url.Contains(".mpd", StringComparison.OrdinalIgnoreCase));
                                 var mp4Streams = extractedStreams.Where(s => s.url.Contains(".mp4", StringComparison.OrdinalIgnoreCase)).ToList();
                                 var hlsStreams = extractedStreams.Where(s => s.url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -184,24 +191,10 @@ public class PixelflixExtractor : IVideoExtractor
                                     result.IsDirectMediaFile = false;
                                     result.Qualities.Add(new StreamQuality
                                     {
-                                        Resolution = "1080p Full HD (Adaptive Stream)",
+                                        Resolution = "Adaptive Stream (DASH)",
                                         Url = dashStream.url,
                                         IsDirectFile = false,
                                         Bandwidth = 4500000
-                                    });
-                                    result.Qualities.Add(new StreamQuality
-                                    {
-                                        Resolution = "720p HD (Adaptive Stream)",
-                                        Url = dashStream.url,
-                                        IsDirectFile = false,
-                                        Bandwidth = 2500000
-                                    });
-                                    result.Qualities.Add(new StreamQuality
-                                    {
-                                        Resolution = "480p SD (Adaptive Stream)",
-                                        Url = dashStream.url,
-                                        IsDirectFile = false,
-                                        Bandwidth = 1200000
                                     });
                                 }
 
@@ -244,6 +237,7 @@ public class PixelflixExtractor : IVideoExtractor
                             }
                         }
                     }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                     catch { }
                 }
             }
@@ -252,7 +246,7 @@ public class PixelflixExtractor : IVideoExtractor
             var m3u8Match = Regex.Match(html, @"[""'](https?://[^""']+\.m3u8[^""']*)[""']", RegexOptions.IgnoreCase);
             if (m3u8Match.Success)
             {
-                string streamUrl = m3u8Match.Groups[1].Value;
+                string streamUrl = UnescapeMatchedUrl(m3u8Match.Groups[1].Value);
                 result.Qualities.Add(new StreamQuality
                 {
                     Resolution = "1080p FHD (HLS)",
@@ -266,7 +260,7 @@ public class PixelflixExtractor : IVideoExtractor
             var mp4Match = Regex.Match(html, @"[""'](https?://[^""']+\.mp4[^""']*)[""']", RegexOptions.IgnoreCase);
             if (mp4Match.Success)
             {
-                string streamUrl = mp4Match.Groups[1].Value;
+                string streamUrl = UnescapeMatchedUrl(mp4Match.Groups[1].Value);
                 result.IsDirectMediaFile = true;
                 result.Qualities.Add(new StreamQuality
                 {
@@ -278,18 +272,13 @@ public class PixelflixExtractor : IVideoExtractor
                 return result;
             }
 
-            // Pixelflix often embeds player iframes or uses Next.js/client-side encrypted streams.
-            // When direct static stream isn't in raw HTML, signal browser context requirement.
             result.RequiresBrowserContext = true;
-            result.StatusMessage = "Pixelflix loads streams via client-side player tokens. Play the video in browser or use the SaveZonix Extension.";
-            result.Qualities.Add(new StreamQuality
-            {
-                Resolution = "1080p FHD (Browser Context)",
-                Url = url,
-                IsDirectFile = false,
-                Bandwidth = 4500000
-            });
+            result.StatusMessage = "Pixelflix loads streams via client-side player tokens. Play the video in browser and use the SaveZonix Extension.";
             return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -299,4 +288,11 @@ public class PixelflixExtractor : IVideoExtractor
             return result;
         }
     }
+
+    private static string UnescapeMatchedUrl(string raw) =>
+        System.Net.WebUtility.HtmlDecode(raw)
+            .Replace("\\/", "/")
+            .Replace("\\u0026", "&", StringComparison.OrdinalIgnoreCase)
+            .Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase)
+            .Trim();
 }

@@ -47,8 +47,11 @@
                 } catch { }
             }
 
-            if (typeof root.extractPageMetadata === 'function') {
-                const meta = root.extractPageMetadata();
+            const metaFn = (typeof root.extractPageMetadata === 'function')
+                ? root.extractPageMetadata
+                : (root.MetadataExtractor && typeof root.MetadataExtractor.extract === 'function' ? root.MetadataExtractor.extract : null);
+            if (metaFn) {
+                const meta = metaFn();
                 const thumb = playerThumb || (typeof root.extractBestThumbnail === 'function' ? root.extractBestThumbnail(document.querySelector('video')) : '');
                 return {
                     platform: meta.platform || 'Stream',

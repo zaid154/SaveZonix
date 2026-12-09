@@ -72,13 +72,13 @@ public class CoreTests
     }
 
     [Fact]
-    public void ConcurrencyBounds_NeverExceedsSixteen()
+    public void ConcurrencyBounds_RespectsStrictAndOpenCdnLimits()
     {
-        // 16 is the approved maximum concurrency cap to prevent CDN rate limiting
-        const int maxAllowed = 16;
-        int requestedHigh = 128;
-        int clamped = Math.Clamp(requestedHigh, 2, maxAllowed);
-        Assert.Equal(16, clamped);
+        using var downloader = new Zonix.Core.ParallelDownloader();
+        Assert.Equal(24, downloader.GetOptimizedConcurrency("https://cdn.pornhub.com/video/1080p.mp4", 128));
+        Assert.Equal(128, downloader.GetOptimizedConcurrency("https://cdn.example.com/media/1080p.mp4", 128));
+        Assert.Equal(256, downloader.GetOptimizedConcurrency("https://cdn.example.com/media/1080p.mp4", 512));
+        Assert.Equal(1, downloader.GetOptimizedConcurrency(null, 0));
     }
 
     [Theory]

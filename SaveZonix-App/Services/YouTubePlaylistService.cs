@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Caching.Memory;
 using SaveZonix.Models;
 using YoutubeExplode;
 using YoutubeExplode.Common;
@@ -10,21 +11,32 @@ namespace SaveZonix.Services;
 
 public class YouTubePlaylistService : IYouTubePlaylistService
 {
-    private static readonly HttpClient _sharedHttpClient = new(new SocketsHttpHandler
-    {
-        AutomaticDecompression = System.Net.DecompressionMethods.All,
-        MaxConnectionsPerServer = 100,
-        EnableMultipleHttp2Connections = true,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
-        ConnectTimeout = TimeSpan.FromSeconds(15)
-    })
-    {
-        Timeout = TimeSpan.FromMinutes(10)
-    };
-
     private readonly YoutubeClient _youtubeClient = Zonix.Core.YouTubeClientFactory.SharedClient;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime CachedAt, PlaylistInfoResult Result)> _cache = new();
+    private readonly IMemoryCache _cache;
+    private readonly object _cacheLock = new();
+
+    public YouTubePlaylistService(IMemoryCache? memoryCache = null)
+    {
+        _cache = memoryCache ?? new MemoryCache(new MemoryCacheOptions
+        {
+            SizeLimit = 250
+        });
+    }
+
+    private static string CacheKey(string playlistId) => $"ytpl:{playlistId}";
+    private static string QueueKey(string key) => $"ytq:{key}";
+
+    private void StorePlaylistCache(string playlistId, PlaylistInfoResult result)
+    {
+        _cache.Set(CacheKey(playlistId), result, new MemoryCacheEntryOptions
+        {
+            Size = 1,
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15)
+        });
+    }
+
+    private bool TryGetPlaylistCache(string playlistId, out PlaylistInfoResult? cached) =>
+        _cache.TryGetValue(CacheKey(playlistId), out cached);
 
     public string? ExtractPlaylistId(string urlOrId)
     {
@@ -91,16 +103,27 @@ public class YouTubePlaylistService : IYouTubePlaylistService
         int skipCount = (offset.HasValue && offset.Value > 0) ? offset.Value : 0;
 
         // Check 15-minute memory cache for instant response if cached has enough items
-        if (!loadAll && _cache.TryGetValue(playlistId, out var cached) && (DateTime.UtcNow - cached.CachedAt).TotalMinutes < 15)
+        if (!loadAll && TryGetPlaylistCache(playlistId, out var full) && full != null)
         {
-            var full = cached.Result;
-            long needed = (long)skipCount + targetLimit;
-            if (full.Videos != null && full.Videos.Count > 0 && (full.Videos.Count >= needed || (!full.HasMore && full.Videos.Count > skipCount)))
+            List<PlaylistVideoDto> snapshot;
+            int totalKnown;
+            bool fullHasMore;
+            lock (_cacheLock)
             {
-                var pagedVideos = full.Videos.Skip(skipCount).Take(targetLimit).ToList();
+                snapshot = full.Videos?.ToList() ?? new List<PlaylistVideoDto>();
+                totalKnown = full.TotalKnownVideos > 0 ? full.TotalKnownVideos : snapshot.Count;
+                fullHasMore = full.HasMore;
+            }
+
+            long needed = (long)skipCount + targetLimit;
+            if (snapshot.Count > 0 && (snapshot.Count >= needed || (!fullHasMore && snapshot.Count > skipCount)))
+            {
+                var pagedVideos = snapshot.Skip(skipCount).Take(targetLimit).ToList();
                 if (pagedVideos.Count > 0)
                 {
-                    bool moreAvailable = (skipCount + pagedVideos.Count) < full.Videos.Count || full.HasMore;
+                    bool moreAvailable = (skipCount + pagedVideos.Count) < snapshot.Count || fullHasMore;
+                    long sliceSec = pagedVideos.Sum(v => (long)v.DurationSeconds);
+                    var sliceTs = TimeSpan.FromSeconds(sliceSec);
                     return new PlaylistInfoResult
                     {
                         Success = true,
@@ -111,41 +134,39 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                         ThumbnailUrl = full.ThumbnailUrl,
                         Description = full.Description,
                         VideoCount = pagedVideos.Count,
-                        TotalKnownVideos = full.TotalKnownVideos > 0 ? full.TotalKnownVideos : full.Videos.Count,
+                        TotalKnownVideos = totalKnown,
                         HasMore = moreAvailable,
                         IsMix = isMix,
-                        FormattedTotalDuration = full.FormattedTotalDuration,
+                        FormattedTotalDuration = sliceTs.TotalHours >= 1 ? $"{(int)sliceTs.TotalHours}h {sliceTs.Minutes}m" : $"{sliceTs.Minutes}m {sliceTs.Seconds}s",
                         Videos = pagedVideos
                     };
                 }
             }
         }
 
-        // Dynamic Seed-Chaining: When loading more items for a Mix and offset >= cached count,
-        // use the last video ID to construct a new Mix seed and fetch fresh recommendations
+        // Dynamic Seed-Chaining: When loading more items for a Mix and offset >= cached count
         if (isMix && !string.IsNullOrWhiteSpace(lastVideoId) && skipCount > 0)
         {
-            // Build existing ID set for deduplication from cache
             var existingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (_cache.TryGetValue(playlistId, out var existingCache))
+            if (TryGetPlaylistCache(playlistId, out var existingCache) && existingCache?.Videos != null)
             {
-                foreach (var v in existingCache.Result.Videos)
-                    existingIds.Add(v.VideoId);
+                lock (_cacheLock)
+                {
+                    foreach (var v in existingCache.Videos)
+                        existingIds.Add(v.VideoId);
+                }
             }
 
             try
             {
-                // Construct a new Mix playlist ID seeded from the last video
                 var seedMixId = $"RD{lastVideoId}";
                 var seedVideos = new List<PlaylistVideoDto>();
-                int seedIdx = 0;
 
                 await foreach (var video in _youtubeClient.Playlists.GetVideosAsync(seedMixId, cancellationToken))
                 {
                     if (existingIds.Contains(video.Id.Value))
-                        continue; // Skip duplicates
+                        continue;
 
-                    seedIdx++;
                     if (seedVideos.Count >= targetLimit)
                         break;
 
@@ -158,16 +179,37 @@ public class YouTubePlaylistService : IYouTubePlaylistService
 
                 if (seedVideos.Count > 0)
                 {
-                    // Merge into cache
-                    if (_cache.TryGetValue(playlistId, out var prevCache))
+                    string resTitle = "YouTube Mix";
+                    string resAuthor = "YouTube";
+                    int resTotalKnown = skipCount + seedVideos.Count;
+
+                    lock (_cacheLock)
                     {
-                        var merged = new List<PlaylistVideoDto>(prevCache.Result.Videos);
-                        merged.AddRange(seedVideos);
-                        prevCache.Result.Videos = merged;
-                        prevCache.Result.VideoCount = merged.Count;
-                        prevCache.Result.TotalKnownVideos = merged.Count;
-                        prevCache.Result.HasMore = seedVideos.Count >= targetLimit;
-                        _cache[playlistId] = (DateTime.UtcNow, prevCache.Result);
+                        if (TryGetPlaylistCache(playlistId, out var prevCache) && prevCache != null)
+                        {
+                            var merged = new List<PlaylistVideoDto>(prevCache.Videos ?? new List<PlaylistVideoDto>());
+                            merged.AddRange(seedVideos);
+                            var updated = new PlaylistInfoResult
+                            {
+                                Success = prevCache.Success,
+                                Id = prevCache.Id,
+                                Title = prevCache.Title,
+                                Author = prevCache.Author,
+                                AuthorUrl = prevCache.AuthorUrl,
+                                ThumbnailUrl = prevCache.ThumbnailUrl,
+                                Description = prevCache.Description,
+                                VideoCount = merged.Count,
+                                TotalKnownVideos = merged.Count,
+                                HasMore = seedVideos.Count >= targetLimit,
+                                IsMix = prevCache.IsMix,
+                                FormattedTotalDuration = prevCache.FormattedTotalDuration,
+                                Videos = merged
+                            };
+                            StorePlaylistCache(playlistId, updated);
+                            resTitle = updated.Title;
+                            resAuthor = updated.Author;
+                            resTotalKnown = merged.Count;
+                        }
                     }
 
                     long totalSec = seedVideos.Sum(v => (long)v.DurationSeconds);
@@ -177,11 +219,11 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     {
                         Success = true,
                         Id = playlistId,
-                        Title = _cache.TryGetValue(playlistId, out var c) ? c.Result.Title : "YouTube Mix",
-                        Author = _cache.TryGetValue(playlistId, out var c2) ? c2.Result.Author : "YouTube",
+                        Title = resTitle,
+                        Author = resAuthor,
                         ThumbnailUrl = seedVideos.FirstOrDefault()?.ThumbnailUrl ?? "",
                         VideoCount = seedVideos.Count,
-                        TotalKnownVideos = (_cache.TryGetValue(playlistId, out var c3) ? c3.Result.Videos.Count : skipCount + seedVideos.Count),
+                        TotalKnownVideos = resTotalKnown,
                         HasMore = seedVideos.Count > 0 && (skipCount + seedVideos.Count < 400),
                         IsMix = true,
                         FormattedTotalDuration = ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}h {ts.Minutes}m" : $"{ts.Minutes}m {ts.Seconds}s",
@@ -263,10 +305,10 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                 totalSeconds += seedVideoDto.DurationSeconds;
             }
 
-            int streamIndex = 0;
+            int streamIndex = (seedVideoDto != null && skipCount > 0) ? 1 : 0;
             await foreach (var video in _youtubeClient.Playlists.GetVideosAsync(playlist.Id, cancellationToken))
             {
-                // Skip seed video if YouTube includes it in the recommendations to avoid duplicate
+                // Skip seed video duplicate when included as #01
                 if (seedVideoDto != null && video.Id.Value == seedVideoDto.VideoId)
                 {
                     continue;
@@ -287,9 +329,10 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     break;
                 }
 
+                int absoluteIndex = skipCount + videos.Count + 1;
                 try
                 {
-                    var dto = CreateVideoDto(video, videos.Count + 1);
+                    var dto = CreateVideoDto(video, absoluteIndex);
                     totalSeconds += dto.DurationSeconds;
                     videos.Add(dto);
                 }
@@ -298,7 +341,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                     videos.Add(new PlaylistVideoDto
                     {
                         VideoId = video.Id.Value,
-                        Index = videos.Count + 1,
+                        Index = absoluteIndex,
                         Title = video.Title ?? "Unavailable Video",
                         Author = video.Author?.ChannelTitle ?? "Unknown",
                         DurationSeconds = 0,
@@ -320,25 +363,41 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                 ? $"{(int)ts.TotalHours}h {ts.Minutes}m"
                 : $"{ts.Minutes}m {ts.Seconds}s";
 
-            // Update or merge into cache
-            if (_cache.TryGetValue(playlistId, out var cachedEntry))
+            lock (_cacheLock)
             {
-                var existingSet = new HashSet<string>(cachedEntry.Result.Videos.Select(v => v.VideoId));
-                foreach (var v in videos)
+                if (TryGetPlaylistCache(playlistId, out var cachedEntry) && cachedEntry != null)
                 {
-                    if (existingSet.Add(v.VideoId))
+                    var mergedList = new List<PlaylistVideoDto>(cachedEntry.Videos ?? new List<PlaylistVideoDto>());
+                    var existingSet = new HashSet<string>(mergedList.Select(v => v.VideoId), StringComparer.OrdinalIgnoreCase);
+                    foreach (var v in videos)
                     {
-                        cachedEntry.Result.Videos.Add(v);
+                        if (existingSet.Add(v.VideoId))
+                        {
+                            mergedList.Add(v);
+                        }
                     }
+                    var updated = new PlaylistInfoResult
+                    {
+                        Success = cachedEntry.Success,
+                        Id = cachedEntry.Id,
+                        Title = cachedEntry.Title,
+                        Author = cachedEntry.Author,
+                        AuthorUrl = cachedEntry.AuthorUrl,
+                        ThumbnailUrl = cachedEntry.ThumbnailUrl,
+                        Description = cachedEntry.Description,
+                        VideoCount = mergedList.Count,
+                        TotalKnownVideos = hasMore ? (isMix ? 400 : (mergedList.Count + 50)) : mergedList.Count,
+                        HasMore = hasMore,
+                        IsMix = cachedEntry.IsMix,
+                        FormattedTotalDuration = cachedEntry.FormattedTotalDuration,
+                        Videos = mergedList
+                    };
+                    StorePlaylistCache(playlistId, updated);
                 }
-                cachedEntry.Result.VideoCount = cachedEntry.Result.Videos.Count;
-                cachedEntry.Result.TotalKnownVideos = hasMore ? (isMix ? 400 : (cachedEntry.Result.Videos.Count + 50)) : cachedEntry.Result.Videos.Count;
-                cachedEntry.Result.HasMore = hasMore;
-                _cache[playlistId] = (DateTime.UtcNow, cachedEntry.Result);
-            }
-            else if (skipCount == 0)
-            {
-                _cache[playlistId] = (DateTime.UtcNow, result);
+                else if (skipCount == 0)
+                {
+                    StorePlaylistCache(playlistId, result);
+                }
             }
 
             return result;
@@ -392,8 +451,6 @@ public class YouTubePlaylistService : IYouTubePlaylistService
 
         return resolutions;
     }
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, PlaylistInfoResult> _importedQueues = new();
 
     public string SaveImportedQueue(ImportTabQueueRequest request)
     {
@@ -452,13 +509,16 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             Videos = videos
         };
 
-        _importedQueues[key] = result;
+        _cache.Set(QueueKey(key), result, new MemoryCacheEntryOptions
+        {
+            Size = 1,
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1)
+        });
 
-        // Also cache under playlistId so loading by URL also returns this exact queue!
         var playlistId = ExtractPlaylistId(request.Url ?? string.Empty);
         if (!string.IsNullOrWhiteSpace(playlistId))
         {
-            _cache[playlistId] = (DateTime.UtcNow, result);
+            StorePlaylistCache(playlistId, result);
         }
 
         return key;
@@ -468,15 +528,14 @@ public class YouTubePlaylistService : IYouTubePlaylistService
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
 
-        if (_importedQueues.TryGetValue(key, out var res))
+        if (_cache.TryGetValue(QueueKey(key), out PlaylistInfoResult? res) && res != null)
         {
             return res;
         }
 
-        // Check cache as well
-        if (_cache.TryGetValue(key, out var cached))
+        if (TryGetPlaylistCache(key, out var cached) && cached != null)
         {
-            return cached.Result;
+            return cached;
         }
 
         return null;

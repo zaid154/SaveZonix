@@ -44,6 +44,17 @@
     DateTime ToIndiaTime(DateTime dt) => dt == DateTime.MinValue || dt == DateTime.MaxValue ? dt : TimeZoneInfo.ConvertTimeFromUtc(dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime(), indiaTz);
     string FormatIndianTime(DateTime dt, bool withSeconds = false) => ToIndiaTime(dt).ToString(withSeconds ? "hh:mm:ss tt" : "hh:mm tt", System.Globalization.CultureInfo.InvariantCulture);
     string FormatIndianDate(DateTime dt) => ToIndiaTime(dt).ToString("MMM dd, yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+    string SafeHttpUrl(string? raw, string fallback = "#")
+    {
+        if (!string.IsNullOrWhiteSpace(raw) &&
+            Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var u) &&
+            (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps))
+        {
+            return u.AbsoluteUri;
+        }
+        return fallback;
+    }
 }
 
 <div class="account-page">
@@ -205,22 +216,22 @@
                                 <tr class="table-row-item history-pl-group-row" data-job-id="@(entry.JobId ?? "")" data-group-key="@entry.GroupKey">
                                     <td class="col-media">
                                         <div class="media-thumb-container pl-thumb-container">
-                                            @if (!string.IsNullOrEmpty(entry.ThumbnailUrl))
-                                            {
-                                                <img src="@entry.ThumbnailUrl" alt="Thumb" class="table-thumb" loading="lazy" onerror="this.onerror=null; this.parentElement.innerHTML='<div class=\'table-thumb-fallback\'><svg width=\'20\' height=\'20\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'2\'><path d=\'M23 7l-7 5 7 5V7z\'/><rect x=\'1\' y=\'5\' width=\'15\' height=\'14\' rx=\'2\' ry=\'2\'/></svg></div>';" />
+                                            @{
+                                                var safeGroupThumb = SafeHttpUrl(entry.ThumbnailUrl, "");
                                             }
-                                            else
+                                            @if (!string.IsNullOrEmpty(safeGroupThumb))
                                             {
-                                                <div class="table-thumb-fallback">
-                                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-                                                </div>
+                                                <img src="@safeGroupThumb" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
                                             }
+                                            <div class="table-thumb-fallback" style="@(string.IsNullOrEmpty(safeGroupThumb) ? "" : "display:none;")">
+                                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                                            </div>
                                             <span class="pl-thumb-badge">@entry.TotalVideos</span>
                                         </div>
                                     </td>
                                     <td class="col-title">
                                         <div class="title-cell-wrap">
-                                            <div class="table-main-title pl-main-title" onclick="togglePlaylistHistoryAccordion('@entry.GroupKey')" style="cursor: pointer;" title="@entry.Title">
+                                            <div class="table-main-title pl-main-title js-toggle-pl-accordion" data-group-key="@entry.GroupKey" style="cursor: pointer;" title="@entry.Title">
                                                 <span class="pl-code-pill">@entry.PlaylistCode</span>
                                                 <span class="pl-title-text">@entry.Title</span>
                                             </div>
@@ -300,15 +311,15 @@
                                         <div class="actions-cell" style="display: flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; width: 100%;">
                                             @if (hasFailures)
                                             {
-                                                <button type="button" class="btn-pl-retry-all-main" onclick="retryPlaylistGroup(this, '@(entry.JobId ?? entry.GroupKey)', '@entry.GroupKey')" title="Retry all @entry.FailedCount failed video(s)" style="padding: 4px 8px; font-size: 11px;">
+                                                <button type="button" class="btn-pl-retry-all-main js-retry-pl-group" data-job-id="@(entry.JobId ?? entry.GroupKey)" data-group-key="@entry.GroupKey" title="Retry all @entry.FailedCount failed video(s)" style="padding: 4px 8px; font-size: 11px;">
                                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                                                     <span>Retry @entry.FailedCount</span>
                                                 </button>
                                             }
-                                            <button type="button" class="action-btn action-source" onclick="openPlaylistFolder('@(entry.JobId ?? "")', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(entry.Title))')" title="Open Playlist folder">
+                                            <button type="button" class="action-btn action-source js-open-pl-folder" data-job-id="@(entry.JobId ?? "")" data-title="@entry.Title" title="Open Playlist folder">
                                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                                             </button>
-                                            <button type="button" class="action-btn btn-toggle-pl-sub" onclick="togglePlaylistHistoryAccordion('@entry.GroupKey')" title="Expand / Collapse playlist videos">
+                                            <button type="button" class="action-btn btn-toggle-pl-sub js-toggle-pl-accordion" data-group-key="@entry.GroupKey" title="Expand / Collapse playlist videos">
                                                 <span id="plToggleIcon_@entry.GroupKey">▼</span>
                                             </button>
                                         </div>
@@ -328,13 +339,13 @@
                                                     <span class="pl-nested-counts">(@entry.CompletedCount / @entry.TotalVideos Completed @(hasFailures ? $"• {entry.FailedCount} Failed" : ""))</span>
                                                 </div>
                                                 <div style="display: inline-flex; align-items: center; gap: 8px;">
-                                                    <button type="button" class="btn-pl-retry-all-header" onclick="openPlaylistFolder('@(entry.JobId ?? "")', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(entry.Title))')" title="Open this playlist folder" style="background: rgba(14, 165, 233, 0.12); border-color: rgba(14, 165, 233, 0.35); color: #38bdf8;">
+                                                    <button type="button" class="btn-pl-retry-all-header js-open-pl-folder" data-job-id="@(entry.JobId ?? "")" data-title="@entry.Title" title="Open this playlist folder" style="background: rgba(14, 165, 233, 0.12); border-color: rgba(14, 165, 233, 0.35); color: #38bdf8;">
                                                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                                                         <span>Open Folder</span>
                                                     </button>
                                                     @if (hasFailures)
                                                     {
-                                                        <button type="button" class="btn-pl-retry-all-header" onclick="retryPlaylistGroup(this, '@(entry.JobId ?? entry.GroupKey)', '@entry.GroupKey')" title="Retry all @entry.FailedCount failed video(s)">
+                                                        <button type="button" class="btn-pl-retry-all-header js-retry-pl-group" data-job-id="@(entry.JobId ?? entry.GroupKey)" data-group-key="@entry.GroupKey" title="Retry all @entry.FailedCount failed video(s)">
                                                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                                                             <span>Retry All @entry.FailedCount Failed</span>
                                                         </button>
@@ -484,28 +495,32 @@
                                                             {
                                                                 @if (subFailed)
                                                                 {
-                                                                    <button type="button" class="action-btn action-retry" onclick="retrySinglePlaylistItem(this, '@sub.Id', '@(entry.JobId ?? entry.GroupKey)', '@sub.OriginalUrl')" title="Retry this video">
+                                                                    <button type="button" class="action-btn action-retry js-retry-pl-item" data-id="@sub.Id" data-job-id="@(entry.JobId ?? entry.GroupKey)" data-url="@SafeHttpUrl(sub.OriginalUrl, "")" title="Retry this video">
                                                                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                                                                     </button>
                                                                 }
                                                                 @if (sub.Status == StreamHelper.Data.DownloadStatus.Completed)
                                                                 {
-                                                                    <button type="button" class="action-btn action-play-instant" onclick="openDownloadsPlayer('@sub.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(sub.Title))', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(sub.FileName))')" title="Instant Play / Stream (iOS & Mac ready)">
+                                                                    <button type="button" class="action-btn action-play-instant js-dl-play" data-id="@sub.Id" data-title="@sub.Title" data-filename="@sub.FileName" title="Instant Play / Stream (iOS & Mac ready)">
                                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                                                                     </button>
-                                                                    <button type="button" class="action-btn action-reveal" onclick="revealDownloadFile('@sub.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(sub.FileName))')" title="Show in Folder (Explorer / Finder)">
+                                                                    <button type="button" class="action-btn action-reveal js-dl-reveal" data-id="@sub.Id" data-filename="@sub.FileName" title="Show in Folder (Explorer / Finder)">
                                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                                                                     </button>
-                                                                    <button type="button" class="action-btn action-share" onclick="shareDownloadFile('@sub.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(sub.Title))', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(sub.FileName))')" title="AirDrop / Share to Apple Device">
+                                                                    <button type="button" class="action-btn action-share js-dl-share" data-id="@sub.Id" data-title="@sub.Title" data-filename="@sub.FileName" title="AirDrop / Share to Apple Device">
                                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                                                                     </button>
-                                                                    <a href="/api/stream/preview?id=@sub.Id&fileName=@Uri.EscapeDataString(sub.FileName)&download=true" download="@sub.FileName" class="action-btn action-download-direct" title="Download directly to this device">
+                                                                    <a href="/api/stream/preview?id=@Uri.EscapeDataString(sub.Id)&fileName=@Uri.EscapeDataString(sub.FileName)&download=true" download="@System.IO.Path.GetFileName(sub.FileName)" class="action-btn action-download-direct" title="Download directly to this device">
                                                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                                     </a>
                                                                 }
-                                                                <a href="@sub.OriginalUrl" target="_blank" class="action-btn action-source" title="Open source stream / webpage" rel="noopener noreferrer">
-                                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
-                                                                </a>
+                                                                var safeSubUrl = SafeHttpUrl(sub.OriginalUrl);
+                                                                @if (safeSubUrl != "#")
+                                                                {
+                                                                    <a href="@safeSubUrl" target="_blank" class="action-btn action-source" title="Open source stream / webpage" rel="noopener noreferrer">
+                                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                                                                    </a>
+                                                                }
                                                             }
                                                         </div>
                                                     </div>
@@ -522,20 +537,18 @@
                                 var platClass = GetPlatformBadgeClass(item.Platform);
                                 var platIcon = GetPlatformIcon(item.Platform);
                                 var platName = CleanPlatformName(item.Platform);
+                                var safeItemThumb = SafeHttpUrl(item.ThumbnailUrl, "");
 
                                 <tr class="table-row-item">
                                     <td class="col-media">
                                         <div class="media-thumb-container">
-                                            @if (!string.IsNullOrEmpty(item.ThumbnailUrl))
+                                            @if (!string.IsNullOrEmpty(safeItemThumb))
                                             {
-                                                <img src="@item.ThumbnailUrl" alt="Thumb" class="table-thumb" loading="lazy" onerror="this.onerror=null; this.parentElement.innerHTML='<div class=\'table-thumb-fallback\'><svg width=\'20\' height=\'20\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'currentColor\' stroke-width=\'2\'><path d=\'M23 7l-7 5 7 5V7z\'/><rect x=\'1\' y=\'5\' width=\'15\' height=\'14\' rx=\'2\' ry=\'2\'/></svg></div>';" />
+                                                <img src="@safeItemThumb" alt="Thumb" class="table-thumb js-thumb-img" loading="lazy" />
                                             }
-                                            else
-                                            {
-                                                <div class="table-thumb-fallback">
-                                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-                                                </div>
-                                            }
+                                            <div class="table-thumb-fallback" style="@(string.IsNullOrEmpty(safeItemThumb) ? "" : "display:none;")">
+                                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+                                            </div>
                                         </div>
                                     </td>
                                     <td class="col-title">
@@ -643,30 +656,31 @@
                                     </td>
                                     <td class="col-action actions-td" style="text-align: right; white-space: nowrap;">
                                         <div class="actions-cell" style="display: flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; width: 100%;">
-                                            @if (!string.IsNullOrEmpty(item.OriginalUrl))
+                                            @{ var safeSingleUrl = SafeHttpUrl(item.OriginalUrl); }
+                                            @if (safeSingleUrl != "#")
                                             {
                                                 @if (item.Status == StreamHelper.Data.DownloadStatus.Failed || item.Status == StreamHelper.Data.DownloadStatus.Cancelled)
                                                 {
-                                                    <a href="/?url=@System.Net.WebUtility.UrlEncode(item.OriginalUrl)" class="action-btn action-retry" title="Re-download this stream">
+                                                    <a href="/?url=@Uri.EscapeDataString(safeSingleUrl)" class="action-btn action-retry" title="Re-download this stream">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                                                     </a>
                                                 }
                                                 @if (item.Status == StreamHelper.Data.DownloadStatus.Completed)
                                                 {
-                                                    <button type="button" class="action-btn action-play-instant" onclick="openDownloadsPlayer('@item.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(item.Title))', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(item.FileName))')" title="Instant Play / Stream (iOS & Mac ready)">
+                                                    <button type="button" class="action-btn action-play-instant js-dl-play" data-id="@item.Id" data-title="@item.Title" data-filename="@item.FileName" title="Instant Play / Stream (iOS & Mac ready)">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                                                     </button>
-                                                    <button type="button" class="action-btn action-reveal" onclick="revealDownloadFile('@item.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(item.FileName))')" title="Show in Folder (Explorer / Finder)">
+                                                    <button type="button" class="action-btn action-reveal js-dl-reveal" data-id="@item.Id" data-filename="@item.FileName" title="Show in Folder (Explorer / Finder)">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                                                     </button>
-                                                    <button type="button" class="action-btn action-share" onclick="shareDownloadFile('@item.Id', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(item.Title))', '@Html.Raw(System.Web.HttpUtility.JavaScriptStringEncode(item.FileName))')" title="AirDrop / Share to Apple Device">
+                                                    <button type="button" class="action-btn action-share js-dl-share" data-id="@item.Id" data-title="@item.Title" data-filename="@item.FileName" title="AirDrop / Share to Apple Device">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                                                     </button>
-                                                    <a href="/api/stream/preview?id=@item.Id&fileName=@Uri.EscapeDataString(item.FileName)&download=true" download="@item.FileName" class="action-btn action-download-direct" title="Download directly to this device">
+                                                    <a href="/api/stream/preview?id=@Uri.EscapeDataString(item.Id)&fileName=@Uri.EscapeDataString(item.FileName)&download=true" download="@System.IO.Path.GetFileName(item.FileName)" class="action-btn action-download-direct" title="Download directly to this device">
                                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                                                     </a>
                                                 }
-                                                <a href="@item.OriginalUrl" target="_blank" class="action-btn action-source" title="Open source stream / webpage" rel="noopener noreferrer">
+                                                <a href="@safeSingleUrl" target="_blank" class="action-btn action-source" title="Open source stream / webpage" rel="noopener noreferrer">
                                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
                                                 </a>
                                             }
@@ -1740,6 +1754,50 @@
         document.addEventListener('click', (e) => {
             const modal = document.getElementById('downloadsPlayerModal');
             if (modal && e.target === modal) closeDownloadsPlayer();
+
+            const playBtn = e.target.closest('.js-dl-play');
+            if (playBtn) {
+                openDownloadsPlayer(playBtn.dataset.id || '', playBtn.dataset.title || '', playBtn.dataset.filename || '');
+                return;
+            }
+            const revealBtn = e.target.closest('.js-dl-reveal');
+            if (revealBtn) {
+                revealDownloadFile(revealBtn.dataset.id || '', revealBtn.dataset.filename || '');
+                return;
+            }
+            const shareBtn = e.target.closest('.js-dl-share');
+            if (shareBtn) {
+                shareDownloadFile(shareBtn.dataset.id || '', shareBtn.dataset.title || '', shareBtn.dataset.filename || '');
+                return;
+            }
+            const openFolderBtn = e.target.closest('.js-open-pl-folder');
+            if (openFolderBtn) {
+                openPlaylistFolder(openFolderBtn.dataset.jobId || '', openFolderBtn.dataset.title || '');
+                return;
+            }
+            const toggleAcc = e.target.closest('.js-toggle-pl-accordion');
+            if (toggleAcc) {
+                togglePlaylistHistoryAccordion(toggleAcc.dataset.groupKey || '');
+                return;
+            }
+            const retryGrpBtn = e.target.closest('.js-retry-pl-group');
+            if (retryGrpBtn) {
+                retryPlaylistGroup(retryGrpBtn, retryGrpBtn.dataset.jobId || '', retryGrpBtn.dataset.groupKey || '');
+                return;
+            }
+            const retryItemBtn = e.target.closest('.js-retry-pl-item');
+            if (retryItemBtn) {
+                retrySinglePlaylistItem(retryItemBtn, retryItemBtn.dataset.id || '', retryItemBtn.dataset.jobId || '', retryItemBtn.dataset.url || '');
+            }
         });
+
+        document.addEventListener('error', (e) => {
+            const img = e.target;
+            if (img && img.classList && img.classList.contains('js-thumb-img')) {
+                img.style.display = 'none';
+                const fb = img.parentElement ? img.parentElement.querySelector('.table-thumb-fallback') : null;
+                if (fb) fb.style.display = '';
+            }
+        }, true);
     </script>
 }

@@ -232,8 +232,9 @@
         async _downloadWithByteRanges(url, totalBytes, onProgress) {
             this.downloadMode = 'range_chunks';
             
-            // Optimal chunk size (4MB - 8MB) and safe concurrent stream pool
-            const safeConcurrency = Math.max(1, Math.min(32, this.concurrency || 32));
+            // Optimal chunk size (4MB - 8MB) and dynamic concurrent stream pool
+            const getTargetConcurrency = () => Math.max(1, Math.min(32, this.concurrency || 32));
+            const safeConcurrency = getTargetConcurrency();
             const targetChunkSize = Math.max(4 * 1024 * 1024, Math.min(12 * 1024 * 1024, Math.floor(totalBytes / (safeConcurrency * 4)) || 4194304));
             const totalChunks = Math.ceil(totalBytes / targetChunkSize);
 
@@ -256,7 +257,7 @@
                 activeWorkers++;
                 try {
                     while (queue.length > 0 && !this.isAborted) {
-                        if (activeWorkers > safeConcurrency) {
+                        if (activeWorkers > getTargetConcurrency()) {
                             break;
                         }
 
@@ -339,7 +340,7 @@
                                             estimatedTotalBytes: totalBytes,
                                             speedMBps,
                                             remainingSeconds,
-                                            threads: safeConcurrency
+                                            threads: getTargetConcurrency()
                                         });
                                     }
                                 }
@@ -380,12 +381,25 @@
             };
 
             const workers = [];
+            let nextWorkerId = 0;
             const spawnInitial = Math.min(safeConcurrency, totalChunks);
             for (let w = 0; w < spawnInitial; w++) {
-                workers.push(workerLoop(w));
+                workers.push(workerLoop(nextWorkerId++));
             }
 
-            await Promise.all(workers);
+            this._onConcurrencyChange = () => {
+                const target = Math.min(getTargetConcurrency(), totalChunks);
+                while (activeWorkers < target && queue.length > 0 && !this.isAborted) {
+                    workers.push(workerLoop(nextWorkerId++));
+                    if (workers.length >= target * 2) break;
+                }
+            };
+
+            while (workers.length > 0) {
+                const batch = workers.splice(0);
+                await Promise.all(batch);
+            }
+            this._onConcurrencyChange = null;
 
             if (this.isAborted) {
                 throw new Error('Download cancelled by user.');
@@ -395,9 +409,9 @@
             let totalAssembledBytes = 0;
             for (let i = 0; i < totalChunks; i++) {
                 if (!chunks[i]) {
-                    console.warn(`[StreamHelper] Chunk ${i + 1}/${totalChunks} missing after retries.`);
+                    throw new Error(`Download failed: chunk ${i + 1}/${totalChunks} missing after retries.`);
                 }
-                const chunkData = chunks[i] || new Uint8Array(Math.min(targetChunkSize, totalBytes - i * targetChunkSize));
+                const chunkData = chunks[i];
                 finalBuffers.push(chunkData);
                 totalAssembledBytes += chunkData.byteLength;
             }
@@ -522,6 +536,17 @@
             this.isPaused = false;
             this.concurrency = Math.max(1, Math.min(256, parseInt(requestedConcurrency || 64, 10)));
             this.downloadMode = 'hls_segments';
+
+            const hasAudioUrls = Array.isArray(audioUrls) && audioUrls.length > 0;
+            if ((!Array.isArray(videoUrls) || videoUrls.length === 0) && hasAudioUrls) {
+                videoUrls = audioUrls;
+            } else if (Array.isArray(videoUrls) && videoUrls.length > 0 && hasAudioUrls) {
+                throw new Error('This stream uses split HLS video and audio tracks. Use the SaveZonix Desktop app for lossless muxing.');
+            }
+
+            if (!Array.isArray(videoUrls) || videoUrls.length === 0) {
+                throw new Error('No playable segments found in HLS manifest.');
+            }
 
             const total = videoUrls.length;
             const chunks = new Array(total);
@@ -650,14 +675,14 @@
                         }
                     }
 
-                    // Decrypt AES-128 in-memory
+                    // Decrypt AES-128 in-memory (pass Uint8Array view, not underlying buffer, to respect byteOffset)
                     if (cryptoKey && bytes) {
                         let iv = keyInfo.ivHex ? hexToUint8Array(keyInfo.ivHex) : sequenceNumberToIv(segIndex + 1);
                         try {
                             const decrypted = await crypto.subtle.decrypt(
                                 { name: 'AES-CBC', iv: iv },
                                 cryptoKey,
-                                bytes.buffer
+                                bytes
                             );
                             bytes = new Uint8Array(decrypted);
                         } catch (err) {
@@ -702,11 +727,24 @@
                 }
             };
 
-            for (let w = 0; w < Math.min(this.concurrency, total); w++) {
-                workers.push(workerLoop(w));
+            let nextSegWorkerId = 0;
+            const segPoolLimit = () => Math.max(1, Math.min(256, this.concurrency || 64));
+            for (let w = 0; w < Math.min(segPoolLimit(), total); w++) {
+                workers.push(workerLoop(nextSegWorkerId++));
             }
 
-            await Promise.all(workers);
+            this._onConcurrencyChange = () => {
+                const target = Math.min(segPoolLimit(), total);
+                while (nextSegWorkerId < target && queue.length > 0 && !this.isAborted && !fatalError) {
+                    workers.push(workerLoop(nextSegWorkerId++));
+                }
+            };
+
+            while (workers.length > 0) {
+                const batch = workers.splice(0);
+                await Promise.all(batch);
+            }
+            this._onConcurrencyChange = null;
 
             if (fatalError && totalBytes === 0) {
                 throw fatalError;

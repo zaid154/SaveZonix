@@ -21,14 +21,12 @@ class Program
         // 1. Manual / Installer Registration Mode
         if (args.Length > 0 && args[0].Equals("--register", StringComparison.OrdinalIgnoreCase))
         {
-            RegisterHost();
-            return 0;
+            return RegisterHost() ? 0 : 1;
         }
 
         if (args.Length > 0 && args[0].Equals("--unregister", StringComparison.OrdinalIgnoreCase))
         {
-            UnregisterHost();
-            return 0;
+            return UnregisterHost() ? 0 : 1;
         }
 
         // 2. Native Messaging Host Mode (Launched by Chrome or Edge via stdio)
@@ -115,7 +113,7 @@ class Program
                         WindowStyle = ProcessWindowStyle.Normal
                     };
 
-                    Process.Start(psi);
+                    using var startedProc = Process.Start(psi);
 
                     return new
                     {
@@ -145,32 +143,47 @@ class Program
         }
     }
 
+    private static string GetManifestFilePath()
+    {
+        string saveZonixLocal = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SaveZonix");
+        return Path.Combine(saveZonixLocal, $"{HostName}.json");
+    }
+
     private static async Task<(bool isRunning, int port)> CheckIfBackendRunningAsync()
     {
         var procs = Process.GetProcessesByName("Zonix");
-        if (procs.Length == 0)
+        int procCount = procs.Length;
+        foreach (var p in procs)
+        {
+            p.Dispose();
+        }
+        if (procCount == 0)
         {
             return (false, 0);
         }
 
-        int[] ports = new[] { 50550, 50551, 50552, 50553, 50554, 50555, 5000 };
-        using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1000) };
+        int[] ports = new[] { 50550, 50551, 50552, 50553, 50554, 50555, 50556, 50557, 50558, 50559, 5000 };
+        using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(250) };
 
-        foreach (var p in ports)
+        var probes = ports.Select(async p =>
         {
             try
             {
-                var res = await client.GetAsync($"http://127.0.0.1:{p}/api/system/health");
-                if (res.IsSuccessStatusCode)
-                {
-                    return (true, p);
-                }
+                using var cts = new System.Threading.CancellationTokenSource(250);
+                using var res = await client.GetAsync($"http://127.0.0.1:{p}/api/system/health", cts.Token);
+                return res.IsSuccessStatusCode ? p : 0;
             }
-            catch { }
-        }
+            catch
+            {
+                return 0;
+            }
+        });
 
-        // Process is running, so backend is active/starting
-        return (true, DefaultPort);
+        int[] results = await Task.WhenAll(probes);
+        int activePort = results.FirstOrDefault(p => p > 0);
+        return activePort > 0 ? (true, activePort) : (false, 0);
     }
 
     public static string? LocateZonixExecutable()
@@ -194,13 +207,14 @@ class Program
             "SaveZonix", "Zonix.exe");
         if (File.Exists(progFilesX86Dir)) return progFilesX86Dir;
 
-        // Development fallback paths
+#if DEBUG
+        // Development relative fallback paths (Debug builds only)
         string[] devCandidates = new[]
         {
             Path.Combine(currentDir, "..", "Zonix.exe"),
             Path.Combine(currentDir, "..", "net10.0", "Zonix.exe"),
-            @"C:\Users\user\Desktop\All-Pojects\2 DotNET\SaveZonix\SaveZonix-App\bin\Debug\net10.0\Zonix.exe",
-            @"C:\Users\user\Desktop\All-Pojects\2 DotNET\SaveZonix\SaveZonix-App\bin\Release\net10.0\win-x64\publish\Zonix.exe"
+            Path.Combine(currentDir, "..", "..", "..", "..", "SaveZonix-App", "bin", "Debug", "net10.0", "Zonix.exe"),
+            Path.Combine(currentDir, "..", "..", "..", "..", "SaveZonix-App", "bin", "Release", "net10.0", "win-x64", "publish", "Zonix.exe")
         };
 
         foreach (var dev in devCandidates)
@@ -212,29 +226,38 @@ class Program
             }
             catch { }
         }
+#endif
 
         return null;
+    }
+
+    private static bool ReadExactly(Stream stream, byte[] buffer, int count)
+    {
+        int offset = 0;
+        while (offset < count)
+        {
+            int read = stream.Read(buffer, offset, count - offset);
+            if (read <= 0)
+            {
+                return false;
+            }
+            offset += read;
+        }
+        return true;
     }
 
     private static string? ReadMessage(Stream stream)
     {
         byte[] lenBytes = new byte[4];
-        int read = stream.Read(lenBytes, 0, 4);
-        if (read < 4) return null;
+        if (!ReadExactly(stream, lenBytes, 4)) return null;
 
         int length = BitConverter.ToInt32(lenBytes, 0);
         if (length <= 0 || length > 10 * 1024 * 1024) return null;
 
         byte[] buffer = new byte[length];
-        int totalRead = 0;
-        while (totalRead < length)
-        {
-            int r = stream.Read(buffer, totalRead, length - totalRead);
-            if (r <= 0) break;
-            totalRead += r;
-        }
+        if (!ReadExactly(stream, buffer, length)) return null;
 
-        return Encoding.UTF8.GetString(buffer, 0, totalRead);
+        return Encoding.UTF8.GetString(buffer, 0, length);
     }
 
     private static void SendMessage(Stream stream, object payload)
@@ -248,14 +271,19 @@ class Program
         stream.Flush();
     }
 
-    public static void RegisterHost()
+    public static bool RegisterHost()
     {
         try
         {
             string hostExePath = Process.GetCurrentProcess().MainModule?.FileName 
                 ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SaveZonixHost.exe");
             string hostDir = Path.GetDirectoryName(hostExePath) ?? AppDomain.CurrentDomain.BaseDirectory;
-            string manifestPath = Path.Combine(hostDir, $"{HostName}.json");
+            string manifestPath = GetManifestFilePath();
+            string? manifestDir = Path.GetDirectoryName(manifestPath);
+            if (!string.IsNullOrEmpty(manifestDir))
+            {
+                Directory.CreateDirectory(manifestDir);
+            }
 
             // Scan Chrome/Edge preferences to automatically discover all installed extension IDs
             var allowedOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -322,14 +350,16 @@ class Program
             }
 
             Console.WriteLine("SUCCESS: SaveZonix Native Messaging Host & Protocol registered successfully!");
+            return true;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[Registration Error] {ex.Message}");
+            return false;
         }
     }
 
-    public static void UnregisterHost()
+    public static bool UnregisterHost()
     {
         try
         {
@@ -354,11 +384,26 @@ class Program
             }
             catch { }
 
+            foreach (var oldPath in new[]
+            {
+                GetManifestFilePath(),
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"{HostName}.json")
+            })
+            {
+                try
+                {
+                    if (File.Exists(oldPath)) File.Delete(oldPath);
+                }
+                catch { }
+            }
+
             Console.WriteLine("SUCCESS: Unregistered SaveZonix host.");
+            return true;
         }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[Unregistration Error] {ex.Message}");
+            return false;
         }
     }
 

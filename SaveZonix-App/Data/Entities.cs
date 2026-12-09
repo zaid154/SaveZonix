@@ -83,3 +83,49 @@ public class AuditLog
     [MaxLength(64)]
     public string Status { get; set; } = "Success";
 }
+
+public class LocalUser
+{
+    [Key]
+    [MaxLength(64)]
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+
+    [Required]
+    [MaxLength(128)]
+    public string FullName { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(256)]
+    public string Email { get; set; } = string.Empty;
+
+    [MaxLength(256)]
+    public string? PasswordHash { get; set; }
+
+    [MaxLength(32)]
+    public string Role { get; set; } = "User";
+
+    [MaxLength(32)]
+    public string AuthProvider { get; set; } = "Local";
+
+    public bool IsVip { get; set; }
+
+    [MaxLength(32)]
+    public string VipPlan { get; set; } = "free";
+
+    public DateTime? VipExpiresAt { get; set; }
+
+    public bool IsActive { get; set; } = true;
+
+    public bool EmailConfirmed { get; set; } = true;
+
+    [MaxLength(128)]
+    public string? EmailVerificationTokenHash { get; set; }
+
+    public DateTime? EmailVerificationExpiresAt { get; set; }
+
+    public DateTime? LastLoginAt { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}

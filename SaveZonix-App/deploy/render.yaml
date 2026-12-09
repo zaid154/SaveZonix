@@ -5,7 +5,14 @@ services:
     plan: free
     region: oregon
     dockerfilePath: ./deploy/Dockerfile
+    healthCheckPath: /api/system/health
     autoDeploy: true
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
         value: Production
+      - key: PORT
+        value: "5000"
+      - key: SAVEZONIX_DATA_DIR
+        value: /app/data
+      - key: SAVEZONIX_DOWNLOADS_DIR
+        value: /app/Downloads

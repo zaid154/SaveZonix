@@ -447,6 +447,67 @@ const tabThumbnails = {};
 const activeDownloads = {};
 const tabBlockedAdCounts = {};
 
+let _sessionStateLoaded = false;
+async function ensureSessionStateLoaded() {
+    if (_sessionStateLoaded) return;
+    _sessionStateLoaded = true;
+    try {
+        if (chrome?.storage?.session) {
+            const stored = await chrome.storage.session.get(['sz_tabTitles', 'sz_tabThumbnails', 'sz_tabBlockedAdCounts']);
+            if (stored?.sz_tabTitles && typeof stored.sz_tabTitles === 'object') Object.assign(tabTitles, stored.sz_tabTitles);
+            if (stored?.sz_tabThumbnails && typeof stored.sz_tabThumbnails === 'object') Object.assign(tabThumbnails, stored.sz_tabThumbnails);
+            if (stored?.sz_tabBlockedAdCounts && typeof stored.sz_tabBlockedAdCounts === 'object') Object.assign(tabBlockedAdCounts, stored.sz_tabBlockedAdCounts);
+        }
+    } catch { }
+}
+
+function persistSessionState() {
+    try {
+        if (chrome?.storage?.session) {
+            chrome.storage.session.set({
+                sz_tabTitles: tabTitles,
+                sz_tabThumbnails: tabThumbnails,
+                sz_tabBlockedAdCounts: tabBlockedAdCounts
+            }).catch(() => { });
+        }
+    } catch { }
+}
+
+async function resolveActiveBackendBaseUrl() {
+    try {
+        const stored = await chrome.storage.local.get(['savezonix_backend_url', 'savezonix_backend_port']);
+        if (stored?.savezonix_backend_url) {
+            try {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 250);
+                const r = await fetch(`${stored.savezonix_backend_url}/api/system/health`, { signal: ctrl.signal });
+                clearTimeout(timer);
+                if (r.ok) return stored.savezonix_backend_url;
+            } catch { }
+        }
+    } catch { }
+
+    const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 50556, 50557, 50558, 50559, 5000];
+    const results = await Promise.all(candidatePorts.map(async (port) => {
+        try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 250);
+            const r = await fetch(`http://localhost:${port}/api/system/health`, { signal: ctrl.signal });
+            clearTimeout(timer);
+            return r.ok ? port : 0;
+        } catch {
+            return 0;
+        }
+    }));
+    const activePort = results.find(p => p > 0);
+    if (activePort) {
+        const base = `http://localhost:${activePort}`;
+        chrome.storage.local.set({ savezonix_backend_url: base, savezonix_backend_port: activePort }).catch(() => { });
+        return base;
+    }
+    return 'http://localhost:50550';
+}
+
 async function addDetectedVideo(tabId, videoData) {
     if (!videoData || !videoData.url) return;
     if (isSegmentOrInvalid(videoData.url)) return;
@@ -637,12 +698,15 @@ async function resolvePageForDashboard(pageUrl) {
 }
 
 // âââ TAB LIFECYCLE MANAGEMENT âââââââââââââââââââââââââââââââââââââââââââââ
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+    await ensureSessionStateLoaded();
     if (changeInfo.status === 'loading') {
         const key = `tab_media_${tabId}`;
         chrome.storage.local.remove([key]);
         delete tabTitles[tabId];
         delete tabThumbnails[tabId];
+        delete tabBlockedAdCounts[tabId];
+        persistSessionState();
         chrome.action.setBadgeText({ tabId, text: '' });
     }
 
@@ -654,15 +718,19 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             .trim();
         if (clean && clean.length > 2) {
             tabTitles[tabId] = clean;
+            persistSessionState();
         }
     }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+    await ensureSessionStateLoaded();
     const key = `tab_media_${tabId}`;
     chrome.storage.local.remove([key]);
     delete tabTitles[tabId];
     delete tabThumbnails[tabId];
+    delete tabBlockedAdCounts[tabId];
+    persistSessionState();
 });
 
 // âââ PURE NETWORK SNIFFING (Zero Performance Impact) âââââââââââââââââââââ
@@ -772,8 +840,9 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     const tabId = sender.tab ? sender.tab.id : -1;
 
     if (req.action === 'videoDetected') {
-        addDetectedVideo(tabId, req.video);
+        ensureSessionStateLoaded().then(() => addDetectedVideo(tabId, req.video)).catch(() => { });
         sendResponse({ success: true });
+        return false;
     } else if (req.action === 'updateTabTitle') {
         if (tabId > 0 && req.title) {
             let clean = req.title
@@ -782,68 +851,71 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
                 .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
                 .trim();
             if (clean && clean.length > 2) {
-                tabTitles[tabId] = clean;
+                ensureSessionStateLoaded().then(() => {
+                    tabTitles[tabId] = clean;
+                    persistSessionState();
+                }).catch(() => { });
             }
         }
         sendResponse({ success: true });
+        return false;
     } else if (req.action === 'updateTabThumbnail') {
         if (tabId > 0 && req.thumbnail) {
-            tabThumbnails[tabId] = req.thumbnail;
+            ensureSessionStateLoaded().then(() => {
+                tabThumbnails[tabId] = req.thumbnail;
+                persistSessionState();
+            }).catch(() => { });
         }
         sendResponse({ success: true });
+        return false;
     } else if (req.action === 'openDownloaderTab') {
-        const p = new URLSearchParams();
-        p.set('url', req.url || '');
-        p.set('title', req.title || 'Video');
-        p.set('showName', req.showName || req.title || 'Video');
-        p.set('subtitle', req.subtitle || '');
-        p.set('quality', req.quality || '1080p Full HD');
-        p.set('platform', req.platform || 'PixelFlix');
-        p.set('thumbnail', req.thumbnail || '');
-        p.set('duration', req.duration || '');
-        p.set('threads', req.threads || '4');
-        if (req.audioUrl) p.set('audioUrl', req.audioUrl);
-        if (req.season) p.set('season', String(req.season));
-        if (req.episode) p.set('episode', String(req.episode));
-        if (req.episodeTitle) p.set('episodeTitle', req.episodeTitle);
-        if (req.tabId) p.set('tabId', String(req.tabId));
-
         const target = req.url || '';
-        chrome.storage.local.get(['savezonix_backend_url', 'savezonix_backend_port'], (res) => {
-            const baseUrl = res?.savezonix_backend_url || (res?.savezonix_backend_port ? `http://localhost:${res.savezonix_backend_port}` : 'http://localhost:50550');
+        resolveActiveBackendBaseUrl().then((baseUrl) => {
             const localUrl = target ? `${baseUrl}/?url=${encodeURIComponent(target)}&autoDownload=1` : baseUrl;
             chrome.tabs.create({ url: localUrl });
             sendResponse({ success: true });
+        }).catch(() => {
+            sendResponse({ success: false });
         });
+        return true;
     } else if (req.action === 'resolveInstagramForDashboard') {
         resolveInstagramForDashboard(req.url)
             .then(sendResponse)
             .catch(() => sendResponse({ success: false, message: 'Unable to read the Instagram tab.' }));
+        return true;
     } else if (req.action === 'resolvePageForDashboard') {
         resolvePageForDashboard(req.url)
             .then(sendResponse)
             .catch(() => sendResponse({ success: false, message: 'Unable to read the open video tab.' }));
+        return true;
     } else if (req.action === 'shieldBlockedItem') {
-        if (tabId > 0) {
-            tabBlockedAdCounts[tabId] = (tabBlockedAdCounts[tabId] || 0) + 1;
-            try {
-                chrome.action.setBadgeText({ tabId, text: String(tabBlockedAdCounts[tabId]) });
-                chrome.action.setBadgeBackgroundColor({ tabId, color: '#10b981' });
-            } catch { }
-        }
-        sendResponse({ success: true, count: tabBlockedAdCounts[tabId] || 0 });
+        ensureSessionStateLoaded().then(() => {
+            if (tabId > 0) {
+                tabBlockedAdCounts[tabId] = (tabBlockedAdCounts[tabId] || 0) + 1;
+                persistSessionState();
+                try {
+                    chrome.action.setBadgeText({ tabId, text: String(tabBlockedAdCounts[tabId]) });
+                    chrome.action.setBadgeBackgroundColor({ tabId, color: '#10b981' });
+                } catch { }
+            }
+            sendResponse({ success: true, count: tabBlockedAdCounts[tabId] || 0 });
+        }).catch(() => sendResponse({ success: true, count: 0 }));
+        return true;
     } else if (req.action === 'getShieldStats') {
         const queryTabId = (req && typeof req.tabId === 'number' && req.tabId > 0) ? req.tabId : tabId;
-        chrome.storage.local.get(['savezonix_shield_enabled', 'savezonix_shield_whitelist'], (res) => {
-            const enabled = (typeof res?.savezonix_shield_enabled === 'boolean') ? res.savezonix_shield_enabled : true;
-            const whitelist = Array.isArray(res?.savezonix_shield_whitelist) ? res.savezonix_shield_whitelist : [];
-            sendResponse({
-                success: true,
-                enabled,
-                whitelist,
-                blockedCount: (queryTabId > 0 ? (tabBlockedAdCounts[queryTabId] || 0) : 0)
+        ensureSessionStateLoaded().then(() => {
+            chrome.storage.local.get(['savezonix_shield_enabled', 'savezonix_shield_whitelist'], (res) => {
+                const enabled = (typeof res?.savezonix_shield_enabled === 'boolean') ? res.savezonix_shield_enabled : true;
+                const whitelist = Array.isArray(res?.savezonix_shield_whitelist) ? res.savezonix_shield_whitelist : [];
+                sendResponse({
+                    success: true,
+                    enabled,
+                    whitelist,
+                    blockedCount: (queryTabId > 0 ? (tabBlockedAdCounts[queryTabId] || 0) : 0)
+                });
             });
-        });
+        }).catch(() => sendResponse({ success: false, enabled: true, whitelist: [], blockedCount: 0 }));
+        return true;
     } else if (req.action === 'toggleShield') {
         const targetState = Boolean(req.enabled);
         chrome.storage.local.get(['savezonix_shield_whitelist'], (res) => {
@@ -855,6 +927,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
                 sendResponse({ success: true, enabled: targetState, whitelist });
             });
         });
+        return true;
     } else if (req.action === 'toggleWhitelistSite') {
         let site = (req.hostname || '').toLowerCase().trim();
         try {
@@ -881,6 +954,7 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
                 sendResponse({ success: true, isWhitelisted, whitelist: list, enabled: globalEnabled });
             });
         });
+        return true;
     }
-    return true;
+    return false;
 });

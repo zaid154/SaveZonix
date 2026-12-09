@@ -32,11 +32,15 @@ public class DownloadTaskState
     public bool IsMerging { get; set; }
     public bool IsCompleted { get; set; }
     public bool IsPaused { get; set; }
+    public bool IsCancelled { get; set; }
     public bool IsError { get; set; }
     public string? ErrorMessage { get; set; }
     public double MergeSeconds { get; set; }
     public string? OutputPath { get; set; }
-    
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTime? FinishedAtUtc { get; set; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     public CancellationTokenSource? Cts { get; set; }
 }
@@ -84,7 +88,7 @@ public class DownloadRequest
     public string? Format { get; set; }
     public string? AudioUrl { get; set; }
     public string FileName { get; set; } = "video.mp4";
-    public int Concurrency { get; set; } = 32;
+    public int Concurrency { get; set; } = 16;
     public long EstimatedSizeBytes { get; set; } = 0;
     public bool IsDirectFile { get; set; } = false;
     public int DurationSeconds { get; set; } = 0;
@@ -135,6 +139,7 @@ public class SilentUpdateRequest
 {
     public string DownloadUrl { get; set; } = string.Empty;
     public string TargetVersion { get; set; } = string.Empty;
+    public string? Sha256 { get; set; }
 }
 
 public class AppleOptimizeRequest

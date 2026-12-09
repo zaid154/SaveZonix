@@ -12,6 +12,7 @@ using YoutubeExplode.Videos.Streams;
 
 namespace SaveZonix.Tests;
 
+[Trait("Category", "LiveIntegration")]
 public class LiveSpeedTest
 {
     private readonly ITestOutputHelper _output;
@@ -40,7 +41,7 @@ public class LiveSpeedTest
 
             _output.WriteLine($"[Test] Audio Stream Found: Bitrate={bestAudio.Bitrate}, Size={bestAudio.Size.Bytes / 1024.0 / 1024.0:F2} MB, Container={bestAudio.Container}");
 
-            var downloader = new ParallelDownloader();
+            using var downloader = new ParallelDownloader();
             string audioTempDir = Path.Combine(tempDir, "audio_chunks");
 
             long lastReportedBytes = 0;
@@ -115,7 +116,7 @@ public class LiveSpeedTest
 
             _output.WriteLine($"[Test] Video Stream: Quality={targetVideo.VideoQuality.Label}, Size={targetVideo.Size.Bytes / 1024.0 / 1024.0:F2} MB, Container={targetVideo.Container}");
 
-            var downloader = new ParallelDownloader();
+            using var downloader = new ParallelDownloader();
             string vidTempDir = Path.Combine(tempDir, "video_chunks");
 
             var progress = new Progress<DownloadProgressReport>(p =>

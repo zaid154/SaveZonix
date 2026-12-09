@@ -11,7 +11,26 @@ public static class CrashGuard
 {
     private static readonly object _lock = new();
     private static bool _isInitialized = false;
-    private static readonly string _logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash_diagnostics.log");
+    private static int _interceptionCount = 0;
+    private const long MaxLogBytes = 2 * 1024 * 1024;
+    private static readonly string _logPath = ResolveLogPath();
+
+    public static int InterceptionCount => Volatile.Read(ref _interceptionCount);
+
+    private static string ResolveLogPath()
+    {
+        try
+        {
+            string baseDir = Environment.GetEnvironmentVariable("SAVEZONIX_DATA_DIR")
+                             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SaveZonix");
+            Directory.CreateDirectory(baseDir);
+            return Path.Combine(baseDir, "crash_diagnostics.log");
+        }
+        catch
+        {
+            return Path.Combine(Path.GetTempPath(), "savezonix_crash_diagnostics.log");
+        }
+    }
 
     public static void Initialize()
     {
@@ -61,29 +80,47 @@ public static class CrashGuard
 
     public static void LogCrashEvent(string context, Exception? ex)
     {
+        Interlocked.Increment(ref _interceptionCount);
         string message = $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fff UTC}] [SHIELD-TRIGGERED] {context}\n" +
                          $"Exception: {ex?.GetType().FullName}: {ex?.Message}\n" +
                          $"StackTrace:\n{ex?.StackTrace}\n" +
                          new string('-', 80) + "\n";
 
-        Console.ForegroundColor = ConsoleColor.Yellow;
-        Console.WriteLine($"[SaveZonix Shield] Rescued from crash in {context}: {ex?.Message}");
-        Console.ResetColor();
+        lock (_lock)
+        {
+            try
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.WriteLine($"[SaveZonix Shield] Rescued from crash in {context}: {ex?.Message}");
+                Console.ResetColor();
+            }
+            catch { }
 
-        WriteToFile(message);
+            WriteToFileUnlocked(message);
+        }
     }
 
     public static void LogMessage(string text)
     {
         string entry = $"[{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fff UTC}] [INFO] {text}\n";
-        Console.WriteLine($"[SaveZonix CrashGuard] {text}");
-        WriteToFile(entry);
+        lock (_lock)
+        {
+            Console.WriteLine($"[SaveZonix CrashGuard] {text}");
+            WriteToFileUnlocked(entry);
+        }
     }
 
-    private static void WriteToFile(string text)
+    private static void WriteToFileUnlocked(string text)
     {
         try
         {
+            string? dir = Path.GetDirectoryName(_logPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (File.Exists(_logPath) && new FileInfo(_logPath).Length > MaxLogBytes)
+            {
+                string backupPath = _logPath + ".bak";
+                File.Move(_logPath, backupPath, overwrite: true);
+            }
             File.AppendAllText(_logPath, text);
         }
         catch { }

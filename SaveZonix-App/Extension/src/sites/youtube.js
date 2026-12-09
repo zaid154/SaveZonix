@@ -1,6 +1,59 @@
 // src/sites/youtube.js — Dedicated YouTube Video & Shorts Site Adapter (Legitimate Non-DRM Media)
 
 (function (root) {
+    function extractBalancedJsonObject(source, varName) {
+        if (!source || !varName) return null;
+        const markerRe = new RegExp(`(?:var\\s+)?${varName}\\s*=\\s*\\{`);
+        const match = markerRe.exec(source);
+        if (!match) return null;
+
+        const startIdx = source.indexOf('{', match.index);
+        if (startIdx < 0) return null;
+
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = startIdx; i < source.length; i++) {
+            const ch = source[i];
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (ch === '\\' && inString) {
+                escaped = true;
+                continue;
+            }
+            if (ch === '"') {
+                inString = !inString;
+                continue;
+            }
+            if (inString) continue;
+            if (ch === '{') depth++;
+            else if (ch === '}') {
+                depth--;
+                if (depth === 0) {
+                    try {
+                        return JSON.parse(source.slice(startIdx, i + 1));
+                    } catch {
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function stripStreamingRangeParams(rawUrl) {
+        try {
+            const u = new URL(rawUrl);
+            u.searchParams.delete('range');
+            u.searchParams.delete('sq');
+            return u.toString();
+        } catch {
+            return rawUrl;
+        }
+    }
+
     function parseItagInfo(url) {
         if (!url) return { resolution: '720p', container: 'MP4', mediaType: 'video/mp4', label: '720p HD' };
         
@@ -132,10 +185,9 @@
                 const scripts = Array.from(document.querySelectorAll('script'));
                 for (const s of scripts) {
                     const txt = s.textContent || '';
-                    if (txt.includes('streamingData')) {
-                        const match = txt.match(/ytInitialPlayerResponse\s*=\s*({.+?});/) || txt.match(/var ytInitialPlayerResponse\s*=\s*({.+?});/);
-                        if (match) {
-                            const data = JSON.parse(match[1]);
+                    if (txt.includes('streamingData') && txt.includes('ytInitialPlayerResponse')) {
+                        const data = extractBalancedJsonObject(txt, 'ytInitialPlayerResponse');
+                        if (data) {
                             if (!title && data.videoDetails?.title) {
                                 title = data.videoDetails.title.trim();
                             }
@@ -375,10 +427,9 @@
                 const scripts = Array.from(document.querySelectorAll('script'));
                 for (const s of scripts) {
                     const text = s.textContent || '';
-                    if (text.includes('streamingData')) {
-                        const m = text.match(/ytInitialPlayerResponse\s*=\s*({.+?});/) || text.match(/var ytInitialPlayerResponse\s*=\s*({.+?});/);
-                        if (m) {
-                            const data = JSON.parse(m[1]);
+                    if (text.includes('streamingData') && text.includes('ytInitialPlayerResponse')) {
+                        const data = extractBalancedJsonObject(text, 'ytInitialPlayerResponse');
+                        if (data) {
                             if (data.streamingData?.hlsManifestUrl) {
                                 videoStreamUrl = data.streamingData.hlsManifestUrl;
                                 isHls = true;
@@ -411,9 +462,9 @@
                         break;
                     }
 
-                    // Live videoplayback stream — clean byte-range chunk parameters to get full stream
+                    // Live videoplayback stream — clean byte-range chunk parameters safely via URL API
                     if (name.includes('googlevideo.com/videoplayback')) {
-                        const cleanUrl = name.replace(/[?&]range=[^&]+/g, '').replace(/[?&]sq=[^&]+/g, '');
+                        const cleanUrl = stripStreamingRangeParams(name);
                         if (name.includes('mime=audio') || name.includes('itag=140') || name.includes('itag=251')) {
                             if (!audioStreamUrl) audioStreamUrl = cleanUrl;
                         } else {
@@ -427,7 +478,7 @@
             if (!videoStreamUrl && activeVideo) {
                 const src = activeVideo.currentSrc || activeVideo.src;
                 if (src && src.startsWith('http') && !src.startsWith('blob:')) {
-                    videoStreamUrl = src.replace(/[?&]range=[^&]+/g, '').replace(/[?&]sq=[^&]+/g, '');
+                    videoStreamUrl = stripStreamingRangeParams(src);
                     isHls = src.includes('.m3u8');
                 }
             }

@@ -1,14 +1,17 @@
 using System.Net;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SaveZonix.Core;
+using Zonix.Core.Engines;
 using Zonix.Core.Extractors;
 
 namespace Zonix.Core;
 
 public class M3U8Parser
 {
+    private const int MaxParseDepth = 4;
     private readonly HttpClient _httpClient;
     private readonly ExtractorDispatcher _dispatcher;
 
@@ -27,64 +30,83 @@ public class M3U8Parser
         _dispatcher = new ExtractorDispatcher(extractors);
     }
 
-    public async Task<StreamAnalysisResult> ParseAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ParseAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
-        var res = await _dispatcher.DispatchAsync(url, retryCount);
+        string normalized = ExtractorDispatcher.NormalizeTargetUrl(url);
+        var res = await _dispatcher.DispatchAsync(normalized, retryCount, cancellationToken);
         if (res != null && !string.IsNullOrWhiteSpace(res.Title))
         {
-            res.Title = MediaHelper.FormatEpisodeTitle(res.Title, url);
+            res.Title = MediaHelper.FormatEpisodeTitle(res.Title, normalized);
         }
         return res!;
     }
 
-    public async Task<StreamAnalysisResult> ParseInternalAsync(string url, int retryCount = 0)
+    public Task<StreamAnalysisResult> ParseInternalAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default) =>
+        ParseInternalRecursiveAsync(url, retryCount, depth: 0, visited: new HashSet<string>(StringComparer.OrdinalIgnoreCase), skipDirectCheck: false, cancellationToken);
+
+    private async Task<StreamAnalysisResult> ParseInternalRecursiveAsync(
+        string url,
+        int retryCount,
+        int depth,
+        HashSet<string> visited,
+        bool skipDirectCheck,
+        CancellationToken cancellationToken)
     {
-        var targetUri = new Uri(url);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var targetUri) ||
+            (targetUri.Scheme != Uri.UriSchemeHttp && targetUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException("Invalid or unsupported media URL.");
+        }
+
+        if (depth > MaxParseDepth)
+        {
+            throw new InvalidOperationException("Maximum stream resolution depth exceeded while resolving redirects/embeds.");
+        }
+
+        string visitKey = $"{url}|direct:{!skipDirectCheck}";
+        if (!visited.Add(visitKey))
+        {
+            throw new InvalidOperationException("Cyclic stream manifest reference detected.");
+        }
+
         var result = new StreamAnalysisResult
         {
             Title = GetSmartFallbackTitle(targetUri),
             Platform = DetectPlatformName(targetUri)
         };
 
-        // 0. Dedicated platform extractors
-        if (targetUri.Host.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) || 
-            targetUri.Host.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
-        {
-            return await new YouTubeExtractor(_httpClient).ExtractAsync(url, retryCount);
-        }
-
-        if (targetUri.Host.Contains("instagram.com", StringComparison.OrdinalIgnoreCase))
-        {
-            return await new InstagramExtractor(_httpClient).ExtractAsync(url, retryCount);
-        }
-
         // 1. Direct video file extension check (.mp4, .webm, .m4v)
-        if (IsDirectMediaExtension(targetUri) || IsKnownProgressiveMediaUri(targetUri))
+        if (!skipDirectCheck && (IsDirectMediaExtension(targetUri) || IsKnownProgressiveMediaUri(targetUri)))
         {
-            return await AnalyzeDirectMediaUrlAsync(url, result);
+            return await AnalyzeDirectMediaUrlAsync(url, result, depth, visited, retryCount, cancellationToken);
         }
 
-        // 2. Fetch Content with declarative header negotiation
-        var (content, finalUri, contentType) = await FetchContentWithNegotiationAsync(url);
+        // 2. Fetch Content with declarative header negotiation & streamed header check
+        var (content, finalUri, contentType) = await FetchContentWithNegotiationAsync(url, cancellationToken);
 
-        if (contentType.Contains("video/mp4") || contentType.Contains("video/webm"))
+        if (content == "__DIRECT_VIDEO__" ||
+            contentType.Contains("video/mp4", StringComparison.OrdinalIgnoreCase) ||
+            contentType.Contains("video/webm", StringComparison.OrdinalIgnoreCase) ||
+            contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
         {
-            return await AnalyzeDirectMediaUrlAsync(finalUri.ToString(), result);
+            return await AnalyzeDirectMediaUrlAsync(finalUri.ToString(), result, depth, visited, retryCount, cancellationToken);
         }
 
         // 3. HTML Webpage Analysis
-        if (content.Contains("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) || 
+        if (content.Contains("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) ||
             content.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
             content.Contains("<head", StringComparison.OrdinalIgnoreCase))
         {
             ExtractMetadataFromHtml(content, result);
-            var (detectedMasterUrl, detectedQualities) = await ExtractStreamsFromHtmlAsync(content, finalUri);
+            var (detectedMasterUrl, detectedQualities) = await ExtractStreamsFromHtmlAsync(content, finalUri, depth, visited, cancellationToken);
 
             if (!string.IsNullOrEmpty(detectedMasterUrl))
             {
                 try
                 {
-                    var innerResult = await ParseAsync(detectedMasterUrl);
+                    var innerResult = await ParseInternalRecursiveAsync(detectedMasterUrl, 0, depth + 1, visited, skipDirectCheck: false, cancellationToken);
                     if (string.IsNullOrEmpty(innerResult.ThumbnailUrl)) innerResult.ThumbnailUrl = result.ThumbnailUrl;
                     if (!string.IsNullOrEmpty(result.Title) && result.Title != "High-Definition Video Stream" && !result.Title.EndsWith("Video Stream"))
                     {
@@ -120,6 +142,10 @@ public class M3U8Parser
 
                     return innerResult;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
                 catch (Exception)
                 {
                     if (detectedQualities.Count > 0)
@@ -132,7 +158,6 @@ public class M3U8Parser
                         return result;
                     }
 
-                    // Fallback to direct detected stream URL
                     bool isM3u8Url = detectedMasterUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
                     result.IsDirectMediaFile = !isM3u8Url && (detectedMasterUrl.Contains(".mp4") || detectedMasterUrl.Contains(".webm"));
                     result.Qualities.Add(new StreamQuality
@@ -157,31 +182,27 @@ public class M3U8Parser
             }
             else
             {
-                // Special handling for Instagram
-                if (targetUri.Host.Contains("instagram"))
+                // Tightened SPA heuristic (avoid substring collisions like "reaction"/"interact")
+                bool isSpa = content.Contains("__NEXT_DATA__", StringComparison.Ordinal) ||
+                             content.Contains("__NUXT__", StringComparison.Ordinal) ||
+                             content.Contains("data-reactroot", StringComparison.OrdinalIgnoreCase) ||
+                             content.Contains("react-dom", StringComparison.OrdinalIgnoreCase);
+
+                if (retryCount < 1 && isSpa)
                 {
-                    var instagramResult = await new InstagramExtractor(_httpClient).ExtractAsync(url, retryCount);
-                    if (instagramResult != null)
-                    {
-                        return instagramResult;
-                    }
+                    await Task.Delay(1200 * (retryCount + 1), cancellationToken);
+                    return await ParseInternalRecursiveAsync(url, retryCount + 1, depth, new HashSet<string>(visited, StringComparer.OrdinalIgnoreCase), skipDirectCheck, cancellationToken);
                 }
 
-                // Delayed source check for SPAs (Next.js / client-side players)
-                if (retryCount < 2 && (content.Contains("__NEXT_DATA__") || content.Contains("react") || content.Contains("nextjs")))
-                {
-                    await Task.Delay(1500 * (retryCount + 1));
-                    return await ParseAsync(url, retryCount + 1);
-                }
-
-                if (content.Contains("__NEXT_DATA__") || targetUri.Host.Contains("pixelflix") || targetUri.Host.Contains("youtube"))
+                if (content.Contains("__NEXT_DATA__", StringComparison.Ordinal) ||
+                    targetUri.Host.Contains("pixelflix", StringComparison.OrdinalIgnoreCase))
                 {
                     result.RequiresBrowserContext = true;
-                    result.StatusMessage = $"This streaming player loads dynamically via browser JavaScript. Please open the link in your browser and use the Stream Helper extension to download at full speed.";
+                    result.StatusMessage = "This streaming player loads dynamically via browser JavaScript. Please open the link in your browser and use the SaveZonix extension to download at full speed.";
                     throw new Exception(result.StatusMessage);
                 }
 
-                throw new Exception("Webpage URL detected, but could not auto-extract a video stream. Please ensure the stream is active or use the Stream Helper browser extension.");
+                throw new Exception("Webpage URL detected, but could not auto-extract a video stream. Please ensure the stream is active or use the SaveZonix browser extension.");
             }
         }
 
@@ -202,34 +223,30 @@ public class M3U8Parser
             result.DurationSeconds = duration;
             result.IsDirectMediaFile = false;
 
-            // RFC 8216: In HLS, playlists without #EXT-X-ENDLIST are live streams with a rolling buffer
             bool hasEndList = content.Contains("#EXT-X-ENDLIST");
             result.IsLiveStream = !hasEndList;
 
-            if (result.IsLiveStream)
+            if (result.IsLiveStream && !string.IsNullOrEmpty(result.Platform) && !result.Platform.Contains("Live"))
             {
-                if (!string.IsNullOrEmpty(result.Platform) && !result.Platform.Contains("Live"))
-                {
-                    result.Platform += " (Live Broadcast)";
-                }
+                result.Platform += " (Live Broadcast)";
             }
 
-            // Always add a StreamQuality item so that the client UI receives an explicit choice with IsDirectFile = false
             if (result.Qualities.Count == 0)
             {
-                // If the stream URL is a single variant (e.g. 480p on xHamster / tube CDN), generate higher tier options
                 var resMatch = Regex.Match(url, @"\/(\d+p)(?:\.hls|\.av1)?\.mp4\.m3u8", RegexOptions.IgnoreCase);
-                if (resMatch.Success)
+                if (resMatch.Success && (finalUri.Host.Contains("xhcdn") || finalUri.Host.Contains("xhpingcdn") || finalUri.Host.Contains("xhamster")))
                 {
                     string currentLabel = resMatch.Groups[1].Value;
                     string[] targetTiers = { "1080p", "720p", "480p", "240p" };
                     foreach (var tier in targetTiers)
                     {
                         string siblingUrl = url.Replace($"/{currentLabel}", $"/{tier}");
-                        int h = int.Parse(tier.Replace("p", ""));
+                        if (!tier.Equals(currentLabel, StringComparison.OrdinalIgnoreCase) && !await ConfirmUrlExistsAsync(siblingUrl, cancellationToken))
+                            continue;
+                        int h = int.TryParse(tier.Replace("p", ""), out var ph) ? ph : 720;
                         result.Qualities.Add(new StreamQuality
                         {
-                            Resolution = h >= 1080 ? $"{tier} Full HD (Max Quality)" : (h >= 720 ? $"{tier} HD" : $"{tier} SD"),
+                            Resolution = h >= 1080 ? $"{tier} Full HD" : (h >= 720 ? $"{tier} HD" : $"{tier} SD"),
                             Url = siblingUrl,
                             IsDirectFile = false,
                             DurationSeconds = duration,
@@ -238,7 +255,8 @@ public class M3U8Parser
                     }
                     result.Qualities = result.Qualities.OrderByDescending(q => q.Bandwidth).ToList();
                 }
-                else
+
+                if (result.Qualities.Count == 0)
                 {
                     result.Qualities.Add(new StreamQuality
                     {
@@ -266,6 +284,22 @@ public class M3U8Parser
         }
     }
 
+    private async Task<bool> ConfirmUrlExistsAsync(string url, CancellationToken ct)
+    {
+        if (!StreamSecurityHelper.IsSafePublicDownloadUrl(url, out _, allowBareYouTubeId: false))
+            return false;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            using var req = new HttpRequestMessage(HttpMethod.Head, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+            using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            return resp.IsSuccessStatusCode;
+        }
+        catch { return false; }
+    }
+
     private static bool IsDirectMediaExtension(Uri uri)
     {
         string path = uri.AbsolutePath.ToLowerInvariant();
@@ -280,58 +314,62 @@ public class M3U8Parser
     {
         string host = uri.Host.ToLowerInvariant();
         string path = uri.AbsolutePath.ToLowerInvariant();
-
-        // Instagram CDN URLs intentionally omit a .mp4 filename extension,
-        // e.g. ...fbcdn.net/o1/v/t16/....  They are still progressive MP4s.
         return (host.Contains("cdninstagram.com") || host.Contains("fbcdn.net")) &&
                (path.Contains("/o1/v/") || path.Contains("/v/t"));
     }
 
-    private async Task<StreamAnalysisResult> AnalyzeDirectMediaUrlAsync(string url, StreamAnalysisResult result)
+    private async Task<StreamAnalysisResult> AnalyzeDirectMediaUrlAsync(
+        string url,
+        StreamAnalysisResult result,
+        int depth,
+        HashSet<string> visited,
+        int retryCount,
+        CancellationToken ct)
     {
         result.IsMaster = false;
         result.IsDirectMediaFile = true;
 
         long length = 0;
         string responseContentType = "";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var mediaUri))
+            throw new InvalidOperationException("Invalid media URL.");
+
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Head, url);
+            using var req = new HttpRequestMessage(HttpMethod.Head, mediaUri);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-            var referers = StreamSecurityHelper.GetCandidateReferers(new Uri(url));
+            var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
             if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]))
             {
                 req.Headers.TryAddWithoutValidation("Referer", referers[0]);
             }
 
-            using var res = await _httpClient.SendAsync(req);
+            using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             responseContentType = res.Content.Headers.ContentType?.MediaType ?? "";
             if (res.Content.Headers.ContentLength.HasValue && res.Content.Headers.ContentLength.Value > 0)
             {
                 length = res.Content.Headers.ContentLength.Value;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { }
 
-        // ── Guard: Some CDNs (e.g. okxxx1.com/get_file/...mp4/) serve HLS playlists
-        // from URLs that look like direct .mp4 files. Detect this via Content-Type
-        // or by checking the first bytes, and re-parse as HLS instead of downloading raw.
         bool looksLikeHls = responseContentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase)
                          || responseContentType.Contains("m3u", StringComparison.OrdinalIgnoreCase);
 
-        // If not already identified as HLS, perform a small GET peek if length is 0,
-        // suspiciously small (<100KB), or if the URL contains tube get_file patterns
+        // Read AT MOST 8 KB via ResponseHeadersRead to detect HLS playlists without buffering multi-GB video files
         if (!looksLikeHls && (length == 0 || length < 102400 || url.Contains("/get_file/", StringComparison.OrdinalIgnoreCase) || url.Contains("okxxx", StringComparison.OrdinalIgnoreCase)))
         {
             try
             {
-                using var peekReq = new HttpRequestMessage(HttpMethod.Get, url);
+                using var peekReq = new HttpRequestMessage(HttpMethod.Get, mediaUri);
                 peekReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-                var referers = StreamSecurityHelper.GetCandidateReferers(new Uri(url));
+                peekReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 8191);
+                var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
                 if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]))
                     peekReq.Headers.TryAddWithoutValidation("Referer", referers[0]);
 
-                using var peekRes = await _httpClient.SendAsync(peekReq, HttpCompletionOption.ResponseHeadersRead);
+                using var peekRes = await _httpClient.SendAsync(peekReq, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (peekRes.IsSuccessStatusCode)
                 {
                     var peekCt = peekRes.Content.Headers.ContentType?.MediaType ?? "";
@@ -342,45 +380,54 @@ public class M3U8Parser
                     }
                     else
                     {
-                        var snippet = await peekRes.Content.ReadAsStringAsync();
+                        await using var s = await peekRes.Content.ReadAsStreamAsync(ct);
+                        byte[] buf = new byte[8192];
+                        int n = await s.ReadAsync(buf.AsMemory(0, buf.Length), ct);
+                        string snippet = n > 0 ? System.Text.Encoding.UTF8.GetString(buf, 0, n) : string.Empty;
                         if (snippet.TrimStart().StartsWith("#EXTM3U", StringComparison.OrdinalIgnoreCase))
                         {
                             looksLikeHls = true;
                         }
                     }
+
+                    if (length == 0 && peekRes.Content.Headers.ContentRange?.Length is long crLen && crLen > 0)
+                    {
+                        length = crLen;
+                    }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
 
-        if (looksLikeHls)
+        if (looksLikeHls && depth < MaxParseDepth)
         {
             Console.WriteLine($"[M3U8Parser] Direct-media URL actually serves HLS playlist, re-parsing as HLS: {url}");
             result.IsDirectMediaFile = false;
             result.IsMaster = false;
-            return await ParseInternalAsync(url);
+            return await ParseInternalRecursiveAsync(url, retryCount, depth + 1, visited, skipDirectCheck: true, ct);
         }
 
-        // Fallback: Ranged GET (bytes 0-0) if HEAD returned 0 or was blocked
         if (length == 0)
         {
             try
             {
-                using var rangeReq = new HttpRequestMessage(HttpMethod.Get, url);
+                using var rangeReq = new HttpRequestMessage(HttpMethod.Get, mediaUri);
                 rangeReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
                 rangeReq.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
-                var referers = StreamSecurityHelper.GetCandidateReferers(new Uri(url));
+                var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
                 if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]))
                 {
                     rangeReq.Headers.TryAddWithoutValidation("Referer", referers[0]);
                 }
 
-                using var rangeRes = await _httpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead);
+                using var rangeRes = await _httpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (rangeRes.Content.Headers.ContentRange?.Length.HasValue == true && rangeRes.Content.Headers.ContentRange.Length.Value > 0)
                 {
                     length = rangeRes.Content.Headers.ContentRange.Length.Value;
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
 
@@ -390,8 +437,8 @@ public class M3U8Parser
         }
 
         result.ContentLengthBytes = length;
-        long calcBw = (length > 0 && result.DurationSeconds > 0) 
-            ? (long)((length * 8.0) / result.DurationSeconds) 
+        long calcBw = (length > 0 && result.DurationSeconds > 0)
+            ? (long)((length * 8.0) / result.DurationSeconds)
             : ((length > 0) ? (long)((length * 8.0) / 1800.0) : 0);
 
         result.Qualities = new List<StreamQuality>
@@ -572,102 +619,158 @@ public class M3U8Parser
         return $"{platform} Video Stream";
     }
 
-    internal async Task<(string Content, Uri FinalUri, string ContentType)> FetchContentWithNegotiationAsync(string url)
-    {
-        var targetUri = new Uri(url);
+    internal Task<(string Content, Uri FinalUri, string ContentType)> FetchContentWithNegotiationAsync(string url, CancellationToken ct = default) =>
+        FetchContentWithNegotiationInternalAsync(url, ct);
 
-        // Some tube hosts reject .NET's TLS fingerprint or have SSL cipher mismatches.
-        // Resolve page with curl first before standard negotiation.
-        if ((targetUri.Host.Contains("freepornvideo.sex", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("mat6tube.com", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("pron.click", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("pornhub.com", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("pornhub.org", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("phncdn.com", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("xnxx.com", StringComparison.OrdinalIgnoreCase) ||
-             targetUri.Host.Contains("xvideos.com", StringComparison.OrdinalIgnoreCase)) &&
-            !IsDirectMediaExtension(targetUri))
+    private async Task<(string Content, Uri FinalUri, string ContentType)> FetchContentWithNegotiationInternalAsync(string url, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var targetUri) ||
+            !StreamSecurityHelper.IsSafePublicDownloadUrl(url, out _, allowBareYouTubeId: false))
         {
-            var curlHtml = await FetchHtmlWithCurlAsync(url, targetUri);
+            throw new InvalidOperationException("Invalid or blocked target URL.");
+        }
+
+        bool isTubeHost =
+            targetUri.Host.Contains("freepornvideo.sex", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("mat6tube.com", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("pron.click", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("pornhub.com", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("pornhub.org", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("phncdn.com", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("xnxx.com", StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Host.Contains("xvideos.com", StringComparison.OrdinalIgnoreCase);
+
+        if (isTubeHost && !IsDirectMediaExtension(targetUri))
+        {
+            var (curlHtml, effUri, effCt) = await FetchWithCurlDetailedAsync(url, targetUri, isTubeHost, ct);
             if (!string.IsNullOrWhiteSpace(curlHtml))
             {
-                return (curlHtml, targetUri, "text/html");
+                return (curlHtml, effUri ?? targetUri, effCt ?? "text/html");
             }
         }
-        var referers = StreamSecurityHelper.GetCandidateReferers(targetUri);
 
+        string? vaultCookie = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(targetUri);
+        string? effectiveCookie = !string.IsNullOrEmpty(vaultCookie)
+            ? vaultCookie
+            : (isTubeHost ? "platform=pc; bs=1; ss=1; accessAgeDisclaimerPH=1; age_verified=1; _sv=1" : null);
+
+        var referers = StreamSecurityHelper.GetCandidateReferers(targetUri);
         foreach (var referer in referers)
         {
+            ct.ThrowIfCancellationRequested();
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                using var request = new HttpRequestMessage(HttpMethod.Get, targetUri);
                 request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-                request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+                request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
                 request.Headers.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
-                request.Headers.TryAddWithoutValidation("Cookie", "platform=pc; bs=1; ss=1; accessAgeDisclaimerPH=1; age_verified=1; _sv=1");
-
+                if (!string.IsNullOrEmpty(effectiveCookie))
+                    request.Headers.TryAddWithoutValidation("Cookie", effectiveCookie);
                 if (!string.IsNullOrEmpty(referer))
-                {
                     request.Headers.TryAddWithoutValidation("Referer", referer);
-                }
 
-                using var response = await _httpClient.SendAsync(request);
+                using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (response.IsSuccessStatusCode)
                 {
-                    var body = await response.Content.ReadAsStringAsync();
+                    var finalUri = response.RequestMessage?.RequestUri ?? targetUri;
                     var cType = response.Content.Headers.ContentType?.MediaType ?? string.Empty;
+                    var len = response.Content.Headers.ContentLength ?? 0;
+
+                    if (cType.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ||
+                        (cType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase) && len > 1024 * 1024) ||
+                        len > 10 * 1024 * 1024)
+                    {
+                        return ("__DIRECT_VIDEO__", finalUri, string.IsNullOrEmpty(cType) ? "video/mp4" : cType);
+                    }
+
+                    var body = await ReadBoundedTextAsync(response.Content, 8 * 1024 * 1024, ct);
                     if (!string.IsNullOrWhiteSpace(body))
                     {
-                        return (body, response.RequestMessage?.RequestUri ?? targetUri, cType);
+                        return (body, finalUri, cType);
                     }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
 
         try
         {
-            using var finalReq = new HttpRequestMessage(HttpMethod.Get, url);
+            using var finalReq = new HttpRequestMessage(HttpMethod.Get, targetUri);
             finalReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
             finalReq.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-            finalReq.Headers.TryAddWithoutValidation("Cookie", "platform=pc; bs=1; ss=1; accessAgeDisclaimerPH=1; age_verified=1; _sv=1");
-            using var finalRes = await _httpClient.SendAsync(finalReq);
-            
-            if (finalRes.StatusCode == HttpStatusCode.Forbidden || (int)finalRes.StatusCode == 403)
+            if (!string.IsNullOrEmpty(effectiveCookie))
+                finalReq.Headers.TryAddWithoutValidation("Cookie", effectiveCookie);
+
+            using var finalRes = await _httpClient.SendAsync(finalReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (finalRes.StatusCode == HttpStatusCode.Forbidden)
             {
-                var curlHtml = await FetchHtmlWithCurlAsync(url, targetUri);
+                var (curlHtml, effUri, effCt) = await FetchWithCurlDetailedAsync(url, targetUri, isTubeHost, ct);
                 if (!string.IsNullOrWhiteSpace(curlHtml))
                 {
-                    return (curlHtml, targetUri, "text/html");
+                    return (curlHtml, effUri ?? targetUri, effCt ?? "text/html");
                 }
-                throw new HttpRequestException($"Site '{targetUri.Host}' is protected by Cloudflare bot verification. Please play the video in your Chrome browser and click the Stream Helper extension (or copy the direct .m3u8 / .mp4 stream URL) to download!");
+                throw new HttpRequestException($"Site '{targetUri.Host}' rejected automated requests (HTTP 403). Please play the video in Chrome and use the SaveZonix extension.");
             }
 
             finalRes.EnsureSuccessStatusCode();
+            var finalUri = finalRes.RequestMessage?.RequestUri ?? targetUri;
+            var resCt = finalRes.Content.Headers.ContentType?.MediaType ?? string.Empty;
+            var resLen = finalRes.Content.Headers.ContentLength ?? 0;
 
-            var content = await finalRes.Content.ReadAsStringAsync();
-            var ct = finalRes.Content.Headers.ContentType?.MediaType ?? string.Empty;
-            return (content, finalRes.RequestMessage?.RequestUri ?? targetUri, ct);
+            if (resCt.StartsWith("video/", StringComparison.OrdinalIgnoreCase) || resLen > 10 * 1024 * 1024)
+            {
+                return ("__DIRECT_VIDEO__", finalUri, string.IsNullOrEmpty(resCt) ? "video/mp4" : resCt);
+            }
+
+            var content = await ReadBoundedTextAsync(finalRes.Content, 8 * 1024 * 1024, ct);
+            return (content, finalUri, resCt);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            if (ex is HttpRequestException hre && hre.Message.Contains("Cloudflare"))
+            if (ex is HttpRequestException hre && hre.Message.Contains("rejected automated requests", StringComparison.OrdinalIgnoreCase))
             {
                 throw;
             }
 
-            var curlHtml = await FetchHtmlWithCurlAsync(url, targetUri);
+            var (curlHtml, effUri, effCt) = await FetchWithCurlDetailedAsync(url, targetUri, isTubeHost, ct);
             if (!string.IsNullOrWhiteSpace(curlHtml))
             {
-                return (curlHtml, targetUri, "text/html");
+                return (curlHtml, effUri ?? targetUri, effCt ?? "text/html");
             }
             throw;
         }
     }
 
+    private static async Task<string> ReadBoundedTextAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[16384];
+        int total = 0;
+        int read;
+        while (total < maxBytes && (read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, maxBytes - total)), ct)) > 0)
+        {
+            ms.Write(buffer, 0, read);
+            total += read;
+        }
+        return System.Text.Encoding.UTF8.GetString(ms.ToArray());
+    }
+
     internal static async Task<string?> FetchHtmlWithCurlAsync(string url, Uri targetUri)
     {
+        var (html, _, _) = await FetchWithCurlDetailedAsync(url, targetUri, sendTubeAgeCookies: false, CancellationToken.None);
+        return html;
+    }
+
+    private static async Task<(string? Html, Uri? EffectiveUri, string? ContentType)> FetchWithCurlDetailedAsync(
+        string url, Uri targetUri, bool sendTubeAgeCookies, CancellationToken ct)
+    {
+        if (!StreamSecurityHelper.IsSafePublicDownloadUrl(url, out _, allowBareYouTubeId: false))
+            return (null, null, null);
+
         string? tempFile = null;
+        Process? process = null;
         try
         {
             string executable = OperatingSystem.IsWindows()
@@ -677,25 +780,37 @@ public class M3U8Parser
             var startInfo = new ProcessStartInfo
             {
                 FileName = executable,
+                RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
             startInfo.ArgumentList.Add("--silent");
             startInfo.ArgumentList.Add("--show-error");
+            startInfo.ArgumentList.Add("--fail");
             startInfo.ArgumentList.Add("--location");
-            startInfo.ArgumentList.Add("--insecure");
             startInfo.ArgumentList.Add("--max-time");
             startInfo.ArgumentList.Add("30");
             startInfo.ArgumentList.Add("--output");
             startInfo.ArgumentList.Add(tempFile);
+            startInfo.ArgumentList.Add("--write-out");
+            startInfo.ArgumentList.Add("%{url_effective}\t%{content_type}");
             startInfo.ArgumentList.Add("--user-agent");
             startInfo.ArgumentList.Add("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36");
             startInfo.ArgumentList.Add("--header");
             startInfo.ArgumentList.Add("Accept-Language: en-US,en;q=0.9");
-            startInfo.ArgumentList.Add("--header");
-            startInfo.ArgumentList.Add("Cookie: platform=pc; bs=1; ss=1; accessAgeDisclaimerPH=1; age_verified=1; _sv=1");
-            
+
+            string? cookieHeader = CookieVaultEngine.DefaultInstance?.GetCookieHeaderForUri(targetUri);
+            if (string.IsNullOrEmpty(cookieHeader) && sendTubeAgeCookies)
+            {
+                cookieHeader = "platform=pc; bs=1; ss=1; accessAgeDisclaimerPH=1; age_verified=1; _sv=1";
+            }
+            if (!string.IsNullOrEmpty(cookieHeader))
+            {
+                startInfo.ArgumentList.Add("--header");
+                startInfo.ArgumentList.Add($"Cookie: {cookieHeader}");
+            }
+
             var candidateReferers = StreamSecurityHelper.GetCandidateReferers(targetUri);
             string referer = candidateReferers.Count > 0 ? candidateReferers[0] : $"{targetUri.Scheme}://{targetUri.Host}/";
             startInfo.ArgumentList.Add("--referer");
@@ -709,44 +824,126 @@ public class M3U8Parser
 
             startInfo.ArgumentList.Add(url);
 
-            using var process = Process.Start(startInfo);
-            if (process == null) return null;
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
-            var stderr = process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync(timeout.Token);
-            _ = await stderr;
-            string html = File.Exists(tempFile) ? await File.ReadAllTextAsync(tempFile, timeout.Token) : string.Empty;
+            process = Process.Start(startInfo);
+            if (process == null) return (null, null, null);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(35));
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
+
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                MediaHelper.SafeKillProcessTree(process);
+                if (ct.IsCancellationRequested) throw;
+                return (null, null, null);
+            }
+
+            string metaLine = (await stdoutTask).Trim();
+            _ = await stderrTask;
+
+            if (process.ExitCode != 0 || !File.Exists(tempFile))
+            {
+                return (null, null, null);
+            }
+
+            Uri? effUri = null;
+            string? effCt = null;
+            var metaParts = metaLine.Split('\t');
+            if (metaParts.Length >= 1 && Uri.TryCreate(metaParts[0].Trim(), UriKind.Absolute, out var u))
+                effUri = u;
+            if (metaParts.Length >= 2 && !string.IsNullOrWhiteSpace(metaParts[1]))
+                effCt = metaParts[1].Split(';')[0].Trim();
+
+            string html = await File.ReadAllTextAsync(tempFile, ct);
             Console.WriteLine($"[Curl Fetcher] curl exit={process.ExitCode}, html={html.Length} bytes for {targetUri.Host}");
-            
-            return (html.Contains("#EXTM3U") || html.Length > 200) ? html : null;
+
+            return (html.Contains("#EXTM3U") || html.Length > 200) ? (html, effUri, effCt) : (null, null, null);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            Console.WriteLine($"[KVS Extractor] curl fallback failed: {ex.Message}");
-            return null;
+            Console.WriteLine($"[Curl Fetcher] fallback failed: {ex.Message}");
+            return (null, null, null);
         }
         finally
         {
+            process?.Dispose();
             try { if (!string.IsNullOrEmpty(tempFile) && File.Exists(tempFile)) File.Delete(tempFile); } catch { }
         }
     }
 
-    private async Task<(string? MasterUrl, List<StreamQuality> Qualities)> ExtractStreamsFromHtmlAsync(string html, Uri baseUri)
+    private static string SafeUnescapeStreamUrl(string raw, bool alreadyJsonDecoded = false)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        string s = raw;
+        if (!alreadyJsonDecoded)
+        {
+            s = s.Replace("\\/", "/")
+                 .Replace("\\u0026", "&", StringComparison.OrdinalIgnoreCase)
+                 .Replace("\\u002F", "/", StringComparison.OrdinalIgnoreCase)
+                 .Replace("\\u003D", "=", StringComparison.OrdinalIgnoreCase)
+                 .Replace("\\u003F", "?", StringComparison.OrdinalIgnoreCase);
+        }
+        return s.Replace("&amp;", "&").Trim();
+    }
+
+    internal static string? ExtractBalancedJsonBlock(string source, string propertyName, char openChar, char closeChar)
+    {
+        if (string.IsNullOrEmpty(source)) return null;
+        var keyMatch = Regex.Match(source, $@"[""']{Regex.Escape(propertyName)}[""']\s*:\s*{Regex.Escape(openChar.ToString())}", RegexOptions.IgnoreCase);
+        if (!keyMatch.Success) return null;
+
+        int startIdx = source.IndexOf(openChar, keyMatch.Index + propertyName.Length);
+        if (startIdx < 0) return null;
+
+        int depth = 0;
+        bool inString = false;
+        char quoteChar = '\0';
+        for (int i = startIdx; i < source.Length; i++)
+        {
+            char c = source[i];
+            if (inString)
+            {
+                if (c == '\\') { i++; continue; }
+                if (c == quoteChar) inString = false;
+                continue;
+            }
+            if (c == '"' || c == '\'') { inString = true; quoteChar = c; continue; }
+            if (c == openChar) depth++;
+            else if (c == closeChar)
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    return source.Substring(startIdx, i - startIdx + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    private async Task<(string? MasterUrl, List<StreamQuality> Qualities)> ExtractStreamsFromHtmlAsync(
+        string html, Uri baseUri, int depth, HashSet<string> visited, CancellationToken ct)
     {
         string cleanedHtml = html.Replace("\\/", "/");
         var qualities = new List<StreamQuality>();
-        // 0. Dedicated XNXX & XVideos Player Stream Extractor (Full 1080p/4K HLS Master & High MP4)
+
+        // 0. Dedicated XNXX & XVideos Player Stream Extractor
         var xnxxHlsMatch = Regex.Match(cleanedHtml, @"html5player\.setVideoHLS\s*\(\s*['""]([^'""]+\.m3u8[^'""]*)['""]\s*\)", RegexOptions.IgnoreCase);
         if (xnxxHlsMatch.Success)
         {
-            string hlsUrl = xnxxHlsMatch.Groups[1].Value.Replace("\\/", "/");
+            string hlsUrl = SafeUnescapeStreamUrl(xnxxHlsMatch.Groups[1].Value);
             return (ResolveUrl(baseUri, hlsUrl), qualities);
         }
 
         var xnxxHighMatch = Regex.Match(cleanedHtml, @"html5player\.setVideoUrlHigh\s*\(\s*['""]([^'""]+\.mp4[^'""]*)['""]\s*\)", RegexOptions.IgnoreCase);
         if (xnxxHighMatch.Success)
         {
-            string highUrl = xnxxHighMatch.Groups[1].Value.Replace("\\/", "/");
+            string highUrl = SafeUnescapeStreamUrl(xnxxHighMatch.Groups[1].Value);
             qualities.Add(new StreamQuality
             {
                 Resolution = "1080p Full HD (High Quality)",
@@ -757,7 +954,7 @@ public class M3U8Parser
             var xnxxLowMatch = Regex.Match(cleanedHtml, @"html5player\.setVideoUrlLow\s*\(\s*['""]([^'""]+\.mp4[^'""]*)['""]\s*\)", RegexOptions.IgnoreCase);
             if (xnxxLowMatch.Success)
             {
-                string lowUrl = xnxxLowMatch.Groups[1].Value.Replace("\\/", "/");
+                string lowUrl = SafeUnescapeStreamUrl(xnxxLowMatch.Groups[1].Value);
                 qualities.Add(new StreamQuality
                 {
                     Resolution = "360p SD (Low Quality)",
@@ -766,169 +963,13 @@ public class M3U8Parser
                     Bandwidth = 800000
                 });
             }
-            return (qualities[0].Url, qualities);
+            var sortedXnxx = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+            return (sortedXnxx[0].Url, sortedXnxx);
         }
 
-        // 0a. Automatic PixelFlix / ReelsDownload API Stream Resolver
-        var pfMatch = Regex.Match(baseUri.ToString(), @"pixelflix\.cc/(?:watch|title)/(tv|movie)/(\d+)", RegexOptions.IgnoreCase);
-        if (pfMatch.Success)
-        {
-            string type = pfMatch.Groups[1].Value.ToLower();
-            string tmdbId = pfMatch.Groups[2].Value;
-            var (sea, ep, _) = MediaHelper.ExtractSeasonAndEpisode(baseUri.ToString());
-            int sNum = sea ?? 1;
-            int eNum = ep ?? 1;
-
-            var extractApis = type == "tv"
-                ? new[]
-                {
-                    $"https://embed.reelsdownload.online/api/cinemaos-extract?type=tv&tmdb_id={tmdbId}&season={sNum}&episode={eNum}",
-                    $"https://embed.reelsdownload.online/api/redflix-extract?type=tv&tmdb_id={tmdbId}&season={sNum}&episode={eNum}",
-                    $"https://embed.reelsdownload.online/api/vidxgo-extract?type=tv&tmdb_id={tmdbId}&season={sNum}&episode={eNum}",
-                    $"https://embed.reelsdownload.online/api/rive-extract?type=tv&tmdb_id={tmdbId}&season={sNum}&episode={eNum}"
-                }
-                : new[]
-                {
-                    $"https://embed.reelsdownload.online/api/cinemaos-extract?type=movie&tmdb_id={tmdbId}",
-                    $"https://embed.reelsdownload.online/api/redflix-extract?type=movie&tmdb_id={tmdbId}",
-                    $"https://embed.reelsdownload.online/api/vidxgo-extract?type=movie&tmdb_id={tmdbId}",
-                    $"https://embed.reelsdownload.online/api/rive-extract?type=movie&tmdb_id={tmdbId}"
-                };
-
-            string referer = type == "tv"
-                ? $"https://embed.reelsdownload.online/player/{tmdbId}/{sNum}/{eNum}?key=k_5661ac637169a1733857dc50"
-                : $"https://embed.reelsdownload.online/player/{tmdbId}?key=k_5661ac637169a1733857dc50";
-
-            foreach (var api in extractApis)
-            {
-                try
-                {
-                    using var apiReq = new HttpRequestMessage(HttpMethod.Get, api);
-                    apiReq.Headers.TryAddWithoutValidation("Referer", referer);
-                    apiReq.Headers.TryAddWithoutValidation("Origin", "https://embed.reelsdownload.online");
-                    apiReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                    using var apiRes = await _httpClient.SendAsync(apiReq, cts.Token);
-                    if (apiRes.IsSuccessStatusCode)
-                    {
-                        var jsonContent = await apiRes.Content.ReadAsStringAsync();
-                        if (string.IsNullOrWhiteSpace(jsonContent)) continue;
-
-                        var lines = jsonContent.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                        var extractedStreams = new List<(string url, string quality, string type, string label)>();
-
-                        foreach (var line in lines)
-                        {
-                            try
-                            {
-                                using var doc = JsonDocument.Parse(line.Trim());
-                                var root = doc.RootElement;
-
-                                if (root.TryGetProperty("source", out var srcEl) && srcEl.ValueKind == JsonValueKind.Object)
-                                {
-                                    string? u = srcEl.TryGetProperty("url", out var uProp) ? uProp.GetString() : null;
-                                    string q = srcEl.TryGetProperty("quality", out var qProp) ? (qProp.GetString() ?? "1080p") : "1080p";
-                                    string t = srcEl.TryGetProperty("type", out var tProp) ? (tProp.GetString() ?? "") : "";
-                                    string lbl = srcEl.TryGetProperty("label", out var lProp) ? (lProp.GetString() ?? "") : "";
-                                    if (!string.IsNullOrEmpty(u)) extractedStreams.Add((u, q, t, lbl));
-                                }
-                                else if (root.TryGetProperty("sources", out var sourcesEl) && sourcesEl.ValueKind == JsonValueKind.Array)
-                                {
-                                    foreach (var s in sourcesEl.EnumerateArray())
-                                    {
-                                        string? u = s.TryGetProperty("url", out var uProp) ? uProp.GetString() : null;
-                                        string q = s.TryGetProperty("quality", out var qProp) ? (qProp.GetString() ?? "1080p") : "1080p";
-                                        string t = s.TryGetProperty("type", out var tProp) ? (tProp.GetString() ?? "") : "";
-                                        string lbl = s.TryGetProperty("label", out var lProp) ? (lProp.GetString() ?? "") : "";
-                                        if (!string.IsNullOrEmpty(u)) extractedStreams.Add((u, q, t, lbl));
-                                    }
-                                }
-                                else if (root.TryGetProperty("url", out var directUrlProp) && directUrlProp.ValueKind == JsonValueKind.String)
-                                {
-                                    string? u = directUrlProp.GetString();
-                                    if (!string.IsNullOrEmpty(u)) extractedStreams.Add((u, "1080p", "direct", "Direct Stream"));
-                                }
-                            }
-                            catch { }
-                        }
-
-                        if (extractedStreams.Count > 0)
-                        {
-                            var dashStream = extractedStreams.FirstOrDefault(s => s.type.Equals("dash", StringComparison.OrdinalIgnoreCase) || s.url.Contains(".mpd", StringComparison.OrdinalIgnoreCase));
-                            var mp4Streams = extractedStreams.Where(s => s.url.Contains(".mp4", StringComparison.OrdinalIgnoreCase)).ToList();
-                            var hlsStreams = extractedStreams.Where(s => s.url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase)).ToList();
-
-                            if (!string.IsNullOrEmpty(dashStream.url))
-                            {
-                                qualities.Add(new StreamQuality
-                                {
-                                    Resolution = "1080p Full HD (Adaptive Stream)",
-                                    Url = dashStream.url,
-                                    IsDirectFile = false,
-                                    Bandwidth = 4500000
-                                });
-                                qualities.Add(new StreamQuality
-                                {
-                                    Resolution = "720p HD (Adaptive Stream)",
-                                    Url = dashStream.url,
-                                    IsDirectFile = false,
-                                    Bandwidth = 2500000
-                                });
-                                qualities.Add(new StreamQuality
-                                {
-                                    Resolution = "480p SD (Adaptive Stream)",
-                                    Url = dashStream.url,
-                                    IsDirectFile = false,
-                                    Bandwidth = 1200000
-                                });
-                            }
-
-                            foreach (var hls in hlsStreams)
-                            {
-                                string resLabel = string.IsNullOrWhiteSpace(hls.quality) ? "1080p FHD (HLS)" : $"{hls.quality} (HLS)";
-                                if (!qualities.Any(q => q.Url == hls.url))
-                                {
-                                    qualities.Add(new StreamQuality
-                                    {
-                                        Resolution = resLabel,
-                                        Url = hls.url,
-                                        IsDirectFile = false,
-                                        Bandwidth = 3500000
-                                    });
-                                }
-                            }
-
-                            foreach (var mp4 in mp4Streams)
-                            {
-                                string resLabel = string.IsNullOrWhiteSpace(mp4.quality) ? "1080p (MP4)" : $"{mp4.quality} {mp4.label} (MP4)".Trim();
-                                if (!qualities.Any(q => q.Url == mp4.url))
-                                {
-                                    qualities.Add(new StreamQuality
-                                    {
-                                        Resolution = resLabel,
-                                        Url = mp4.url,
-                                        IsDirectFile = true,
-                                        Bandwidth = 4500000
-                                    });
-                                }
-                            }
-
-                            if (qualities.Count > 0)
-                            {
-                                return (qualities[0].Url, qualities);
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-        }
-
-        // 0a. xHamster Multi-Resolution HLS & HTML5 Stream Parser (supports modern window.initials, xplayerSettings, multi= patterns, and HD variants)
+        // 0a. xHamster Multi-Resolution HLS & HTML5 Stream Parser
         try
         {
-            // (1) Check modern xHamster multi= pattern with any delimiter structure
             var xhMultiMatch = Regex.Match(cleanedHtml, @"(https?:\/\/[^\s""'<>]+multi=[^\s""'<>]+\/[^\s""'<>]+\/(?:_TPL_|\d+p)[^\s""'<>]+\.m3u8)", RegexOptions.IgnoreCase);
             if (!xhMultiMatch.Success)
             {
@@ -942,7 +983,6 @@ public class M3U8Parser
                 if (multiPartMatch.Success)
                 {
                     string multiPart = multiPartMatch.Groups[1].Value;
-                    // Extract all resolution labels (2160p, 1080p, 720p, 480p, 360p, 240p, 144p)
                     var labelMatches = Regex.Matches(multiPart, @"(\d+p)");
                     var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -965,30 +1005,9 @@ public class M3U8Parser
                             IsDirectFile = false
                         });
                     }
-
-                    // Also check for widthxheight:label format
-                    if (qualities.Count == 0)
-                    {
-                        var qEntries = Regex.Matches(multiPart, @"(?:(\d+x\d+):)?(\d+p)");
-                        foreach (Match qe in qEntries)
-                        {
-                            string label = qe.Groups[2].Value;
-                            if (!seenLabels.Add(label)) continue;
-                            string specificPlaylistUrl = Regex.Replace(masterRawUrl, @"\/(_TPL_|\d+p)", $"/{label}");
-                            int h = int.TryParse(Regex.Match(label, @"\d+").Value, out var ph) ? ph : 720;
-                            qualities.Add(new StreamQuality
-                            {
-                                Resolution = h >= 1080 ? $"{label} Full HD" : (h >= 720 ? $"{label} HD" : $"{label} SD"),
-                                Url = specificPlaylistUrl,
-                                Bandwidth = h * 7000L,
-                                IsDirectFile = false
-                            });
-                        }
-                    }
                 }
             }
 
-            // (2) Check window.initials or JSON player settings for explicit quality mappings
             var jsonSourcesMatches = Regex.Matches(cleanedHtml, @"""(?:sources|hls|mp4)""\s*:\s*\{([^}]+)\}", RegexOptions.IgnoreCase);
             foreach (Match jsm in jsonSourcesMatches)
             {
@@ -996,7 +1015,7 @@ public class M3U8Parser
                 foreach (Match kv in kvPairs)
                 {
                     string label = kv.Groups[1].Value;
-                    string streamUrl = kv.Groups[2].Value.Replace("\\/", "/");
+                    string streamUrl = SafeUnescapeStreamUrl(kv.Groups[2].Value);
                     int h = int.TryParse(Regex.Match(label, @"\d+").Value, out var ph) ? ph : 720;
                     if (!qualities.Any(q => q.Url == streamUrl))
                     {
@@ -1011,37 +1030,13 @@ public class M3U8Parser
                 }
             }
 
-            // (3) Check for direct xhcdn HLS master or variant URLs in page
             if (qualities.Count == 0 && (baseUri.Host.Contains("xhamster") || cleanedHtml.Contains("xhcdn") || cleanedHtml.Contains("xhpingcdn")))
             {
                 var xhUrls = Regex.Matches(cleanedHtml, @"(https?:\/\/[^\s""'<>]*(?:xhcdn|xhpingcdn)[^\s""'<>]+\.m3u8[^\s""'<>]*)", RegexOptions.IgnoreCase);
                 foreach (Match xu in xhUrls)
                 {
-                    string mUrl = xu.Groups[1].Value.Replace("\\/", "/");
-                    // If this is a specific variant (e.g. 480p or 720p), generate siblings
-                    var resMatch = Regex.Match(mUrl, @"\/(\d+p)(?:\.hls|\.av1)?\.mp4\.m3u8", RegexOptions.IgnoreCase);
-                    if (resMatch.Success)
-                    {
-                        string currentLabel = resMatch.Groups[1].Value;
-                        string[] targetTiers = { "1080p", "720p", "480p", "240p" };
-                        foreach (var tier in targetTiers)
-                        {
-                            string siblingUrl = mUrl.Replace($"/{currentLabel}", $"/{tier}");
-                            int h = int.Parse(tier.Replace("p", ""));
-                            if (!qualities.Any(q => q.Url == siblingUrl))
-                            {
-                                qualities.Add(new StreamQuality
-                                {
-                                    Resolution = h >= 1080 ? $"{tier} Full HD" : (h >= 720 ? $"{tier} HD" : $"{tier} SD"),
-                                    Url = siblingUrl,
-                                    Bandwidth = h * 7000L,
-                                    IsDirectFile = false
-                                });
-                            }
-                        }
-                        break;
-                    }
-                    else if (!qualities.Any(q => q.Url == mUrl))
+                    string mUrl = SafeUnescapeStreamUrl(xu.Groups[1].Value);
+                    if (!qualities.Any(q => q.Url == mUrl))
                     {
                         qualities.Add(new StreamQuality
                         {
@@ -1065,17 +1060,16 @@ public class M3U8Parser
             Console.WriteLine($"[xHamster Extractor Error] {ex.Message}");
         }
 
-        // 0b. mat6tube & pvvstream direct MP4 Full Video Extractor (strictly exclude 'tr_' preview trailers)
+        // 0b. mat6tube & pvvstream direct MP4 Full Video Extractor
         var mat6Matches = Regex.Matches(cleanedHtml, @"(https?:\/\/[^""'\s<>]*(?:pvvstream\.pro\/videos\/)[^""'\s<>]*(?:vid_)(?:\d+p)\.mp4[^""'\s<>]*)", RegexOptions.IgnoreCase);
         foreach (Match m6 in mat6Matches)
         {
-            string streamUrl = Regex.Unescape(m6.Groups[1].Value).Replace("\\u0026", "&").Replace("&amp;", "&");
-            string label = "720p HD";
-            if (streamUrl.Contains("1080p")) label = "1080p Full HD";
-            else if (streamUrl.Contains("720p")) label = "720p HD";
-            else if (streamUrl.Contains("480p")) label = "480p SD";
-            else if (streamUrl.Contains("360p")) label = "360p SD";
-            else if (streamUrl.Contains("240p")) label = "240p SD";
+            string streamUrl = SafeUnescapeStreamUrl(m6.Groups[1].Value);
+            string label = streamUrl.Contains("1080p") ? "1080p Full HD" :
+                           streamUrl.Contains("720p") ? "720p HD" :
+                           streamUrl.Contains("480p") ? "480p SD" :
+                           streamUrl.Contains("360p") ? "360p SD" :
+                           streamUrl.Contains("240p") ? "240p SD" : "720p HD";
 
             if (!qualities.Any(q => q.Url == streamUrl))
             {
@@ -1091,10 +1085,11 @@ public class M3U8Parser
         }
         if (qualities.Count > 0)
         {
-            return (qualities[0].Url, qualities.OrderByDescending(q => q.Bandwidth).ToList());
+            var sorted = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+            return (sorted[0].Url, sorted);
         }
 
-        // 0c. Parse SpankBang & Tube stream_data: var stream_data = { "240p": ["https://...mp4"], "720p": ["https://...mp4"] }
+        // 0c. Parse SpankBang & Tube stream_data
         var streamDataMatches = Regex.Matches(cleanedHtml, @"(?:var\s+)?(?:stream_data|play_streams|video_sources|sources_data|streams)\s*=\s*(\{[\s\S]*?\});", RegexOptions.IgnoreCase);
         foreach (Match sdm in streamDataMatches)
         {
@@ -1111,7 +1106,7 @@ public class M3U8Parser
                         foreach (var item in prop.Value.EnumerateArray())
                         {
                             var strVal = item.GetString();
-                            if (!string.IsNullOrEmpty(strVal) && (strVal.Contains(".mp4") || strVal.Contains(".m3u8") || strVal.Contains(".webm") || strVal.Contains("http")))
+                            if (!string.IsNullOrEmpty(strVal) && (strVal.Contains(".mp4") || strVal.Contains(".m3u8") || strVal.Contains(".webm") || strVal.StartsWith("http", StringComparison.OrdinalIgnoreCase)))
                             {
                                 sUrl = strVal;
                                 break;
@@ -1123,15 +1118,15 @@ public class M3U8Parser
                         sUrl = prop.Value.GetString();
                     }
 
-                    if (!string.IsNullOrEmpty(sUrl) && (sUrl.Contains(".mp4") || sUrl.Contains(".m3u8") || sUrl.Contains(".webm") || sUrl.StartsWith("http")))
+                    if (!string.IsNullOrEmpty(sUrl) && (sUrl.Contains(".mp4") || sUrl.Contains(".m3u8") || sUrl.Contains(".webm") || sUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)))
                     {
-                        string cleanUrl = Regex.Unescape(sUrl);
+                        string cleanUrl = SafeUnescapeStreamUrl(sUrl, alreadyJsonDecoded: true);
                         int h = int.TryParse(Regex.Match(qLabel, @"\d+").Value, out var ph) ? ph : 720;
                         if (!qualities.Any(q => q.Url == cleanUrl))
                         {
                             qualities.Add(new StreamQuality
                             {
-                                Resolution = $"{qLabel.ToUpper()} (Direct)",
+                                Resolution = $"{qLabel.ToUpperInvariant()} (Direct)",
                                 Url = cleanUrl,
                                 IsDirectFile = !cleanUrl.Contains(".m3u8"),
                                 Bandwidth = h * 5000
@@ -1141,17 +1136,18 @@ public class M3U8Parser
                 }
                 if (qualities.Count > 0)
                 {
-                    return (qualities[0].Url, qualities.OrderByDescending(q => q.Bandwidth).ToList());
+                    var sorted = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+                    return (sorted[0].Url, sorted);
                 }
             }
             catch { }
         }
 
-        // 0b. Parse Direct stream_url assignments: var stream_url = 'https://...';
+        // 0b. Parse Direct stream_url assignments
         var directStreamUrlMatches = Regex.Matches(cleanedHtml, @"(?:var\s+)?(?:stream_url|main_stream|video_stream|streamUrl|mediaUrl)\s*=\s*[""'](https?:[^""']+\.(?:mp4|m3u8|webm)[^""']*)[""']", RegexOptions.IgnoreCase);
         foreach (Match dsu in directStreamUrlMatches)
         {
-            string cleanUrl = Regex.Unescape(dsu.Groups[1].Value);
+            string cleanUrl = SafeUnescapeStreamUrl(dsu.Groups[1].Value);
             if (!qualities.Any(q => q.Url == cleanUrl))
             {
                 qualities.Add(new StreamQuality
@@ -1165,10 +1161,11 @@ public class M3U8Parser
         }
         if (qualities.Count > 0)
         {
-            return (qualities[0].Url, qualities.OrderByDescending(q => q.Bandwidth).ToList());
+            var sorted = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+            return (sorted[0].Url, sorted);
         }
 
-        // 0c. Parse JWPlayer / Custom Player Playlist & Sources JSON (e.g. window.playlist = { sources: [...] })
+        // 0c. Parse JWPlayer / Custom Player Playlist
         var playlistMatches = Regex.Matches(cleanedHtml, @"(?:window\.)?(?:playlist|playerConfig|videoData|playerSetup)\s*=\s*(\{[\s\S]*?\});", RegexOptions.IgnoreCase);
         foreach (Match pm in playlistMatches)
         {
@@ -1186,7 +1183,7 @@ public class M3U8Parser
                             string label = sItem.TryGetProperty("label", out var lblEl) ? lblEl.GetString() ?? "720" : "720";
                             if (!string.IsNullOrEmpty(fileUrl) && (fileUrl.Contains(".mp4") || fileUrl.Contains(".m3u8") || fileUrl.Contains(".webm")))
                             {
-                                string cleanFileUrl = Regex.Unescape(fileUrl);
+                                string cleanFileUrl = SafeUnescapeStreamUrl(fileUrl, alreadyJsonDecoded: true);
                                 int h = int.TryParse(Regex.Match(label, @"\d+").Value, out var ph) ? ph : 720;
                                 qualities.Add(new StreamQuality
                                 {
@@ -1200,14 +1197,15 @@ public class M3U8Parser
                     }
                     if (qualities.Count > 0)
                     {
-                        return (qualities[0].Url, qualities.OrderByDescending(q => q.Bandwidth).ToList());
+                        var sorted = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+                        return (sorted[0].Url, sorted);
                     }
                 }
             }
             catch { }
         }
 
-        // 0b. Parse Generic Source Objects: {"file":"https://...mp4", "label":"720"}
+        // 0b. Parse Generic Source Objects
         var genericSources = Regex.Matches(cleanedHtml, @"\{[^{}]*[""']file[""']\s*:\s*[""'](https?:[^""']+\.(?:mp4|m3u8|webm)[^""']*)[""'][^{}]*\}", RegexOptions.IgnoreCase);
         foreach (Match gMatch in genericSources)
         {
@@ -1216,7 +1214,7 @@ public class M3U8Parser
             var labelMatch = Regex.Match(block, @"[""']label[""']\s*:\s*[""']?(\d+p?|\w+)[""']?");
             if (fileMatch.Success)
             {
-                string rawUrl = Regex.Unescape(fileMatch.Groups[1].Value);
+                string rawUrl = SafeUnescapeStreamUrl(fileMatch.Groups[1].Value);
                 if (rawUrl.Contains("/tr_") || rawUrl.Contains("_tr.")) continue;
                 string lbl = labelMatch.Success ? labelMatch.Groups[1].Value : "720";
                 int h = int.TryParse(Regex.Match(lbl, @"\d+").Value, out var ph) ? ph : 720;
@@ -1234,16 +1232,17 @@ public class M3U8Parser
         }
         if (qualities.Count > 0)
         {
-            return (qualities[0].Url, qualities.OrderByDescending(q => q.Bandwidth).ToList());
+            var sorted = qualities.OrderByDescending(q => q.Bandwidth).ToList();
+            return (sorted[0].Url, sorted);
         }
 
-        // 0d. Parse Pornhub / Tube mediaDefinitions JSON array: mediaDefinitions: [...]
-        var phMediaDefMatch = Regex.Match(cleanedHtml, @"[""']mediaDefinitions[""']\s*:\s*(\[[\s\S]*?\])\s*,\s*[""']", RegexOptions.IgnoreCase);
-        if (phMediaDefMatch.Success)
+        // 0d. Balanced-bracket extraction for mediaDefinitions JSON array
+        string? mediaDefsJson = ExtractBalancedJsonBlock(cleanedHtml, "mediaDefinitions", '[', ']');
+        if (!string.IsNullOrEmpty(mediaDefsJson))
         {
             try
             {
-                using var mdDoc = JsonDocument.Parse(phMediaDefMatch.Groups[1].Value);
+                using var mdDoc = JsonDocument.Parse(mediaDefsJson);
                 foreach (var item in mdDoc.RootElement.EnumerateArray())
                 {
                     if (item.TryGetProperty("videoUrl", out var vUrlEl) && item.TryGetProperty("format", out var fmtEl))
@@ -1461,31 +1460,40 @@ public class M3U8Parser
             return (ResolveUrl(baseUri, relativeMatch.Groups[1].Value), qualities);
         }
 
-        // 9. Embedded player iframe checking
-        var iframeMatch = Regex.Match(cleanedHtml, @"<iframe[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
-        if (iframeMatch.Success)
+        // 9. Embedded player iframe checking (bounded depth & cycle guard)
+        if (depth < 3)
         {
-            string iframeSrc = ResolveUrl(baseUri, iframeMatch.Groups[1].Value);
-            if (iframeSrc.StartsWith("http") && !iframeSrc.Contains("google") && !iframeSrc.Contains("facebook"))
+            foreach (Match iframeMatch in Regex.Matches(cleanedHtml, @"<iframe[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
             {
+                string iframeSrc = ResolveUrl(baseUri, iframeMatch.Groups[1].Value);
+                if (!iframeSrc.StartsWith("http", StringComparison.OrdinalIgnoreCase) ||
+                    iframeSrc.Contains("doubleclick", StringComparison.OrdinalIgnoreCase) ||
+                    iframeSrc.Contains("googlesyndication", StringComparison.OrdinalIgnoreCase) ||
+                    iframeSrc.Contains("facebook.com", StringComparison.OrdinalIgnoreCase) ||
+                    !visited.Add($"iframe:{iframeSrc}"))
+                {
+                    continue;
+                }
+
                 try
                 {
-                    var (iframeContent, iframeUri, _) = await FetchContentWithNegotiationAsync(iframeSrc);
-                    var (innerMaster, innerQ) = await ExtractStreamsFromHtmlAsync(iframeContent, iframeUri);
+                    var (iframeContent, iframeUri, _) = await FetchContentWithNegotiationInternalAsync(iframeSrc, ct);
+                    var (innerMaster, innerQ) = await ExtractStreamsFromHtmlAsync(iframeContent, iframeUri, depth + 1, visited, ct);
                     if (!string.IsNullOrEmpty(innerMaster) || innerQ.Count > 0)
                     {
                         return (innerMaster, innerQ);
                     }
                 }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { }
             }
         }
 
-        // 10. Multi-Quality MP4 Stream Matcher & Resolution Optimizer
+        // 10. Multi-Quality MP4 Stream Matcher
         var allMp4Matches = Regex.Matches(cleanedHtml, @"(https?://[^\s""'<>]+\.(?:mp4|webm)[^\s""'<>]*)", RegexOptions.IgnoreCase);
         foreach (Match m in allMp4Matches)
         {
-            string vUrl = m.Groups[1].Value.Replace("&amp;", "&");
+            string vUrl = SafeUnescapeStreamUrl(m.Groups[1].Value);
             if (vUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase)) continue;
             if (vUrl.Contains("preview") && !vUrl.Contains("video") && allMp4Matches.Count > 1) continue;
 
@@ -1529,16 +1537,16 @@ public class M3U8Parser
                 });
             }
 
-            // If lower tier found (e.g. 480p on xHamster), probe 720p and 1080p variants
-            if (height == 480 && (vUrl.Contains("xhpingcdn") || vUrl.Contains("xhcdn") || vUrl.Contains("480p")))
+            // Only probe sibling 720p/1080p variants on verified xhcdn/xhpingcdn hosts via HEAD confirmation
+            if (height == 480 && (vUrl.Contains("xhpingcdn", StringComparison.OrdinalIgnoreCase) || vUrl.Contains("xhcdn", StringComparison.OrdinalIgnoreCase)))
             {
                 string url720 = vUrl.Replace("480p", "720p");
-                if (!qualities.Any(q => q.Url == url720))
+                if (!qualities.Any(q => q.Url == url720) && await ConfirmUrlExistsAsync(url720, ct))
                 {
                     qualities.Add(new StreamQuality { Resolution = "720p HD (1280x720)", Url = url720, IsDirectFile = true, Bandwidth = 2400000 });
                 }
                 string url1080 = vUrl.Replace("480p", "1080p");
-                if (!qualities.Any(q => q.Url == url1080))
+                if (!qualities.Any(q => q.Url == url1080) && await ConfirmUrlExistsAsync(url1080, ct))
                 {
                     qualities.Add(new StreamQuality { Resolution = "1080p Full HD (1920x1080)", Url = url1080, IsDirectFile = true, Bandwidth = 4500000 });
                 }
@@ -1559,12 +1567,35 @@ public class M3U8Parser
     internal static List<StreamQuality> ParseMasterPlaylist(string content, Uri baseUri)
     {
         var qualities = new List<StreamQuality>();
+        var audioGroups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+
+        // First collect #EXT-X-MEDIA TYPE=AUDIO entries by GROUP-ID
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith("#EXT-X-MEDIA:", StringComparison.OrdinalIgnoreCase) ||
+                !line.Contains("TYPE=AUDIO", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var grpMatch = Regex.Match(line, @"GROUP-ID=""([^""]+)""", RegexOptions.IgnoreCase);
+            var uriMatch = Regex.Match(line, @"URI=""([^""]+)""", RegexOptions.IgnoreCase);
+            if (grpMatch.Success && uriMatch.Success)
+            {
+                string grp = grpMatch.Groups[1].Value;
+                if (!audioGroups.ContainsKey(grp))
+                {
+                    audioGroups[grp] = ResolveUrl(baseUri, uriMatch.Groups[1].Value);
+                }
+            }
+        }
 
         for (int i = 0; i < lines.Length; i++)
         {
             var line = lines[i].Trim();
-            if (line.StartsWith("#EXT-X-STREAM-INF"))
+            if (line.StartsWith("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase))
             {
                 var quality = new StreamQuality();
 
@@ -1584,6 +1615,12 @@ public class M3U8Parser
                 if (codecsMatch.Success)
                 {
                     quality.Codecs = codecsMatch.Groups[1].Value;
+                }
+
+                var audioGrpMatch = Regex.Match(line, @"AUDIO=""([^""]+)""");
+                if (audioGrpMatch.Success && audioGroups.TryGetValue(audioGrpMatch.Groups[1].Value, out var audioUrl))
+                {
+                    quality.AudioUrl = audioUrl;
                 }
 
                 for (int j = i + 1; j < lines.Length; j++)
@@ -1614,41 +1651,49 @@ public class M3U8Parser
 
         var lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
 
-        // 1. Check Initialization Map (fMP4)
-        foreach (var line in lines)
-        {
-            var trimmed = line.Trim();
-            if (trimmed.StartsWith("#EXT-X-MAP"))
-            {
-                var uriMatch = Regex.Match(trimmed, @"URI=""([^""]+)""");
-                if (uriMatch.Success)
-                {
-                    string mapUrl = ResolveUrl(baseUri, uriMatch.Groups[1].Value);
-                    var byteMatch = Regex.Match(trimmed, @"BYTERANGE=""(\d+)(?:@(\d+))?""");
-                    if (byteMatch.Success)
-                    {
-                        long len = long.Parse(byteMatch.Groups[1].Value);
-                        long off = byteMatch.Groups[2].Success ? long.Parse(byteMatch.Groups[2].Value) : 0;
-                        mapUrl += $"#range={off}-{off + len - 1}";
-                    }
-                    segments.Add(mapUrl);
-                }
-            }
-        }
-
-        // 2. Parse Segments with EXTINF and EXT-X-BYTERANGE
         for (int i = 0; i < lines.Length; i++)
         {
             var line = lines[i].Trim();
 
-            if (line.StartsWith("#EXT-X-BYTERANGE:"))
+            if (line.StartsWith("#EXT-X-KEY", StringComparison.OrdinalIgnoreCase))
+            {
+                if (line.Contains("METHOD=SAMPLE-AES", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new NotSupportedException("This HLS stream uses hardware DRM (SAMPLE-AES) encryption and cannot be directly downloaded.");
+                }
+                if (line.Contains("METHOD=AES-128", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("[M3U8Parser] Notice: Detected EXT-X-KEY AES-128 encryption tag.");
+                }
+                continue;
+            }
+
+            // Place #EXT-X-MAP initialization segment sequentially right where it appears (supports #EXT-X-DISCONTINUITY)
+            if (line.StartsWith("#EXT-X-MAP", StringComparison.OrdinalIgnoreCase))
+            {
+                var uriMatch = Regex.Match(line, @"URI=""([^""]+)""");
+                if (uriMatch.Success)
+                {
+                    string mapUrl = ResolveUrl(baseUri, uriMatch.Groups[1].Value);
+                    var byteMatch = Regex.Match(line, @"BYTERANGE=""(\d+)(?:@(\d+))?""");
+                    if (byteMatch.Success && long.TryParse(byteMatch.Groups[1].Value, out var len) && len > 0)
+                    {
+                        long off = (byteMatch.Groups[2].Success && long.TryParse(byteMatch.Groups[2].Value, out var o)) ? o : 0;
+                        mapUrl += $"#range={off}-{off + len - 1}";
+                    }
+                    if (!string.IsNullOrEmpty(mapUrl)) segments.Add(mapUrl);
+                }
+                continue;
+            }
+
+            if (line.StartsWith("#EXT-X-BYTERANGE:", StringComparison.OrdinalIgnoreCase))
             {
                 pendingByteRange = line.Substring("#EXT-X-BYTERANGE:".Length).Trim();
             }
-            else if (line.StartsWith("#EXTINF"))
+            else if (line.StartsWith("#EXTINF", StringComparison.OrdinalIgnoreCase))
             {
                 var dMatch = Regex.Match(line, @"#EXTINF:([\d.]+)");
-                if (dMatch.Success && double.TryParse(dMatch.Groups[1].Value, out var d))
+                if (dMatch.Success && double.TryParse(dMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
                 {
                     totalDuration += d;
                 }
@@ -1656,23 +1701,14 @@ public class M3U8Parser
                 for (int j = i + 1; j < lines.Length; j++)
                 {
                     var nextLine = lines[j].Trim();
-                    if (nextLine.StartsWith("#EXT-X-BYTERANGE:"))
+                    if (nextLine.StartsWith("#EXT-X-BYTERANGE:", StringComparison.OrdinalIgnoreCase))
                     {
                         pendingByteRange = nextLine.Substring("#EXT-X-BYTERANGE:".Length).Trim();
                     }
                     else if (!string.IsNullOrEmpty(nextLine) && !nextLine.StartsWith("#"))
                     {
-                        string segUrl = ResolveUrl(baseUri, nextLine);
-                        if (!string.IsNullOrEmpty(pendingByteRange))
-                        {
-                            var parts = pendingByteRange.Split('@');
-                            long len = long.Parse(parts[0]);
-                            long off = parts.Length > 1 ? long.Parse(parts[1]) : currentByteOffset;
-                            segUrl += $"#range={off}-{off + len - 1}";
-                            currentByteOffset = off + len;
-                            pendingByteRange = null;
-                        }
-                        segments.Add(segUrl);
+                        string segUrl = AppendByteRange(ResolveUrl(baseUri, nextLine), ref pendingByteRange, ref currentByteOffset);
+                        if (!string.IsNullOrEmpty(segUrl)) segments.Add(segUrl);
                         i = j;
                         break;
                     }
@@ -1680,45 +1716,57 @@ public class M3U8Parser
             }
             else if (!line.StartsWith("#") && (line.EndsWith(".ts") || line.EndsWith(".m4s") || line.EndsWith(".mp4") || line.Contains(".ts?") || line.Contains(".m4s?") || line.Contains(".mp4?")))
             {
-                string segUrl = ResolveUrl(baseUri, line);
-                if (!string.IsNullOrEmpty(pendingByteRange))
-                {
-                    var parts = pendingByteRange.Split('@');
-                    long len = long.Parse(parts[0]);
-                    long off = parts.Length > 1 ? long.Parse(parts[1]) : currentByteOffset;
-                    segUrl += $"#range={off}-{off + len - 1}";
-                    currentByteOffset = off + len;
-                    pendingByteRange = null;
-                }
-                segments.Add(segUrl);
+                string segUrl = AppendByteRange(ResolveUrl(baseUri, line), ref pendingByteRange, ref currentByteOffset);
+                if (!string.IsNullOrEmpty(segUrl)) segments.Add(segUrl);
             }
         }
 
         return (segments, (int)Math.Round(totalDuration));
     }
 
+    private static string AppendByteRange(string segUrl, ref string? pendingByteRange, ref long currentByteOffset)
+    {
+        if (string.IsNullOrEmpty(segUrl) || string.IsNullOrEmpty(pendingByteRange))
+            return segUrl;
+
+        var parts = pendingByteRange.Split('@');
+        if (long.TryParse(parts[0], out var len) && len > 0)
+        {
+            long off = (parts.Length > 1 && long.TryParse(parts[1], out var o)) ? o : currentByteOffset;
+            segUrl += $"#range={off}-{off + len - 1}";
+            currentByteOffset = off + len;
+        }
+        pendingByteRange = null;
+        return segUrl;
+    }
+
     private static string ResolveUrl(Uri baseUri, string relativeOrAbsolute)
     {
+        if (string.IsNullOrWhiteSpace(relativeOrAbsolute)) return string.Empty;
+        string trimmed = relativeOrAbsolute.Trim();
+
+        Uri? resolved;
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absUri))
+        {
+            resolved = absUri;
+        }
+        else if (!Uri.TryCreate(baseUri, trimmed, out resolved))
+        {
+            return string.Empty;
+        }
+
         string parentQuery = baseUri.Query?.TrimStart('?') ?? string.Empty;
+        // Only inherit missing query tokens on same-host relative paths, and place query BEFORE any #fragment
+        bool sameHostRelative = !Uri.TryCreate(trimmed, UriKind.Absolute, out _) &&
+                                resolved.Host.Equals(baseUri.Host, StringComparison.OrdinalIgnoreCase);
 
-        if (Uri.TryCreate(relativeOrAbsolute, UriKind.Absolute, out var absUri))
+        if (sameHostRelative && string.IsNullOrEmpty(resolved.Query) && !string.IsNullOrEmpty(parentQuery))
         {
-            string absStr = absUri.ToString();
-            if (string.IsNullOrEmpty(absUri.Query) && !string.IsNullOrEmpty(parentQuery))
-            {
-                return absStr + (absStr.Contains('?') ? "&" : "?") + parentQuery;
-            }
-            return absStr;
+            var ub = new UriBuilder(resolved) { Query = parentQuery };
+            return ub.Uri.ToString();
         }
 
-        var resolved = new Uri(baseUri, relativeOrAbsolute);
-        string resStr = resolved.ToString();
-        if (string.IsNullOrEmpty(resolved.Query) && !string.IsNullOrEmpty(parentQuery))
-        {
-            return resStr + (resStr.Contains('?') ? "&" : "?") + parentQuery;
-        }
-
-        return resStr;
+        return resolved.ToString();
     }
 }
 

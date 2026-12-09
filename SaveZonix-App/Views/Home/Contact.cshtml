@@ -56,7 +56,7 @@
             <div class="contact-form-card">
                 <h3 style="font-size: 1.3rem; color: #fff; margin-bottom: 20px;">Send a Message</h3>
 
-                <form id="contactForm" onsubmit="event.preventDefault(); alert('Thank you! Your message has been sent to our developer team.'); this.reset();">
+                <form id="contactForm">
                     <div class="form-control" style="margin-bottom: 16px;">
                         <label for="contactName">Full Name</label>
                         <input type="text" id="contactName" class="text-input" placeholder="Rahul Sharma" required>
@@ -78,15 +78,64 @@
                         </select>
                     </div>
 
-                    <div class="form-control" style="margin-bottom: 24px;">
+                    <div class="form-control" style="margin-bottom: 16px;">
                         <label for="contactMsg">Message / Stream Details</label>
                         <textarea id="contactMsg" class="text-input" rows="4" placeholder="Describe the stream URL or issue you encountered..." style="resize: vertical;" required></textarea>
                     </div>
 
-                    <button type="submit" class="btn btn-primary btn-lg" style="width: 100%;">
+                    <div id="contactFeedback" style="display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 0.88rem; font-weight: 600;"></div>
+
+                    <button type="submit" id="btnContactSubmit" class="btn btn-primary btn-lg" style="width: 100%;">
                         Send Message
                     </button>
                 </form>
+
+                <script>
+                document.getElementById('contactForm')?.addEventListener('submit', async function (e) {
+                    e.preventDefault();
+                    const btn = document.getElementById('btnContactSubmit');
+                    const feedback = document.getElementById('contactFeedback');
+                    const payload = {
+                        name: document.getElementById('contactName').value.trim(),
+                        email: document.getElementById('contactEmail').value.trim(),
+                        subject: document.getElementById('contactSubject').value,
+                        message: document.getElementById('contactMsg').value.trim()
+                    };
+                    btn.disabled = true;
+                    btn.textContent = 'Sending...';
+                    feedback.style.display = 'none';
+                    try {
+                        const res = await fetch('/Home/Contact', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(payload)
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        feedback.style.display = 'block';
+                        if (res.ok && data.success) {
+                            feedback.style.background = 'rgba(16, 185, 129, 0.14)';
+                            feedback.style.border = '1px solid rgba(16, 185, 129, 0.4)';
+                            feedback.style.color = '#34d399';
+                            feedback.textContent = data.message || 'Thank you! Your inquiry has been sent.';
+                            this.reset();
+                        } else {
+                            feedback.style.background = 'rgba(239, 68, 68, 0.14)';
+                            feedback.style.border = '1px solid rgba(239, 68, 68, 0.4)';
+                            feedback.style.color = '#f87171';
+                            feedback.textContent = data.message || 'Could not send message. Please email savezonix@gmail.com directly.';
+                        }
+                    } catch {
+                        feedback.style.display = 'block';
+                        feedback.style.background = 'rgba(239, 68, 68, 0.14)';
+                        feedback.style.border = '1px solid rgba(239, 68, 68, 0.4)';
+                        feedback.style.color = '#f87171';
+                        feedback.textContent = 'Network error sending inquiry. Please email savezonix@gmail.com directly.';
+                    } finally {
+                        btn.disabled = false;
+                        btn.textContent = 'Send Message';
+                    }
+                });
+                </script>
             </div>
         </div>
     </div>

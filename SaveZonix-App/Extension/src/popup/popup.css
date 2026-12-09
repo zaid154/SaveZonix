@@ -1333,3 +1333,7 @@ body::-webkit-scrollbar-thumb:hover {
     text-decoration: underline;
 }
 
+.btn-cinema-watch:hover {
+    background: rgba(16, 185, 129, 0.2) !important;
+}
+

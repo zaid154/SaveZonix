@@ -37,6 +37,7 @@ RestartApplications=no
 Type: files; Name: "{app}\Zonix.exe"
 Type: files; Name: "{app}\SaveZonixHost.exe"
 Type: files; Name: "{app}\com.savezonix.launcher.json"
+Type: files; Name: "{localappdata}\SaveZonix\com.savezonix.launcher.json"
 Type: files; Name: "{app}\wwwroot\favicon.ico.gz"
 Type: files; Name: "{app}\wwwroot\favicon.ico.br"
 Type: files; Name: "{app}\wwwroot\app.ico.gz"
@@ -70,14 +71,23 @@ begin
   Result := '';
 end;
 
-// Automatically launch live Vercel feedback page upon uninstallation completion
+// Clean up running processes before uninstall removes binaries and remove leftover host manifest
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ErrorCode: Integer;
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
   begin
-    ShellExec('open', 'https://savezonix-pro.vercel.app/feedback?source=desktop', '', '', SW_SHOW, ewNoWait, ErrorCode);
+    Exec('taskkill.exe', '/F /IM SaveZonixHost.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+    Exec('taskkill.exe', '/F /IM Zonix.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    DeleteFile(ExpandConstant('{localappdata}\SaveZonix\com.savezonix.launcher.json'));
+    if not UninstallSilent then
+    begin
+      ShellExec('open', 'https://savezonix-pro.vercel.app/feedback?source=desktop', '', '', SW_SHOW, ewNoWait, ErrorCode);
+    end;
   end;
 end;
 
@@ -88,7 +98,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\bin\Release\net10.0\win-x64\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
+Source: "..\bin\Release\net10.0\win-x64\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb,*.log,*.db*,crash_diagnostics.log,Extension\*"
 Source: "..\Extension\*"; DestDir: "{app}\Extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]
@@ -103,7 +113,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\SaveZonixHost.exe"; Parameters: "--register"; Flags: runhidden; StatusMsg: "Configuring Chrome Extension integration..."
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--silent"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall
 
 [UninstallRun]
-Filename: "{app}\SaveZonixHost.exe"; Parameters: "--unregister"; Flags: runhidden
+Filename: "{app}\SaveZonixHost.exe"; Parameters: "--unregister"; Flags: runhidden; RunOnceId: "UnregisterHost"

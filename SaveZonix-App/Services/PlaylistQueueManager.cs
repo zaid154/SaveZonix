@@ -85,6 +85,46 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             .ToList();
     }
 
+    private void PersistCancellationAsync(string taskId)
+    {
+        if (string.IsNullOrEmpty(taskId)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var historyService = scope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
+                if (historyService != null)
+                {
+                    await historyService.MarkCancelledAsync(taskId).ConfigureAwait(false);
+                }
+            }
+            catch { }
+        });
+    }
+
+    private static CancellationTokenSource ResetCts(CancellationTokenSource? oldCts)
+    {
+        try { oldCts?.Dispose(); } catch { }
+        return new CancellationTokenSource();
+    }
+
+    private void PruneFinishedJobs()
+    {
+        var cutoff = DateTime.UtcNow.AddHours(-1);
+        foreach (var kv in _jobs)
+        {
+            if (kv.Value.EndTime.HasValue && kv.Value.EndTime.Value < cutoff && _jobs.TryRemove(kv.Key, out var removed))
+            {
+                try { removed.Cts?.Dispose(); } catch { }
+                foreach (var it in removed.Items)
+                {
+                    try { it.Cts?.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
     public bool CancelBatchJob(string jobId)
     {
         if (_jobs.TryGetValue(jobId, out var job))
@@ -92,6 +132,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             job.IsUserCancelled = true;
             try { job.Cts?.Cancel(); } catch { }
             job.Status = "Cancelled";
+            job.EndTime ??= DateTime.UtcNow;
             foreach (var item in job.Items)
             {
                 if (item.Status != "Completed")
@@ -100,11 +141,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     try { item.Cts?.Cancel(); } catch { }
                     item.Status = "Cancelled";
                     item.ErrorMessage = "Download cancelled by user";
-                    using (var scope = _scopeFactory.CreateScope())
-                    {
-                        var historyService = scope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
-                        historyService?.MarkCancelledAsync(item.TaskId).ConfigureAwait(false);
-                    }
+                    PersistCancellationAsync(item.TaskId);
                 }
             }
             UpdateJobStats(job);
@@ -124,11 +161,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 try { item.Cts?.Cancel(); } catch { }
                 item.Status = "Cancelled";
                 item.ErrorMessage = "Download cancelled by user";
-                using (var scope = _scopeFactory.CreateScope())
-                {
-                    var historyService = scope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
-                    historyService?.MarkCancelledAsync(item.TaskId).ConfigureAwait(false);
-                }
+                PersistCancellationAsync(item.TaskId);
                 UpdateJobStats(job);
                 return true;
             }
@@ -147,11 +180,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 try { item.Cts?.Cancel(); } catch { }
                 item.Status = "Cancelled";
                 item.ErrorMessage = "Download cancelled by user";
-                using (var scope = _scopeFactory.CreateScope())
-                {
-                    var historyService = scope.ServiceProvider.GetService<StreamHelper.Services.IDownloadHistoryService>();
-                    historyService?.MarkCancelledAsync(item.TaskId).ConfigureAwait(false);
-                }
+                PersistCancellationAsync(item.TaskId);
                 UpdateJobStats(job);
                 return true;
             }
@@ -190,9 +219,11 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         {
             if (job.Cts == null || job.Cts.IsCancellationRequested)
             {
-                job.Cts = new CancellationTokenSource();
+                job.Cts = ResetCts(job.Cts);
             }
-            item.Cts = new CancellationTokenSource();
+            job.IsUserCancelled = false;
+            job.EndTime = null;
+            item.Cts = ResetCts(item.Cts);
             item.IsUserCancelled = false;
             item.Status = "Pending";
             item.Percentage = 0;
@@ -296,10 +327,11 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
         if (job.Cts == null || job.Cts.IsCancellationRequested)
         {
-            job.Cts = new CancellationTokenSource();
+            job.Cts = ResetCts(job.Cts);
         }
 
         job.IsUserCancelled = false;
+        job.EndTime = null;
 
         foreach (var item in failedItems)
         {
@@ -311,7 +343,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             item.BytesDownloaded = 0;
             item.ErrorMessage = null;
             item.RetryCount++;
-            item.Cts = new CancellationTokenSource();
+            item.Cts = ResetCts(item.Cts);
         }
 
         job.Status = "Downloading";
@@ -332,14 +364,26 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         _ = Task.Run(async () =>
         {
             using var semaphore = new SemaphoreSlim(Math.Clamp(job.Items.Count > 2 ? 3 : 2, 1, 3));
+            var jobToken = job.Cts?.Token ?? CancellationToken.None;
             var tasks = failedItems.Select(async (item, idx) =>
             {
-                // Stagger starts by 250ms to protect local DNS/sockets
-                await Task.Delay(idx * 250);
-                await semaphore.WaitAsync();
                 try
                 {
-                    await DownloadSingleItemAsync(item, job, job.Cts?.Token ?? CancellationToken.None);
+                    await Task.Delay(idx * 250, jobToken);
+                    await semaphore.WaitAsync(jobToken);
+                    try
+                    {
+                        await DownloadSingleItemAsync(item, job, jobToken);
+                    }
+                    finally
+                    {
+                        semaphore.Release();
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    item.Status = job.IsUserCancelled || item.IsUserCancelled ? "Cancelled" : "Failed";
+                    item.ErrorMessage = item.Status == "Cancelled" ? "Download cancelled by user" : "Retry cancelled or timed out";
                 }
                 catch (Exception ex)
                 {
@@ -348,14 +392,16 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 }
                 finally
                 {
-                    semaphore.Release();
                     UpdateJobStats(job);
                 }
             });
 
             await Task.WhenAll(tasks);
             UpdateJobStats(job);
-            job.Status = job.FailedCount > 0 ? (job.CompletedCount > 0 ? "Completed with Errors" : "Failed") : "Completed";
+            job.EndTime = DateTime.UtcNow;
+            job.Status = job.IsUserCancelled
+                ? "Cancelled"
+                : (job.FailedCount > 0 ? (job.CompletedCount > 0 ? "Completed with Errors" : "Failed") : "Completed");
         });
 
         return true;
@@ -685,6 +731,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             Cts = cts
         };
 
+        PruneFinishedJobs();
         _jobs[jobId] = job;
 
         _ = Task.Run(async () =>
@@ -702,11 +749,30 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
         foreach (var item in job.Items)
         {
-            if (cancellationToken.IsCancellationRequested) break;
+            if (cancellationToken.IsCancellationRequested)
+            {
+                if (item.Status == "Pending")
+                {
+                    item.Status = job.IsUserCancelled ? "Cancelled" : "Failed";
+                    item.ErrorMessage = job.IsUserCancelled ? "Download cancelled by user" : "Batch terminated before starting";
+                }
+                continue;
+            }
 
             tasks.Add(Task.Run(async () =>
             {
-                await semaphore.WaitAsync(cancellationToken);
+                try
+                {
+                    await semaphore.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    item.Status = (item.IsUserCancelled || job.IsUserCancelled) ? "Cancelled" : "Failed";
+                    item.ErrorMessage = item.Status == "Cancelled" ? "Download cancelled by user" : "Download interrupted before start";
+                    UpdateJobStats(job);
+                    return;
+                }
+
                 try
                 {
                     if (cancellationToken.IsCancellationRequested || item.Status == "Cancelled") return;
@@ -729,14 +795,13 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 {
                     item.Status = "Failed";
                     item.ErrorMessage = ex.Message;
-                    try { await Task.Delay(500, CancellationToken.None); } catch { }
                 }
                 finally
                 {
                     semaphore.Release();
                     UpdateJobStats(job);
                 }
-            }, cancellationToken));
+            }, CancellationToken.None));
         }
 
         try
@@ -747,7 +812,9 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
         UpdateJobStats(job);
         job.EndTime = DateTime.UtcNow;
-        job.Status = job.FailedCount > 0 ? (job.CompletedCount > 0 ? "Completed with Errors" : "Failed") : "Completed";
+        job.Status = job.IsUserCancelled
+            ? "Cancelled"
+            : (job.FailedCount > 0 ? (job.CompletedCount > 0 ? "Completed with Errors" : "Failed") : "Completed");
     }
 
     private async Task DownloadSingleItemAsync(PlaylistItemDownloadState item, PlaylistBatchJobState job, CancellationToken batchToken)
@@ -921,9 +988,9 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             item.Status = "Converting to Studio-Quality MP3 (320 kbps)...";
                             item.Percentage = 90;
                             bool converted = await ExtractAudioAsync(tempAudioRaw, tempOutput, "320k", "mp3");
-                            if (!converted || !File.Exists(tempOutput))
+                            if (!converted || !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
                             {
-                                File.Move(tempAudioRaw, tempOutput, true);
+                                throw new InvalidOperationException("MP3 audio transcode failed (FFmpeg missing or conversion error).");
                             }
                         }
                         else
@@ -931,41 +998,62 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             item.Status = "Finalizing High-Quality M4A (256 kbps AAC)...";
                             item.Percentage = 90;
                             bool converted = await ExtractAudioAsync(tempAudioRaw, tempOutput, "256k", "m4a");
-                            if (!converted || !File.Exists(tempOutput))
+                            if (!converted || !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
                             {
-                                File.Move(tempAudioRaw, tempOutput, true);
+                                throw new InvalidOperationException("M4A audio transcode failed (FFmpeg missing or conversion error).");
                             }
                         }
                     }
                     else
                     {
-                        IVideoStreamInfo? videoStream = null;
+                        bool preferWebM = item.Format.Equals("WebM", StringComparison.OrdinalIgnoreCase);
+                        var preferredContainer = preferWebM ? Container.WebM : Container.Mp4;
                         var allVideoStreams = manifest.GetVideoStreams().ToList();
 
-                        if (item.Quality.Equals("Best", StringComparison.OrdinalIgnoreCase))
+                        IVideoStreamInfo? SelectBestMatchingVideo(int? requestedHeight)
                         {
-                            videoStream = manifest.GetVideoStreams().OrderByDescending(s => s.VideoQuality).FirstOrDefault();
-                        }
-                        else
-                        {
-                            string targetLabel = item.Quality.ToLowerInvariant().Replace("p", "");
-                            videoStream = allVideoStreams
-                                .FirstOrDefault(s => s.VideoQuality.Label.StartsWith(targetLabel, StringComparison.OrdinalIgnoreCase))
-                                ?? manifest.GetVideoStreams().OrderByDescending(s => s.VideoQuality).FirstOrDefault();
+                            if (requestedHeight.HasValue)
+                            {
+                                return allVideoStreams
+                                    .Where(s => s.VideoQuality.MaxHeight == requestedHeight.Value)
+                                    .OrderByDescending(s => s.Container == preferredContainer ? 1 : 0)
+                                    .ThenByDescending(s => s.Bitrate)
+                                    .FirstOrDefault()
+                                    ?? allVideoStreams
+                                        .Where(s => s.VideoQuality.MaxHeight <= requestedHeight.Value)
+                                        .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                                        .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
+                                        .FirstOrDefault();
+                            }
+
+                            return allVideoStreams
+                                .OrderByDescending(s => s.VideoQuality.MaxHeight)
+                                .ThenByDescending(s => s.Container == preferredContainer ? 1 : 0)
+                                .ThenByDescending(s => s.Bitrate)
+                                .FirstOrDefault();
                         }
 
-                        if (videoStream == null)
+                        int? parsedTargetHeight = item.Quality.Trim().ToUpperInvariant() switch
                         {
-                            videoStream = manifest.GetMuxedStreams().OrderByDescending(s => s.VideoQuality).FirstOrDefault();
-                        }
+                            "BEST" => null,
+                            "4K" or "2160P" or "2160" => 2160,
+                            "2K" or "1440P" or "1440" => 1440,
+                            "1080P" or "1080" => 1080,
+                            "720P" or "720" => 720,
+                            "480P" or "480" => 480,
+                            "360P" or "360" => 360,
+                            _ => int.TryParse(System.Text.RegularExpressions.Regex.Match(item.Quality ?? "", @"\d+").Value, out var qh) ? qh : null
+                        };
+
+                        IVideoStreamInfo? videoStream = SelectBestMatchingVideo(parsedTargetHeight)
+                            ?? manifest.GetMuxedStreams().OrderByDescending(s => s.VideoQuality).FirstOrDefault();
 
                         if (videoStream == null)
                         {
                             throw new Exception("No suitable video stream found.");
                         }
 
-                        // If stream is already muxed (audio + video interleaved together, e.g. 360p legacy videos like Ep 1):
-                        if (videoStream is MuxedStreamInfo muxed)
+                        if (videoStream is MuxedStreamInfo muxed && (!preferWebM || muxed.Container == Container.WebM))
                         {
                             item.Status = $"Downloading {videoStream.VideoQuality.Label} Stream...";
                             item.TotalBytes = muxed.Size.Bytes;
@@ -974,17 +1062,18 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             {
                                 lock (progressLock)
                                 {
-                                    item.BytesDownloaded = readBytes;
+                                    long clamped = Math.Max(item.BytesDownloaded, readBytes);
+                                    item.BytesDownloaded = clamped;
                                     if (muxed.Size.Bytes > 0)
                                     {
-                                        double pct = Math.Min(95.0, Math.Round((double)readBytes / muxed.Size.Bytes * 95.0, 1));
+                                        double pct = Math.Min(95.0, Math.Round((double)clamped / muxed.Size.Bytes * 95.0, 1));
                                         if (!double.IsNaN(pct) && !double.IsInfinity(pct)) item.Percentage = pct;
                                     }
                                     double elapsed = sw.Elapsed.TotalSeconds;
                                     double deltaSec = elapsed - lastSeconds;
                                     if (deltaSec >= 0.4)
                                     {
-                                        double diffMb = (item.BytesDownloaded - lastBytes) / (1024.0 * 1024.0);
+                                        double diffMb = (clamped - lastBytes) / (1024.0 * 1024.0);
                                         double spd = diffMb / deltaSec;
                                         if (double.IsNaN(spd) || double.IsInfinity(spd) || spd < 0) spd = 0;
                                         else if (spd > 500) spd = 500;
@@ -992,7 +1081,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                                         item.SpeedMBps = Math.Round(spd, 1);
                                         if (item.SpeedMBps > item.PeakSpeedMBps) item.PeakSpeedMBps = item.SpeedMBps;
                                         lastSeconds = elapsed;
-                                        lastBytes = item.BytesDownloaded;
+                                        lastBytes = clamped;
                                     }
                                 }
                             });
@@ -1001,15 +1090,16 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                         }
                         else
                         {
-                            // Resolve audio safely without throwing 'Input stream collection is empty'
                             var allAudioStreams = manifest.GetAudioOnlyStreams().ToList();
-                            var audioStream = allAudioStreams.Where(s => s.Container == Container.Mp4)
-                                                             .OrderByDescending(s => s.Bitrate)
-                                                             .FirstOrDefault()
-                                           ?? allAudioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault();
+                            var audioStream = allAudioStreams
+                                .OrderByDescending(s => s.Container == preferredContainer ? 1 : 0)
+                                .ThenByDescending(s => s.Bitrate)
+                                .FirstOrDefault();
 
-                            string tempVideoRaw = Path.Combine(tempDirectory, "video_track.mp4");
-                            string tempAudioRaw = Path.Combine(tempDirectory, "audio_track.mp4");
+                            string vExt = videoStream.Container == Container.WebM ? ".webm" : ".mp4";
+                            string aExt = audioStream?.Container == Container.Mp4 ? ".mp4" : ".webm";
+                            string tempVideoRaw = Path.Combine(tempDirectory, "video_track" + vExt);
+                            string tempAudioRaw = Path.Combine(tempDirectory, "audio_track" + aExt);
 
                             long totalExpected = videoStream.Size.Bytes + (audioStream?.Size.Bytes ?? 0);
                             item.TotalBytes = totalExpected;
@@ -1021,7 +1111,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                             {
                                 lock (progressLock)
                                 {
-                                    long current = Interlocked.Read(ref videoRead) + Interlocked.Read(ref audioRead);
+                                    long current = Math.Max(item.BytesDownloaded, Volatile.Read(ref videoRead) + Volatile.Read(ref audioRead));
                                     item.BytesDownloaded = current;
                                     if (totalExpected > 0)
                                     {
@@ -1047,13 +1137,13 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
                             var videoProgress = new Progress<long>(b =>
                             {
-                                Interlocked.Exchange(ref videoRead, b);
+                                lock (progressLock) { videoRead = Math.Max(videoRead, b); }
                                 UpdateCombinedProgress();
                             });
 
                             var audioProgress = new Progress<long>(b =>
                             {
-                                Interlocked.Exchange(ref audioRead, b);
+                                lock (progressLock) { audioRead = Math.Max(audioRead, b); }
                                 UpdateCombinedProgress();
                             });
 
@@ -1066,15 +1156,15 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
                             await Task.WhenAll(videoTask, audioTask);
 
-                            if (audioStream != null)
+                            if (audioStream != null && !(videoStream is MuxedStreamInfo))
                             {
                                 item.Status = "⚡ Combining Video + Audio (Instant Stream Copy)...";
                                 item.Percentage = 93;
 
                                 bool muxSuccess = await MuxVideoAndAudioAsync(tempVideoRaw, tempAudioRaw, tempOutput);
-                                if (!muxSuccess || !File.Exists(tempOutput))
+                                if (!muxSuccess || !File.Exists(tempOutput) || new FileInfo(tempOutput).Length < 1024)
                                 {
-                                    File.Move(tempVideoRaw, tempOutput, true);
+                                    throw new InvalidOperationException("Muxing audio and video tracks failed.");
                                 }
                             }
                             else
@@ -1214,85 +1304,85 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
     private void UpdateJobStats(PlaylistBatchJobState job)
     {
-        int total = job.Items.Count;
-        int completed = job.Items.Count(i => i.Status == "Completed");
-        int failed = job.Items.Count(i => i.Status == "Failed" || i.Status == "Cancelled");
-        int queued = job.Items.Count(i => i.Status == "Pending");
-        // Any item that is not completed, failed, cancelled, or pending is actively processing/downloading
-        int active = job.Items.Count(i => i.Status != "Completed" && i.Status != "Failed" && i.Status != "Cancelled" && i.Status != "Pending");
-
-        job.CompletedCount = completed;
-        job.FailedCount = failed;
-        job.ActiveCount = active;
-        job.QueuedCount = queued;
-
-        double sumPercent = job.Items.Sum(i => i.Percentage);
-        double overallPct = total > 0 ? Math.Round(sumPercent / total, 1) : 0;
-        if (double.IsNaN(overallPct) || double.IsInfinity(overallPct) || overallPct < 0) overallPct = 0;
-        job.OverallPercentage = overallPct;
-
-        // Instantaneous sum of active items currently downloading chunks
-        double sumInstantSpeed = job.Items
-            .Where(i => i.SpeedMBps > 0 && !double.IsNaN(i.SpeedMBps) && !double.IsInfinity(i.SpeedMBps))
-            .Sum(i => i.SpeedMBps);
-
-        // Continuous rolling batch throughput tracking (delta bytes / delta time)
-        long nowTicks = Stopwatch.GetTimestamp();
-        long currentTotalBytes = job.Items.Sum(i => i.BytesDownloaded);
-
-        if (job.LastSampleTicks > 0)
+        lock (job)
         {
-            double elapsedSec = (double)(nowTicks - job.LastSampleTicks) / Stopwatch.Frequency;
-            if (elapsedSec >= 0.4)
+            var itemsSnapshot = job.Items.ToList();
+            int total = itemsSnapshot.Count;
+            int completed = itemsSnapshot.Count(i => i.Status == "Completed");
+            int failed = itemsSnapshot.Count(i => i.Status == "Failed" || i.Status == "Cancelled");
+            int queued = itemsSnapshot.Count(i => i.Status == "Pending");
+            int active = itemsSnapshot.Count(i => i.Status != "Completed" && i.Status != "Failed" && i.Status != "Cancelled" && i.Status != "Pending");
+
+            job.CompletedCount = completed;
+            job.FailedCount = failed;
+            job.ActiveCount = active;
+            job.QueuedCount = queued;
+
+            double sumPercent = itemsSnapshot.Sum(i => i.Percentage);
+            double overallPct = total > 0 ? Math.Round(sumPercent / total, 1) : 0;
+            if (double.IsNaN(overallPct) || double.IsInfinity(overallPct) || overallPct < 0) overallPct = 0;
+            job.OverallPercentage = overallPct;
+
+            double sumInstantSpeed = itemsSnapshot
+                .Where(i => i.SpeedMBps > 0 && !double.IsNaN(i.SpeedMBps) && !double.IsInfinity(i.SpeedMBps))
+                .Sum(i => i.SpeedMBps);
+
+            long nowTicks = Stopwatch.GetTimestamp();
+            long currentTotalBytes = itemsSnapshot.Sum(i => i.BytesDownloaded);
+
+            if (job.LastSampleTicks > 0)
             {
-                long deltaBytes = currentTotalBytes - job.LastSampleTotalBytes;
-                if (deltaBytes > 0)
+                double elapsedSec = (double)(nowTicks - job.LastSampleTicks) / Stopwatch.Frequency;
+                if (elapsedSec >= 0.4)
                 {
-                    double measuredSpeed = (deltaBytes / (1024.0 * 1024.0)) / elapsedSec;
-                    if (double.IsNaN(measuredSpeed) || double.IsInfinity(measuredSpeed) || measuredSpeed < 0) measuredSpeed = 0;
-                    else if (measuredSpeed > 500) measuredSpeed = 500;
-
-                    if (measuredSpeed > 0.05)
+                    long deltaBytes = currentTotalBytes - job.LastSampleTotalBytes;
+                    if (deltaBytes > 0)
                     {
-                        job.SmoothedSpeedMBps = job.SmoothedSpeedMBps > 0
-                            ? Math.Round(job.SmoothedSpeedMBps * 0.25 + measuredSpeed * 0.75, 1)
-                            : Math.Round(measuredSpeed, 1);
+                        double measuredSpeed = (deltaBytes / (1024.0 * 1024.0)) / elapsedSec;
+                        if (double.IsNaN(measuredSpeed) || double.IsInfinity(measuredSpeed) || measuredSpeed < 0) measuredSpeed = 0;
+                        else if (measuredSpeed > 500) measuredSpeed = 500;
+
+                        if (measuredSpeed > 0.05)
+                        {
+                            job.SmoothedSpeedMBps = job.SmoothedSpeedMBps > 0
+                                ? Math.Round(job.SmoothedSpeedMBps * 0.25 + measuredSpeed * 0.75, 1)
+                                : Math.Round(measuredSpeed, 1);
+                        }
                     }
-                }
-                else if (elapsedSec > 2.5 && sumInstantSpeed <= 0)
-                {
-                    // Gentle decay if network paused / conversion happening
-                    job.SmoothedSpeedMBps = Math.Max(0, Math.Round(job.SmoothedSpeedMBps * 0.6, 1));
-                }
+                    else if (elapsedSec > 2.5 && sumInstantSpeed <= 0)
+                    {
+                        job.SmoothedSpeedMBps = Math.Max(0, Math.Round(job.SmoothedSpeedMBps * 0.6, 1));
+                    }
 
-                if (double.IsNaN(job.SmoothedSpeedMBps) || double.IsInfinity(job.SmoothedSpeedMBps) || job.SmoothedSpeedMBps < 0)
-                    job.SmoothedSpeedMBps = 0;
-                else if (job.SmoothedSpeedMBps > 500)
-                    job.SmoothedSpeedMBps = 500;
+                    if (double.IsNaN(job.SmoothedSpeedMBps) || double.IsInfinity(job.SmoothedSpeedMBps) || job.SmoothedSpeedMBps < 0)
+                        job.SmoothedSpeedMBps = 0;
+                    else if (job.SmoothedSpeedMBps > 500)
+                        job.SmoothedSpeedMBps = 500;
 
+                    job.LastSampleTicks = nowTicks;
+                    job.LastSampleTotalBytes = currentTotalBytes;
+                }
+            }
+            else
+            {
                 job.LastSampleTicks = nowTicks;
                 job.LastSampleTotalBytes = currentTotalBytes;
             }
-        }
-        else
-        {
-            job.LastSampleTicks = nowTicks;
-            job.LastSampleTotalBytes = currentTotalBytes;
-        }
 
-        double displaySpeed = sumInstantSpeed > 0 ? sumInstantSpeed : job.SmoothedSpeedMBps;
-        if (active > 0 && displaySpeed <= 0 && job.SmoothedSpeedMBps > 0)
-        {
-            displaySpeed = job.SmoothedSpeedMBps;
+            double displaySpeed = sumInstantSpeed > 0 ? sumInstantSpeed : job.SmoothedSpeedMBps;
+            if (active > 0 && displaySpeed <= 0 && job.SmoothedSpeedMBps > 0)
+            {
+                displaySpeed = job.SmoothedSpeedMBps;
+            }
+
+            if (double.IsNaN(displaySpeed) || double.IsInfinity(displaySpeed) || displaySpeed < 0) displaySpeed = 0;
+            else if (displaySpeed > 500) displaySpeed = 500;
+
+            job.OverallSpeedMBps = Math.Round(displaySpeed, 1);
+            if (job.OverallSpeedMBps > job.PeakSpeedMBps) job.PeakSpeedMBps = job.OverallSpeedMBps;
+            if (double.IsNaN(job.PeakSpeedMBps) || double.IsInfinity(job.PeakSpeedMBps) || job.PeakSpeedMBps < 0) job.PeakSpeedMBps = 0;
+            else if (job.PeakSpeedMBps > 500) job.PeakSpeedMBps = 500;
         }
-
-        if (double.IsNaN(displaySpeed) || double.IsInfinity(displaySpeed) || displaySpeed < 0) displaySpeed = 0;
-        else if (displaySpeed > 500) displaySpeed = 500;
-
-        job.OverallSpeedMBps = Math.Round(displaySpeed, 1);
-        if (job.OverallSpeedMBps > job.PeakSpeedMBps) job.PeakSpeedMBps = job.OverallSpeedMBps;
-        if (double.IsNaN(job.PeakSpeedMBps) || double.IsInfinity(job.PeakSpeedMBps) || job.PeakSpeedMBps < 0) job.PeakSpeedMBps = 0;
-        else if (job.PeakSpeedMBps > 500) job.PeakSpeedMBps = 500;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -1423,47 +1513,61 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         try
         {
             if (File.Exists(targetPath)) File.Delete(targetPath);
-            using var targetFileHandle = File.OpenHandle(targetPath, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.Asynchronous, totalSize);
-            RandomAccess.SetLength(targetFileHandle, totalSize);
-
-            long totalBytesDownloaded = 0;
-            // Multi-socket HTTP/1.1 burst workers (8 to 24 parallel connections)
-            int workerCount = Math.Clamp(turboChunks, 2, Math.Min(24, Math.Max(2, chunkRanges.Count)));
-            var workers = new List<Task>();
-
-            for (int w = 0; w < workerCount; w++)
+            using (var targetFileHandle = File.OpenHandle(targetPath, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.Asynchronous, totalSize))
             {
-                workers.Add(Task.Run(async () =>
+                RandomAccess.SetLength(targetFileHandle, totalSize);
+
+                int expectedChunkCount = chunkRanges.Count;
+                int completedChunkCount = 0;
+                long totalBytesDownloaded = 0;
+                int workerCount = Math.Clamp(turboChunks, 2, Math.Min(24, Math.Max(2, expectedChunkCount)));
+                var workers = new List<Task>(workerCount);
+
+                for (int w = 0; w < workerCount; w++)
                 {
-                    byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(524288); // 512KB read buffer for maximum pipe throughput
-                    try
+                    workers.Add(Task.Run(async () =>
                     {
-                        while (chunkRanges.TryDequeue(out var chunk) && !ct.IsCancellationRequested)
+                        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(524288);
+                        try
                         {
-                            await DownloadSingleBurstChunkAsync(directUrl, targetFileHandle, chunk.Start, chunk.End, buffer,
-                                bytesRead =>
-                                {
-                                    Interlocked.Add(ref totalBytesDownloaded, bytesRead);
-                                    progress?.Report(Interlocked.Read(ref totalBytesDownloaded));
-                                }, ct);
+                            while (chunkRanges.TryDequeue(out var chunk) && !ct.IsCancellationRequested)
+                            {
+                                await DownloadSingleBurstChunkAsync(directUrl, totalSize, targetFileHandle, chunk.Start, chunk.End, buffer,
+                                    bytesRead =>
+                                    {
+                                        long total = Interlocked.Add(ref totalBytesDownloaded, bytesRead);
+                                        progress?.Report(total);
+                                    }, ct);
+                                Interlocked.Increment(ref completedChunkCount);
+                            }
                         }
-                    }
-                    finally
-                    {
-                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
-                    }
-                }, ct));
+                        finally
+                        {
+                            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                        }
+                    }, ct));
+                }
+
+                await Task.WhenAll(workers);
+
+                if (Volatile.Read(ref completedChunkCount) != expectedChunkCount ||
+                    totalBytesDownloaded != totalSize)
+                {
+                    throw new IOException($"Parallel chunk download incomplete: {completedChunkCount}/{expectedChunkCount} chunks ({totalBytesDownloaded}/{totalSize} bytes).");
+                }
             }
 
-            await Task.WhenAll(workers);
-
-            // Final verification
-            if (!File.Exists(targetPath) || new FileInfo(targetPath).Length < Math.Min(totalSize, 1024))
+            if (!File.Exists(targetPath) || new FileInfo(targetPath).Length != totalSize)
             {
-                throw new IOException("Parallel chunk download produced incomplete file.");
+                throw new IOException("Parallel chunk download produced truncated output file.");
             }
         }
-        catch (Exception chunkEx) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
+            throw;
+        }
+        catch (Exception chunkEx)
         {
             Console.WriteLine($"[Turbo Fallback] Parallel burst notice ({chunkEx.Message}). Using single-stream fallback...");
             try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
@@ -1471,7 +1575,16 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         }
     }
 
-    private async Task DownloadSingleBurstChunkAsync(string url, Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle, long rangeStart, long rangeEnd, byte[] buffer, Action<int> onBytesRead, CancellationToken ct, int maxRetries = 4)
+    private async Task DownloadSingleBurstChunkAsync(
+        string url,
+        long totalFileSize,
+        Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle,
+        long rangeStart,
+        long rangeEnd,
+        byte[] buffer,
+        Action<int> onBytesRead,
+        CancellationToken ct,
+        int maxRetries = 4)
     {
         int attempt = 0;
         long expectedLength = rangeEnd - rangeStart + 1;
@@ -1483,7 +1596,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
             try
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(35)); // 35s timeout for fast micro-burst slices
+                cts.CancelAfter(TimeSpan.FromSeconds(35));
 
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Version = System.Net.HttpVersion.Version11;
@@ -1494,9 +1607,18 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 using var response = await _sharedHttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 response.EnsureSuccessStatusCode();
 
-                if (response.StatusCode == System.Net.HttpStatusCode.OK && rangeStart > 0)
+                bool singleFullChunkAllowed = rangeStart == 0 && expectedLength == totalFileSize;
+                if (response.StatusCode != System.Net.HttpStatusCode.PartialContent && !singleFullChunkAllowed)
                 {
-                    throw new InvalidOperationException("Server returned 200 OK instead of 206 Partial Content.");
+                    throw new InvalidOperationException($"Server returned {(int)response.StatusCode} instead of 206 Partial Content.");
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.PartialContent &&
+                    response.Content.Headers.ContentRange is { HasRange: true } contentRange &&
+                    contentRange.From.HasValue &&
+                    contentRange.From.Value != rangeStart)
+                {
+                    throw new InvalidDataException($"Content-Range mismatch: expected {rangeStart}, got {contentRange.From.Value}.");
                 }
 
                 await using var contentStream = await response.Content.ReadAsStreamAsync(cts.Token);
@@ -1506,6 +1628,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 while (writtenThisAttempt < expectedLength)
                 {
                     int toRead = (int)Math.Min(buffer.Length, expectedLength - writtenThisAttempt);
+                    cts.CancelAfter(TimeSpan.FromSeconds(35));
                     bytesRead = await contentStream.ReadAsync(buffer.AsMemory(0, toRead), cts.Token);
                     if (bytesRead == 0) break;
 
@@ -1515,10 +1638,17 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                     onBytesRead(bytesRead);
                 }
 
-                if (writtenThisAttempt >= expectedLength)
+                if (writtenThisAttempt == expectedLength)
                 {
-                    return; // Successfully downloaded and written chunk!
+                    return;
                 }
+
+                throw new IOException($"Burst chunk truncated ({writtenThisAttempt}/{expectedLength} bytes).");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                if (writtenThisAttempt > 0) onBytesRead((int)-writtenThisAttempt);
+                throw;
             }
             catch (Exception) when (attempt < maxRetries && !ct.IsCancellationRequested)
             {
@@ -1529,6 +1659,8 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 await Task.Delay(1000 * attempt, ct);
             }
         }
+
+        throw new IOException($"Chunk {rangeStart}-{rangeEnd} failed after {maxRetries} attempts.");
     }
 
     private static string GetFfmpegPath() => MediaHelper.GetFfmpegPath();

@@ -8,7 +8,8 @@ public class SegmentMerger
         List<SegmentItem> segments,
         string outputFilePath,
         string tempDirectory,
-        bool cleanUpTemp = true)
+        bool cleanUpTemp = true,
+        CancellationToken cancellationToken = default)
     {
         var outputDir = Path.GetDirectoryName(outputFilePath);
         if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir))
@@ -16,121 +17,125 @@ public class SegmentMerger
             Directory.CreateDirectory(outputDir);
         }
 
-        // Only merge segments that exist and have non-zero size
-        var validSegments = segments
-            .Where(s => File.Exists(s.LocalTempPath) && new FileInfo(s.LocalTempPath).Length > 0)
-            .OrderBy(s => s.Index)
-            .ToList();
-
-        Console.WriteLine($"[SegmentMerger] Merging {validSegments.Count}/{segments.Count} valid segments, total: {validSegments.Sum(s => new FileInfo(s.LocalTempPath).Length)} bytes");
-
-        if (validSegments.Count == 0)
+        try
         {
-            return false;
-        }
+            // Only merge segments that exist and have non-zero size
+            var validSegments = segments
+                .Where(s => File.Exists(s.LocalTempPath) && new FileInfo(s.LocalTempPath).Length > 0)
+                .OrderBy(s => s.Index)
+                .ToList();
 
-        if (validSegments.Count == 1)
-        {
-            // Instantaneous zero-copy file promotion (0.001s)
-            File.Copy(validSegments[0].LocalTempPath, outputFilePath, true);
-            if (cleanUpTemp) CleanUp(tempDirectory);
-            return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
-        }
+            long actualTotalBytes = validSegments.Sum(s => new FileInfo(s.LocalTempPath).Length);
+            Console.WriteLine($"[SegmentMerger] Merging {validSegments.Count}/{segments.Count} valid segments, total: {actualTotalBytes} bytes");
 
-        bool ffmpegAvailable = IsFFmpegAvailable();
-        bool isByteRangeChunks = validSegments.Any(s => s.LocalTempPath.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || s.RangeEnd > 0);
-        bool isTsSegments = validSegments.Any(s => s.LocalTempPath.EndsWith(".ts", StringComparison.OrdinalIgnoreCase));
-        string targetExt = Path.GetExtension(outputFilePath).ToLowerInvariant();
-
-        if (isByteRangeChunks)
-        {
-            // Direct byte-level concatenation preserves exact MP4 box hierarchy and all frames
-            await DirectBinaryMergeAsync(validSegments, outputFilePath);
-            if (cleanUpTemp) CleanUp(tempDirectory);
-            return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
-        }
-
-        // Inspect first segment to see if it's MPEG-TS (starts with 0x47 sync byte) or has .ts extension
-        bool isTsFormat = isTsSegments;
-        if (!isTsFormat && validSegments.Count > 0 && File.Exists(validSegments[0].LocalTempPath))
-        {
-            try
+            if (validSegments.Count == 0 || validSegments.Count != segments.Count)
             {
-                using var fs = File.OpenRead(validSegments[0].LocalTempPath);
-                byte[] checkBuf = new byte[378];
-                int r = fs.Read(checkBuf, 0, checkBuf.Length);
-                if (r >= 377 && checkBuf[0] == 0x47 && checkBuf[188] == 0x47 && checkBuf[376] == 0x47)
+                Console.WriteLine($"[SegmentMerger] Aborting merge: missing {segments.Count - validSegments.Count} segments.");
+                return false;
+            }
+
+            string targetExt = Path.GetExtension(outputFilePath).ToLowerInvariant();
+            bool isTsFormat = validSegments.Any(s => s.LocalTempPath.EndsWith(".ts", StringComparison.OrdinalIgnoreCase));
+            if (!isTsFormat && File.Exists(validSegments[0].LocalTempPath))
+            {
+                try
                 {
-                    isTsFormat = true;
+                    using var fs = File.OpenRead(validSegments[0].LocalTempPath);
+                    byte[] checkBuf = new byte[378];
+                    int r = fs.Read(checkBuf, 0, checkBuf.Length);
+                    if (r >= 377 && checkBuf[0] == 0x47 && checkBuf[188] == 0x47 && checkBuf[376] == 0x47)
+                    {
+                        isTsFormat = true;
+                    }
+                }
+                catch { }
+            }
+
+            if (validSegments.Count == 1)
+            {
+                string singleSrcExt = Path.GetExtension(validSegments[0].LocalTempPath).ToLowerInvariant();
+                bool containerCompatible = !isTsFormat &&
+                    (string.IsNullOrEmpty(singleSrcExt) || singleSrcExt == targetExt ||
+                     (singleSrcExt == ".part" && (targetExt == ".mp4" || targetExt == ".m4a" || targetExt == ".webm" || targetExt == ".mp3")));
+                if (containerCompatible)
+                {
+                    File.Copy(validSegments[0].LocalTempPath, outputFilePath, true);
+                    return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
                 }
             }
-            catch { }
-        }
 
-        // For HLS streams (both MPEG-TS and fMP4 / m4s):
-        // Sequentially binary-concatenate all chunks first to avoid concat-demuxer boundary corruption
-        string rawConcatFile = isTsFormat 
-            ? Path.Combine(tempDirectory, "raw_concat.ts")
-            : Path.Combine(tempDirectory, "raw_concat.mp4");
+            bool ffmpegAvailable = IsFFmpegAvailable();
+            bool isByteRangeChunks = validSegments.Any(s => s.LocalTempPath.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || s.RangeEnd > 0);
 
-        await DirectBinaryMergeAsync(validSegments, rawConcatFile);
-
-        if (!File.Exists(rawConcatFile) || new FileInfo(rawConcatFile).Length == 0)
-        {
-            return false;
-        }
-
-        // If FFmpeg is available and we're targeting MP4 or source is TS:
-        // Perform a single-input container remux (-i raw_concat -c copy -movflags +faststart)
-        // This converts MPEG-TS Annex B to MP4 AVCC seamlessly, or consolidates fMP4 fragments into a clean MP4.
-        if (ffmpegAvailable && (targetExt == ".mp4" || targetExt == ".m4v" || isTsFormat))
-        {
-            string tempRemuxFile = outputFilePath + ".remux.mp4";
-            bool remuxSuccess = await RemuxWithFFmpegAsync(rawConcatFile, tempRemuxFile, isTsFormat);
-            if (remuxSuccess && File.Exists(tempRemuxFile) && new FileInfo(tempRemuxFile).Length > 1024)
+            if (isByteRangeChunks)
             {
-                if (File.Exists(outputFilePath)) { try { File.Delete(outputFilePath); } catch { } }
-                File.Move(tempRemuxFile, outputFilePath, true);
-                try { if (File.Exists(rawConcatFile)) File.Delete(rawConcatFile); } catch { }
-                if (cleanUpTemp) CleanUp(tempDirectory);
-                return true;
+                await DirectBinaryMergeAsync(validSegments, outputFilePath, cancellationToken);
+                return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
             }
-            else
+
+            // For HLS streams (both MPEG-TS and fMP4 / m4s):
+            // Sequentially binary-concatenate chunks before single-input FFmpeg remux.
+            string rawConcatFile = isTsFormat
+                ? Path.Combine(tempDirectory, "raw_concat.ts")
+                : Path.Combine(tempDirectory, "raw_concat.mp4");
+
+            Directory.CreateDirectory(tempDirectory);
+            await DirectBinaryMergeAsync(validSegments, rawConcatFile, cancellationToken);
+
+            if (!File.Exists(rawConcatFile) || new FileInfo(rawConcatFile).Length == 0)
             {
-                try { if (File.Exists(tempRemuxFile)) File.Delete(tempRemuxFile); } catch { }
+                return false;
+            }
+
+            if (ffmpegAvailable && (targetExt == ".mp4" || targetExt == ".m4v" || isTsFormat))
+            {
+                string tempRemuxFile = outputFilePath + ".remux.mp4";
+                bool remuxSuccess = await RemuxWithFFmpegAsync(rawConcatFile, tempRemuxFile, isTsFormat, cancellationToken);
+                if (remuxSuccess && File.Exists(tempRemuxFile) && new FileInfo(tempRemuxFile).Length > 1024)
+                {
+                    if (File.Exists(outputFilePath)) { try { File.Delete(outputFilePath); } catch { } }
+                    File.Move(tempRemuxFile, outputFilePath, true);
+                    try { if (File.Exists(rawConcatFile)) File.Delete(rawConcatFile); } catch { }
+                    return true;
+                }
+                else
+                {
+                    try { if (File.Exists(tempRemuxFile)) File.Delete(tempRemuxFile); } catch { }
+                }
+            }
+
+            // Never promote raw MPEG-TS as MP4 if remux failed
+            if (isTsFormat && (targetExt == ".mp4" || targetExt == ".m4v"))
+            {
+                Console.WriteLine("[SegmentMerger] Warning: FFmpeg remuxing failed for MPEG-TS stream targeting MP4.");
+                return false;
+            }
+
+            if (File.Exists(outputFilePath)) { try { File.Delete(outputFilePath); } catch { } }
+            File.Move(rawConcatFile, outputFilePath, true);
+
+            return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
+        }
+        finally
+        {
+            if (cleanUpTemp)
+            {
+                CleanUp(tempDirectory);
             }
         }
-
-        // Never promote raw MPEG-TS as MP4 if remux failed (causes 'moov atom not found')
-        if (isTsFormat && (targetExt == ".mp4" || targetExt == ".m4v"))
-        {
-            Console.WriteLine("[SegmentMerger] Warning: FFmpeg remuxing failed for MPEG-TS stream targeting MP4.");
-            return false;
-        }
-
-        // Fallback: If FFmpeg remux not needed or unavailable, promote raw concat directly
-        if (File.Exists(outputFilePath)) { try { File.Delete(outputFilePath); } catch { } }
-        File.Move(rawConcatFile, outputFilePath, true);
-
-        if (cleanUpTemp)
-        {
-            CleanUp(tempDirectory);
-        }
-
-        return File.Exists(outputFilePath) && new FileInfo(outputFilePath).Length > 0;
     }
 
-    private static async Task DirectBinaryMergeAsync(List<SegmentItem> segments, string outputFilePath)
+    private static async Task DirectBinaryMergeAsync(List<SegmentItem> segments, string outputFilePath, CancellationToken cancellationToken)
     {
         var orderedSegments = segments.OrderBy(s => s.Index).ToList();
-        long totalExpectedBytes = orderedSegments.Sum(s => s.SizeBytes > 0 ? s.SizeBytes : (new FileInfo(s.LocalTempPath).Exists ? new FileInfo(s.LocalTempPath).Length : 0));
+        long totalActualBytes = orderedSegments.Sum(s => File.Exists(s.LocalTempPath) ? new FileInfo(s.LocalTempPath).Length : 0L);
         string tempOutputFile = outputFilePath + ".tmp_" + Guid.NewGuid().ToString("N");
 
         await using (var outputStream = new FileStream(tempOutputFile, FileMode.Create, FileAccess.Write, FileShare.None, 1048576, FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
-            if (totalExpectedBytes > 0)
+            if (totalActualBytes > 0)
             {
-                outputStream.SetLength(totalExpectedBytes);
+                outputStream.SetLength(totalActualBytes);
             }
 
             const int mergeBufferSize = 524288;
@@ -139,6 +144,7 @@ public class SegmentMerger
             {
                 foreach (var seg in orderedSegments)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (File.Exists(seg.LocalTempPath))
                     {
                         var fileInfo = new FileInfo(seg.LocalTempPath);
@@ -146,9 +152,9 @@ public class SegmentMerger
 
                         await using var inputStream = new FileStream(seg.LocalTempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 524288, FileOptions.Asynchronous | FileOptions.SequentialScan);
                         int bytesRead;
-                        while ((bytesRead = await inputStream.ReadAsync(buffer.AsMemory(0, mergeBufferSize))) > 0)
+                        while ((bytesRead = await inputStream.ReadAsync(buffer.AsMemory(0, mergeBufferSize), cancellationToken)) > 0)
                         {
-                            await outputStream.WriteAsync(buffer.AsMemory(0, bytesRead));
+                            await outputStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
                         }
                     }
                 }
@@ -158,7 +164,7 @@ public class SegmentMerger
                 System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
             }
 
-            await outputStream.FlushAsync();
+            await outputStream.FlushAsync(cancellationToken);
         }
 
         if (File.Exists(outputFilePath))
@@ -177,123 +183,74 @@ public class SegmentMerger
         }
     }
 
-    private static async Task<bool> RemuxWithFFmpegAsync(string inputFile, string outputFile, bool isTsFormat)
+    private static async Task<bool> RemuxWithFFmpegAsync(string inputFile, string outputFile, bool isTsFormat, CancellationToken cancellationToken)
     {
-        try
+        string ffmpegPath = SaveZonix.Core.MediaHelper.GetFfmpegPath();
+
+        List<string[]> argumentCandidates = isTsFormat
+            ? new List<string[]>
+            {
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", outputFile },
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outputFile },
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-c", "copy", "-movflags", "+faststart", outputFile },
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22", "-c:a", "aac", "-movflags", "+faststart", outputFile }
+            }
+            : new List<string[]>
+            {
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", outputFile },
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-c", "copy", "-movflags", "+faststart", outputFile },
+                new[] { "-nostdin", "-y", "-fflags", "+genpts", "-i", inputFile, "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", outputFile }
+            };
+
+        foreach (var args in argumentCandidates)
         {
-            string ffmpegPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
-            if (!File.Exists(ffmpegPath)) ffmpegPath = Path.Combine(Directory.GetCurrentDirectory(), "ffmpeg.exe");
-            if (!File.Exists(ffmpegPath)) ffmpegPath = "ffmpeg";
+            cancellationToken.ThrowIfCancellationRequested();
+            var (success, exitCode, _, stderr, timedOut) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
+                ffmpegPath, args, TimeSpan.FromSeconds(180), cancellationToken);
 
-            // Multi-tiered FFmpeg command candidates
-            string[] argumentCandidates;
-            if (isTsFormat)
+            if (timedOut)
             {
-                argumentCandidates = new[]
-                {
-                    // 1. High-speed direct copy with AAC bitstream filter and discard timed_id3/metadata
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -map 0:v:0? -map 0:a:0? -c:v copy -c:a copy -bsf:a aac_adtstoasc -movflags +faststart \"{outputFile}\"",
-                    // 2. Stream-copy video, re-encode audio to AAC (handles non-standard audio bitstreams)
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -map 0:v:0? -map 0:a:0? -c:v copy -c:a aac -b:a 192k -movflags +faststart \"{outputFile}\"",
-                    // 3. Fallback generic copy
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -c copy -movflags +faststart \"{outputFile}\"",
-                    // 4. Ultrafast transcode fallback if streams are non-standard
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -map 0:v:0? -map 0:a:0? -c:v libx264 -preset ultrafast -crf 22 -c:a aac -movflags +faststart \"{outputFile}\""
-                };
-            }
-            else
-            {
-                argumentCandidates = new[]
-                {
-                    // 1. Fragmented MP4 (fMP4) stream copy with clean MP4 consolidation
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -map 0:v:0? -map 0:a:0? -c copy -movflags +faststart \"{outputFile}\"",
-                    // 2. Direct copy without map
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -c copy -movflags +faststart \"{outputFile}\"",
-                    // 3. Copy video, transcode audio
-                    $"-nostdin -y -fflags +genpts -i \"{inputFile}\" -map 0:v:0? -map 0:a:0? -c:v copy -c:a aac -b:a 192k -movflags +faststart \"{outputFile}\""
-                };
+                Console.WriteLine("[SegmentMerger] FFmpeg remux timed out and was stopped.");
+                try { if (File.Exists(outputFile)) File.Delete(outputFile); } catch { }
+                return false;
             }
 
-            foreach (var args in argumentCandidates)
+            if (success && File.Exists(outputFile) && new FileInfo(outputFile).Length > 1024)
             {
-                try
-                {
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = ffmpegPath,
-                        Arguments = args,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-
-                    using var process = Process.Start(startInfo);
-                    if (process == null) continue;
-
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(180));
-                    var outTask = process.StandardOutput.ReadToEndAsync();
-                    var errTask = process.StandardError.ReadToEndAsync();
-
-                    try
-                    {
-                        await process.WaitForExitAsync(cts.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        try { process.Kill(entireProcessTree: true); } catch { }
-                        throw;
-                    }
-
-                    string stderr = await errTask;
-                    await outTask;
-
-                    if (process.ExitCode == 0 && File.Exists(outputFile) && new FileInfo(outputFile).Length > 1024)
-                    {
-                        Console.WriteLine($"[SegmentMerger] Remux successful with args: {args}");
-                        return true;
-                    }
-                    else
-                    {
-                        string firstErr = stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "Unknown error";
-                        Console.WriteLine($"[SegmentMerger] Remux candidate exited {process.ExitCode}: {firstErr}");
-                        try { if (File.Exists(outputFile)) File.Delete(outputFile); } catch { }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[SegmentMerger] Remux candidate exception: {ex.Message}");
-                }
+                return true;
             }
 
-            return false;
+            string firstErr = stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "Unknown error";
+            Console.WriteLine($"[SegmentMerger] Remux candidate exited {exitCode}: {firstErr}");
+            try { if (File.Exists(outputFile)) File.Delete(outputFile); } catch { }
         }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[SegmentMerger] RemuxWithFFmpegAsync fatal: {ex.Message}");
-            return false;
-        }
+
+        return false;
     }
 
-    private static bool IsFFmpegAvailable()
+    internal static bool IsFFmpegAvailable()
     {
         try
         {
-            string ffmpegPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
-            if (!File.Exists(ffmpegPath)) ffmpegPath = Path.Combine(Directory.GetCurrentDirectory(), "ffmpeg.exe");
-            if (File.Exists(ffmpegPath)) return true;
+            string ffmpegPath = SaveZonix.Core.MediaHelper.GetFfmpegPath();
+            if (Path.IsPathRooted(ffmpegPath) && File.Exists(ffmpegPath)) return true;
 
             using var process = Process.Start(new ProcessStartInfo
             {
-                FileName = "ffmpeg",
+                FileName = ffmpegPath,
                 Arguments = "-version",
-                RedirectStandardOutput = false,
-                RedirectStandardError = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             });
-            process?.WaitForExit(500);
-            return process?.ExitCode == 0;
+            if (process == null) return false;
+            if (!process.WaitForExit(2000))
+            {
+                SaveZonix.Core.MediaHelper.SafeKillProcessTree(process);
+                return false;
+            }
+            return process.ExitCode == 0;
         }
         catch
         {

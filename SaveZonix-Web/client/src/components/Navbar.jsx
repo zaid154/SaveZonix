@@ -1,21 +1,29 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { getRemainingTrials, isUserVip, getMaxFreeTrials } from '../utils/trialManager';
 
-export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogout, onNavigate, currentPath }) {
+export default function Navbar({ appConfig, privateMode = true, user, onOpenAuth, onOpenVip, onOpenExtensionModal, onOpenGatekeeper, onLogout, onNavigate, currentPath }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const maxLimit = appConfig?.guestDailyLimit || appConfig?.freeDailyLimit || getMaxFreeTrials();
+  const [remainingTrials, setRemainingTrials] = useState(() => getRemainingTrials(user, maxLimit));
   const dropdownRef = useRef(null);
+  const isLockedGuest = Boolean(privateMode && !user);
 
-  const DIRECT_EXE_URL = 'https://github.com/zaid154/SaveZonix/releases/download/v2.5.0/SaveZonix-Setup-v2.5.0.exe';
-  const downloadUrl = (appConfig?.appDownloadUrl && !appConfig.appDownloadUrl.includes('/releases/latest'))
-    ? appConfig.appDownloadUrl
-    : DIRECT_EXE_URL;
+  useEffect(() => {
+    setRemainingTrials(getRemainingTrials(user, maxLimit));
+  }, [user, maxLimit]);
+
+  useEffect(() => {
+    const onTrialUpdated = (e) => setRemainingTrials(getRemainingTrials(user, e.detail?.max || maxLimit));
+    window.addEventListener('savezonix:trial_updated', onTrialUpdated);
+    return () => window.removeEventListener('savezonix:trial_updated', onTrialUpdated);
+  }, [user, maxLimit]);
 
   const isAdmin = Boolean(
     user && (
       user.role === 'Admin' ||
-      user.Role === 'Admin' ||
-      user.isAdmin ||
-      (user.email && user.email.toLowerCase() === 'zaidm1323@gmail.com') ||
-      (user.name && user.name.toLowerCase().includes('admin'))
+      user.role === 'admin' ||
+      user.Role === 'Admin'
     )
   );
 
@@ -57,9 +65,8 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
             href="/"
             onClick={(e) => { e.preventDefault(); onNavigate('/'); }}
             className="brand-logo"
-            style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
           >
-            <img src="/logo.png" alt="SaveZonix" style={{ width: '28px', height: '28px', borderRadius: '6px' }} />
+            <img src="/logo.png" alt="SaveZonix" className="logo-img" />
             <span className="logo-text">Save<span className="gradient-text">Zonix</span></span>
             <span style={{ fontSize: '11px', padding: '3px 8px', background: 'rgba(56,189,248,0.15)', border: '1px solid #38bdf8', color: '#38bdf8', borderRadius: '12px', fontWeight: '700', marginLeft: '6px' }}>
               Admin Cockpit
@@ -87,18 +94,22 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
           href="/"
           onClick={(e) => { e.preventDefault(); onNavigate('/'); }}
           className="brand-logo"
-          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
         >
-          <img src="/logo.png" alt="SaveZonix" style={{ width: '28px', height: '28px', borderRadius: '6px' }} />
+          <img src="/logo.png" alt="SaveZonix" className="logo-img" />
           <span className="logo-text">Save<span className="gradient-text">Zonix</span></span>
         </a>
 
-        <nav className="nav-links">
-          <a href="#features" onClick={(e) => handleNavClick(e, '#features')}>Features</a>
-          <a href="#how-it-works" onClick={(e) => handleNavClick(e, '#how-it-works')}>How It Works</a>
-          <a href="#pricing" onClick={(e) => handleNavClick(e, '#pricing')}>Pricing</a>
-          <a href="#faq" onClick={(e) => handleNavClick(e, '#faq')}>FAQ</a>
-        </nav>
+        {!isLockedGuest && (
+          <nav className="nav-links">
+            <a href="#studio" onClick={(e) => handleNavClick(e, '#studio')}>Web Studio</a>
+            <a href="#features" onClick={(e) => handleNavClick(e, '#features')}>Features</a>
+            <a href="#how-it-works" onClick={(e) => handleNavClick(e, '#how-it-works')}>How It Works</a>
+            {!privateMode && (
+              <a href="/pricing" onClick={(e) => { e.preventDefault(); onNavigate('/pricing'); }}>Pricing</a>
+            )}
+            <a href="#faq" onClick={(e) => handleNavClick(e, '#faq')}>FAQ</a>
+          </nav>
+        )}
 
         <div className="nav-actions">
           {user ? (
@@ -170,10 +181,10 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                   position: 'absolute',
                   top: 'calc(100% + 10px)',
                   right: 0,
-                  width: '260px',
+                  width: 'min(260px, calc(100vw - 24px))',
                   background: 'rgba(9, 14, 26, 0.95)',
-                  backdropFilter: 'blur(20px)',
-                  WebkitBackdropFilter: 'blur(20px)',
+                  backdropFilter: 'blur(16px)',
+                  WebkitBackdropFilter: 'blur(16px)',
                   border: '1px solid rgba(255, 255, 255, 0.1)',
                   borderRadius: '16px',
                   boxShadow: '0 20px 48px -10px rgba(0, 0, 0, 0.8), 0 0 1px 1px rgba(255, 255, 255, 0.06)',
@@ -253,6 +264,52 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
 
                   {/* Menu Items */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    {/* User Dashboard */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDropdownOpen(false);
+                        onNavigate('/dashboard');
+                      }}
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '10px 12px',
+                        background: 'rgba(255, 255, 255, 0.04)',
+                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                        borderRadius: '10px',
+                        color: '#f8fafc',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <div style={{
+                        width: '26px',
+                        height: '26px',
+                        borderRadius: '6px',
+                        background: 'rgba(56, 189, 248, 0.15)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#38bdf8'
+                      }}>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="3" y="3" width="7" height="7"></rect>
+                          <rect x="14" y="3" width="7" height="7"></rect>
+                          <rect x="14" y="14" width="7" height="7"></rect>
+                          <rect x="3" y="14" width="7" height="7"></rect>
+                        </svg>
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ color: '#f8fafc', fontSize: '13px', fontWeight: 600, lineHeight: 1.2 }}>My Dashboard</div>
+                        <div style={{ color: '#94a3b8', fontSize: '11px', fontWeight: 500 }}>Quota, History &amp; Settings</div>
+                      </div>
+                    </button>
+
                     {/* Admin Dashboard / Cockpit */}
                     {isAdmin && (
                       <button
@@ -261,6 +318,7 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                           setDropdownOpen(false);
                           onNavigate('/admin/overview');
                         }}
+                        className="nav-dropdown-admin-btn"
                         style={{
                           width: '100%',
                           display: 'flex',
@@ -276,14 +334,6 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                           cursor: 'pointer',
                           textAlign: 'left',
                           transition: 'all 0.15s ease'
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = 'rgba(56, 189, 248, 0.18)';
-                          e.currentTarget.style.borderColor = '#38bdf8';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = 'rgba(56, 189, 248, 0.08)';
-                          e.currentTarget.style.borderColor = 'rgba(56, 189, 248, 0.25)';
                         }}
                       >
                         <div style={{
@@ -317,14 +367,15 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                       </button>
                     )}
 
-                    {/* Upgrade VIP link inside dropdown for Free users */}
-                    {(!user.isVip && !isAdmin) && (
+                    {/* Upgrade plan link inside dropdown for Free users (hidden in private mode) */}
+                    {(!privateMode && !user.isVip && !isAdmin) && (
                       <button
                         type="button"
                         onClick={() => {
                           setDropdownOpen(false);
                           onOpenVip();
                         }}
+                        className="nav-dropdown-vip-btn"
                         style={{
                           width: '100%',
                           display: 'flex',
@@ -340,14 +391,6 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                           cursor: 'pointer',
                           textAlign: 'left',
                           transition: 'all 0.15s ease'
-                        }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = 'rgba(251, 191, 36, 0.16)';
-                          e.currentTarget.style.borderColor = '#fbbf24';
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = 'rgba(251, 191, 36, 0.08)';
-                          e.currentTarget.style.borderColor = 'rgba(251, 191, 36, 0.25)';
                         }}
                       >
                         <div style={{
@@ -365,8 +408,8 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                           </svg>
                         </div>
                         <div style={{ flex: 1 }}>
-                          <div style={{ color: '#f8fafc', fontSize: '13px', fontWeight: 600, lineHeight: 1.2 }}>Upgrade to VIP</div>
-                          <div style={{ color: '#fbbf24', fontSize: '11px', fontWeight: 500 }}>Unlock 64x Speed</div>
+                          <div style={{ color: '#f8fafc', fontSize: '13px', fontWeight: 600, lineHeight: 1.2 }}>Upgrade Plan</div>
+                          <div style={{ color: '#fbbf24', fontSize: '11px', fontWeight: 500 }}>4K &amp; Playlists</div>
                         </div>
                         <span style={{
                           fontSize: '10.5px',
@@ -376,7 +419,7 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                           padding: '2px 7px',
                           borderRadius: '6px'
                         }}>
-                          ₹99/mo
+                          ₹{appConfig?.vipMonthlyPriceINR || 99}/mo
                         </span>
                       </button>
                     )}
@@ -390,6 +433,7 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                         setDropdownOpen(false);
                         onLogout();
                       }}
+                      className="nav-dropdown-signout-btn"
                       style={{
                         width: '100%',
                         display: 'flex',
@@ -405,14 +449,6 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                         cursor: 'pointer',
                         textAlign: 'left',
                         transition: 'all 0.15s ease'
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = 'rgba(239, 68, 68, 0.12)';
-                        e.currentTarget.style.color = '#ef4444';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = 'transparent';
-                        e.currentTarget.style.color = '#f87171';
                       }}
                     >
                       <div style={{
@@ -443,13 +479,13 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
             </button>
           )}
 
-          {/* Show Upgrade VIP in header ONLY if logged in and not VIP/Admin */}
-          {(user && !user.isVip && !isAdmin) && (
+          {/* Show Upgrade button ONLY if public mode, logged in, and not VIP/Admin */}
+          {(!privateMode && user && !user.isVip && !isAdmin) && (
             <button
               type="button"
               onClick={onOpenVip}
+              className="btn-nav-vip-desktop"
               style={{
-                display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
                 padding: '7px 14px',
@@ -462,15 +498,168 @@ export default function Navbar({ appConfig, user, onOpenAuth, onOpenVip, onLogou
                 cursor: 'pointer'
               }}
             >
-              Upgrade VIP
+              Upgrade Plan
             </button>
           )}
 
-          <a href={downloadUrl} className="btn-nav-download">
-            Download App
-          </a>
+          {/* Free Quota Pill (Hidden when privateMode && !user) */}
+          {(!isLockedGuest && !isUserVip(user)) && (
+            remainingTrials > 0 ? (
+              <button
+                type="button"
+                className="nav-trial-pill"
+                onClick={() => {
+                  const el = document.querySelector('#studio');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                title={`${remainingTrials} of ${maxLimit} daily downloads left`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '5px 10px',
+                  borderRadius: '20px',
+                  background: remainingTrials === 1 ? 'rgba(249, 115, 22, 0.12)' : 'rgba(16, 185, 129, 0.12)',
+                  border: remainingTrials === 1 ? '1px solid rgba(249, 115, 22, 0.35)' : '1px solid rgba(16, 185, 129, 0.35)',
+                  color: remainingTrials === 1 ? '#fb923c' : '#34d399',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  flexShrink: 0,
+                  minHeight: '34px'
+                }}
+              >
+                <span>🎁</span>
+                <span>{remainingTrials}/{maxLimit}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nav-trial-pill trial-exhausted"
+                onClick={onOpenGatekeeper}
+                title="Daily quota exhausted."
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '5px 10px',
+                  borderRadius: '20px',
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  color: '#f87171',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  boxShadow: '0 0 12px rgba(239, 68, 68, 0.25)',
+                  flexShrink: 0,
+                  transition: 'all 0.2s',
+                  minHeight: '34px'
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+                <span>Limit</span>
+              </button>
+            )
+          )}
+
+          {!isLockedGuest && (
+            <button
+              type="button"
+              onClick={onOpenExtensionModal}
+              className="btn-nav-download"
+              style={{
+                alignItems: 'center',
+                gap: '7px',
+                border: 'none',
+                cursor: 'pointer'
+              }}
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" style={{ flexShrink: 0 }}>
+                <path fill="#4285F4" d="M12 12m-9.5 0a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0 -19 0Z"/>
+                <path fill="#EA4335" d="M12 2.5C7.9 2.5 4.3 4.9 2.7 8.3l4.8 8.3L12 12l8.2 0C19.1 6.6 15.9 2.5 12 2.5z"/>
+                <path fill="#FBBC05" d="M2.7 8.3C1.9 9.9 1.5 11.7 1.5 13.5c0 5 3.5 9.2 8.2 10.3l4.8-8.3-2.5-3.5L2.7 8.3z"/>
+                <path fill="#34A853" d="M9.7 23.8c.8.2 1.5.2 2.3.2 5.8 0 10.5-4.7 10.5-10.5 0-1.8-.5-3.5-1.3-5L12 12l-2.3 11.8z"/>
+                <circle cx="12" cy="12" r="4.8" fill="#FFFFFF"/>
+                <circle cx="12" cy="12" r="3.8" fill="#1A73E8"/>
+              </svg>
+              <span>Extension Guide</span>
+            </button>
+          )}
+
+          {/* Mobile Hamburger Toggle */}
+          {!isLockedGuest && (
+            <button
+              type="button"
+              className="nav-mobile-toggle"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              aria-label="Toggle Navigation"
+              style={{ minWidth: '40px', minHeight: '40px', width: '40px', height: '40px', display: 'none', alignItems: 'center', justifyContent: 'center' }}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                {mobileMenuOpen ? (
+                  <>
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </>
+                ) : (
+                  <>
+                    <line x1="3" y1="12" x2="21" y2="12" />
+                    <line x1="3" y1="6" x2="21" y2="6" />
+                    <line x1="3" y1="18" x2="21" y2="18" />
+                  </>
+                )}
+              </svg>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Mobile Navigation Drawer */}
+      {!isLockedGuest && mobileMenuOpen && (
+        <div className="mobile-drawer">
+          <a href="#studio" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#studio'); }}>Web Studio</a>
+          <a href="#features" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#features'); }}>Features</a>
+          <a href="#how-it-works" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#how-it-works'); }}>How It Works</a>
+          {!privateMode && (
+            <a href="#pricing" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#pricing'); }}>Pricing</a>
+          )}
+          <a href="#faq" className="mobile-nav-link" onClick={(e) => { setMobileMenuOpen(false); handleNavClick(e, '#faq'); }}>FAQ</a>
+
+          <div style={{ height: '1px', background: 'rgba(255, 255, 255, 0.08)', margin: '6px 0' }} />
+
+          <button
+            type="button"
+            onClick={() => { setMobileMenuOpen(false); onOpenExtensionModal(); }}
+            className="mobile-drawer-btn-chrome"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" style={{ flexShrink: 0 }}>
+              <path fill="#4285F4" d="M12 12m-9.5 0a9.5 9.5 0 1 0 19 0a9.5 9.5 0 1 0 -19 0Z"/>
+              <path fill="#EA4335" d="M12 2.5C7.9 2.5 4.3 4.9 2.7 8.3l4.8 8.3L12 12l8.2 0C19.1 6.6 15.9 2.5 12 2.5z"/>
+              <path fill="#FBBC05" d="M2.7 8.3C1.9 9.9 1.5 11.7 1.5 13.5c0 5 3.5 9.2 8.2 10.3l4.8-8.3-2.5-3.5L2.7 8.3z"/>
+              <path fill="#34A853" d="M9.7 23.8c.8.2 1.5.2 2.3.2 5.8 0 10.5-4.7 10.5-10.5 0-1.8-.5-3.5-1.3-5L12 12l-2.3 11.8z"/>
+              <circle cx="12" cy="12" r="4.8" fill="#FFFFFF"/>
+              <circle cx="12" cy="12" r="3.8" fill="#1A73E8"/>
+            </svg>
+            <span>Local Extension Guide</span>
+          </button>
+          {(!privateMode && !isUserVip(user)) && (
+            <button
+              type="button"
+              onClick={() => { setMobileMenuOpen(false); onOpenVip(); }}
+              className="mobile-drawer-btn-vip"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                <path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14" />
+              </svg>
+              <span>Upgrade Plan (₹{appConfig?.vipMonthlyPriceINR || 99}/mo)</span>
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 }

@@ -18,12 +18,17 @@ public class InstagramExtractor : IVideoExtractor
 
     public bool CanHandle(Uri uri)
     {
-        return uri.Host.Contains("instagram.com", StringComparison.OrdinalIgnoreCase);
+        if (uri == null) return false;
+        return uri.Host.Equals("instagram.com", StringComparison.OrdinalIgnoreCase) ||
+               uri.Host.EndsWith(".instagram.com", StringComparison.OrdinalIgnoreCase);
     }
 
-    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0)
+    public async Task<StreamAnalysisResult> ExtractAsync(string url, int retryCount = 0, CancellationToken cancellationToken = default)
     {
-        var targetUri = new Uri(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var targetUri))
+        {
+            throw new InvalidOperationException("Invalid Instagram URL.");
+        }
         var result = new StreamAnalysisResult
         {
             Title = "Instagram Video",
@@ -31,33 +36,26 @@ public class InstagramExtractor : IVideoExtractor
         };
 
         // 1. Try public captioned embed extraction
-        var embedResult = await ExtractFromPublicEmbedAsync(targetUri, url, result);
+        var embedResult = await ExtractFromPublicEmbedAsync(targetUri, url, result, cancellationToken);
         if (embedResult != null)
         {
             return embedResult;
         }
 
-        // 2. Try official oEmbed API fallback
-        var oembedResult = await ExtractFromOEmbedFallbackAsync(url, result);
+        // 2. Try official oEmbed API fallback (metadata + browser-extension flag, never fake webpage quality)
+        var oembedResult = await ExtractFromOEmbedFallbackAsync(url, result, cancellationToken);
         if (oembedResult != null)
         {
             return oembedResult;
         }
 
-        // 3. If neither worked, provide browser guidance result
+        // 3. Signal browser extension context cleanly without adding invalid HTML URL into Qualities
         result.RequiresBrowserContext = true;
         result.StatusMessage = "Instagram protects direct reel streams. Please use the SaveZonix Browser Extension.";
-        result.Qualities.Add(new StreamQuality
-        {
-            Resolution = "1080p Full HD (Instagram Reel)",
-            Url = url,
-            IsDirectFile = false,
-            Bandwidth = 4500000
-        });
         return result;
     }
 
-    private async Task<StreamAnalysisResult?> ExtractFromPublicEmbedAsync(Uri targetUri, string originalUrl, StreamAnalysisResult result)
+    private async Task<StreamAnalysisResult?> ExtractFromPublicEmbedAsync(Uri targetUri, string originalUrl, StreamAnalysisResult result, CancellationToken ct)
     {
         try
         {
@@ -69,22 +67,26 @@ public class InstagramExtractor : IVideoExtractor
 
             if (mediaIndex < 0 || mediaIndex + 1 >= parts.Length) return null;
 
+            string kind = parts[mediaIndex].Equals("p", StringComparison.OrdinalIgnoreCase) ? "p" : "reel";
             string shortcode = parts[mediaIndex + 1];
             if (string.IsNullOrWhiteSpace(shortcode)) return null;
 
-            string embedUrl = $"https://www.instagram.com/reel/{Uri.EscapeDataString(shortcode)}/embed/captioned/";
+            string embedUrl = $"https://www.instagram.com/{kind}/{Uri.EscapeDataString(shortcode)}/embed/captioned/";
             using var req = new HttpRequestMessage(HttpMethod.Get, embedUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
             req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
 
-            using var resp = await _httpClient.SendAsync(req);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var resp = await _httpClient.SendAsync(req, cts.Token);
             if (!resp.IsSuccessStatusCode) return null;
 
-            string embedHtml = await resp.Content.ReadAsStringAsync();
+            string embedHtml = await resp.Content.ReadAsStringAsync(cts.Token);
             if (string.IsNullOrWhiteSpace(embedHtml)) return null;
 
             return ExtractVideoFromHtml(originalUrl, embedHtml, result);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             Console.WriteLine($"[Instagram Extractor] Public embed extraction failed: {ex.Message}");
@@ -126,7 +128,7 @@ public class InstagramExtractor : IVideoExtractor
             var ogVideoMatch = Regex.Match(htmlContent, @"<meta\s+property=[""']og:video[""']\s+content=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
             if (ogVideoMatch.Success)
             {
-                string videoUrl = ogVideoMatch.Groups[1].Value;
+                string videoUrl = WebUtility.HtmlDecode(ogVideoMatch.Groups[1].Value).Trim();
                 if (!string.IsNullOrEmpty(videoUrl) && (videoUrl.Contains(".mp4") || videoUrl.Contains("video")))
                 {
                     result.Title = ExtractTitle(htmlContent) ?? "Instagram Video";
@@ -143,16 +145,16 @@ public class InstagramExtractor : IVideoExtractor
                 }
             }
 
-            // Try embedded video_url regex
+            // Try embedded video_url regex (handle escaped quotes cleanly without trailing backslash)
             var embeddedVideoMatch = Regex.Match(
                 htmlContent,
-                @"\\?[\x22']video_url\\?[\x22']\s*:\s*\\?[\x22']([^\x22']+)[\x22']|\\?[\x22']video_versions\\?[\x22'][^\]]*?\\?[\x22']url\\?[\x22']\s*:\s*\\?[\x22']([^\x22']+)[\x22']",
+                @"\\?[""']video_url\\?[""']\s*:\s*\\?[""'](https?(?:\\/|/)[^""'\\]*(?:\\.[^""'\\]*)*)[""']|\\?[""']video_versions\\?[""'][^\]]*?\\?[""']url\\?[""']\s*:\s*\\?[""'](https?(?:\\/|/)[^""'\\]*(?:\\.[^""'\\]*)*)[""']",
                 RegexOptions.IgnoreCase | RegexOptions.Singleline);
             if (embeddedVideoMatch.Success)
             {
-                string videoUrl = embeddedVideoMatch.Groups[1].Success
+                string videoUrl = (embeddedVideoMatch.Groups[1].Success
                     ? embeddedVideoMatch.Groups[1].Value
-                    : embeddedVideoMatch.Groups[2].Value;
+                    : embeddedVideoMatch.Groups[2].Value).TrimEnd('\\');
                 videoUrl = NormalizeUrl(videoUrl);
 
                 if (Uri.TryCreate(videoUrl, UriKind.Absolute, out var parsedUri) &&
@@ -177,7 +179,7 @@ public class InstagramExtractor : IVideoExtractor
         return null;
     }
 
-    private async Task<StreamAnalysisResult?> ExtractFromOEmbedFallbackAsync(string originalUrl, StreamAnalysisResult result)
+    private async Task<StreamAnalysisResult?> ExtractFromOEmbedFallbackAsync(string originalUrl, StreamAnalysisResult result, CancellationToken ct)
     {
         try
         {
@@ -188,11 +190,13 @@ public class InstagramExtractor : IVideoExtractor
             using var req = new HttpRequestMessage(HttpMethod.Get, oembedUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
 
-            using var resp = await _httpClient.SendAsync(req);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var resp = await _httpClient.SendAsync(req, cts.Token);
             Console.WriteLine($"[Instagram Extractor] oEmbed status: {resp.StatusCode}");
             if (resp.IsSuccessStatusCode)
             {
-                var oembedJson = await resp.Content.ReadAsStringAsync();
+                var oembedJson = await resp.Content.ReadAsStringAsync(cts.Token);
                 using var doc = JsonDocument.Parse(oembedJson);
 
                 if (doc.RootElement.TryGetProperty("title", out var titleProp))
@@ -212,20 +216,13 @@ public class InstagramExtractor : IVideoExtractor
                     result.ThumbnailUrl = thumbProp.GetString() ?? result.ThumbnailUrl;
                 }
 
-                result.Qualities.Add(new StreamQuality
-                {
-                    Resolution = "1080p Full HD (Instagram Reel)",
-                    Url = originalUrl,
-                    IsDirectFile = false,
-                    Bandwidth = 4500000
-                });
-
                 result.RequiresBrowserContext = true;
-                result.StatusMessage = "Instagram protects direct reel streams. Click Download or use the SaveZonix Browser Extension.";
+                result.StatusMessage = "Instagram protects direct reel streams. Use the SaveZonix Browser Extension to capture it directly.";
                 Console.WriteLine("[Instagram Extractor] oEmbed metadata fallback succeeded.");
                 return result;
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             Console.WriteLine($"[Instagram Extractor] oEmbed fallback error: {ex.Message}");
@@ -244,6 +241,9 @@ public class InstagramExtractor : IVideoExtractor
                 .Replace("\\/", "/", StringComparison.Ordinal)
                 .Replace("\\u0026", "&", StringComparison.OrdinalIgnoreCase)
                 .Replace("\\u0025", "%", StringComparison.OrdinalIgnoreCase)
+                .Replace("\\u002F", "/", StringComparison.OrdinalIgnoreCase)
+                .Replace("\\u003D", "=", StringComparison.OrdinalIgnoreCase)
+                .Replace("\\u003F", "?", StringComparison.OrdinalIgnoreCase)
                 .Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase);
         }
         return url.Trim();

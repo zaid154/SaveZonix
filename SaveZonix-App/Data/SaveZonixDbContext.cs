@@ -12,6 +12,7 @@ public class SaveZonixDbContext : DbContext
     public DbSet<MediaConversionTask> Conversions { get; set; } = null!;
     public DbSet<AdminSetting> AdminSettings { get; set; } = null!;
     public DbSet<AuditLog> AuditLogs { get; set; } = null!;
+    public DbSet<LocalUser> LocalUsers { get; set; } = null!;
 
     public SaveZonixDbContext(DbContextOptions<SaveZonixDbContext> options) : base(options)
     {
@@ -19,12 +20,25 @@ public class SaveZonixDbContext : DbContext
 
     public static string GetDatabasePath()
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SaveZonix");
+        string? envDataDir = Environment.GetEnvironmentVariable("SAVEZONIX_DATA_DIR");
+        string dir = !string.IsNullOrWhiteSpace(envDataDir)
+            ? Path.GetFullPath(envDataDir.Trim())
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SaveZonix");
+
         if (!Directory.Exists(dir))
         {
             Directory.CreateDirectory(dir);
         }
         return Path.Combine(dir, "savezonix.db");
+    }
+
+    public static void ConfigureWalMode(DbContext db)
+    {
+        try
+        {
+            db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;");
+        }
+        catch { }
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -63,6 +77,12 @@ public class SaveZonixDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.Timestamp);
             entity.HasIndex(e => e.Action);
+        });
+
+        modelBuilder.Entity<LocalUser>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.Email).IsUnique();
         });
     }
 }

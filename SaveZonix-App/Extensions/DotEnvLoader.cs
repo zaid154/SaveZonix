@@ -10,27 +10,31 @@ public static class DotEnvLoader
     {
         var candidates = new List<string>();
         var searchDirs = includeProcessDirs
-            ? new[] { rootDir, Directory.GetCurrentDirectory(), AppContext.BaseDirectory }
+            ? new[] { rootDir, AppContext.BaseDirectory }
             : new[] { rootDir };
 
         var fileNames = new[] { ".env", ".env.render", "SaveZonix.env" };
 
-        foreach (var startDir in searchDirs)
+        foreach (var rawDir in searchDirs)
         {
-            if (string.IsNullOrWhiteSpace(startDir) || !Directory.Exists(startDir)) continue;
-            var dir = new DirectoryInfo(startDir);
-            int maxDepth = includeProcessDirs ? 5 : 1;
-            for (int depth = 0; depth < maxDepth && dir != null; depth++)
+            if (string.IsNullOrWhiteSpace(rawDir) || !Directory.Exists(rawDir)) continue;
+            string fullDir;
+            try
             {
-                foreach (var name in fileNames)
+                fullDir = Path.GetFullPath(rawDir);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var name in fileNames)
+            {
+                var full = Path.Combine(fullDir, name);
+                if (File.Exists(full) && !candidates.Contains(full, StringComparer.OrdinalIgnoreCase))
                 {
-                    var full = Path.Combine(dir.FullName, name);
-                    if (File.Exists(full) && !candidates.Contains(full, StringComparer.OrdinalIgnoreCase))
-                    {
-                        candidates.Add(full);
-                    }
+                    candidates.Add(full);
                 }
-                dir = dir.Parent;
             }
         }
 
@@ -61,19 +65,43 @@ public static class DotEnvLoader
                 var line = rawLine.Trim();
                 if (string.IsNullOrEmpty(line) || line.StartsWith('#')) continue;
 
+                if (line.StartsWith("export ", StringComparison.OrdinalIgnoreCase))
+                {
+                    line = line[7..].TrimStart();
+                }
+
                 int eqIdx = line.IndexOf('=');
                 if (eqIdx <= 0) continue;
 
-                string key = line.Substring(0, eqIdx).Trim();
-                string value = line.Substring(eqIdx + 1).Trim();
+                string key = line[..eqIdx].Trim();
+                string value = line[(eqIdx + 1)..].Trim();
 
-                if ((value.StartsWith('"') && value.EndsWith('"') && value.Length >= 2) ||
-                    (value.StartsWith('\'') && value.EndsWith('\'') && value.Length >= 2))
+                if (value.StartsWith('"'))
                 {
-                    value = value.Substring(1, value.Length - 2).Trim();
+                    int closeQuote = value.LastIndexOf('"');
+                    if (closeQuote > 0)
+                    {
+                        value = value[1..closeQuote].Replace("\\n", "\n").Trim();
+                    }
+                }
+                else if (value.StartsWith('\''))
+                {
+                    int closeQuote = value.LastIndexOf('\'');
+                    if (closeQuote > 0)
+                    {
+                        value = value[1..closeQuote].Trim();
+                    }
+                }
+                else
+                {
+                    int commentIdx = value.IndexOf(" #", StringComparison.Ordinal);
+                    if (commentIdx >= 0)
+                    {
+                        value = value[..commentIdx].Trim();
+                    }
                 }
 
-                if (!string.IsNullOrEmpty(key) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)))
+                if (!string.IsNullOrEmpty(key) && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(key)))
                 {
                     Environment.SetEnvironmentVariable(key, value);
                 }

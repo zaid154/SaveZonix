@@ -60,6 +60,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         return String(str).replace(/[★⭐]/g, '').trim();
     }
 
+    function escapeHtml(str) {
+        if (!str) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
+    function safeHttpUrl(rawUrl, fallback = '') {
+        try {
+            const parsed = new URL(String(rawUrl || ''), window.location.origin);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'data:')
+                ? parsed.href
+                : fallback;
+        } catch {
+            return fallback;
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────
     // SaveZonix Universal Ad & Pop-up Shield Controller
     // ─────────────────────────────────────────────────────────────
@@ -208,7 +229,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Live Engine Handshake & Smart Auto-Port Discovery (Fast Parallel Checks & Cached Port Priority)
     async function checkEngineHealth() {
-        const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 5000];
+        const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 50556, 50557, 50558, 50559, 5000];
 
         // 1. Fast check cached port first with 150ms timeout
         let cachedPort = null;
@@ -303,7 +324,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 2. Fast parallel bounded polling for backend readiness (up to 15 seconds)
         const startTime = Date.now();
         const timeoutMs = 15000;
-        const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 5000];
+        const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 50556, 50557, 50558, 50559, 5000];
         while (Date.now() - startTime < timeoutMs) {
             await new Promise(r => setTimeout(r, 250));
             const pings = candidatePorts.map(p => pingBackend(p, 200));
@@ -905,12 +926,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 card.className = 'video-card';
                 card.id = `card_${video.id}`;
 
+                const safeId = escapeHtml(video.id);
+                const safeSiteName = escapeHtml(currentSiteName);
+                const safeThumbUrl = escapeHtml(safeHttpUrl(thumbUrl));
                 const thumbHtml = (thumbUrl && !thumbUrl.includes('data:image/svg+xml'))
-                    ? `<img class="thumb-image" src="${thumbUrl}" alt="Thumbnail">`
-                    : `<div class="thumb-placeholder">${currentSiteName}</div>`;
+                    ? `<img class="thumb-image" src="${safeThumbUrl}" alt="Thumbnail">`
+                    : `<div class="thumb-placeholder">${safeSiteName}</div>`;
 
                 const durationHtml = video.duration
-                    ? `<span class="duration-chip">${video.duration}</span>`
+                    ? `<span class="duration-chip">${escapeHtml(video.duration)}</span>`
                     : '';
 
                 let actionRowHtml = '';
@@ -918,11 +942,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
                             <div class="yt-choice-group">
-                                <button class="btn-yt-choice btn-yt-single" id="btn_yt_single_${video.id}">
+                                <button class="btn-yt-choice btn-yt-single" id="btn_yt_single_${safeId}">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                                     <span>Download Video (Best Quality)</span>
                                 </button>
-                                <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${video.id}">
+                                <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${safeId}">
                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
                                     <span>Open in Playlist Studio</span>
                                 </button>
@@ -932,7 +956,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else if ((currentSiteName === 'YouTube' || video.isYouTube || isYT) && ytDetails && ytDetails.isPlaylistPage) {
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
-                            <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${video.id}" style="width: 100%;">
+                            <button class="btn-yt-choice btn-yt-playlist" id="btn_yt_playlist_${safeId}" style="width: 100%;">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
                                 <span>Open Entire Playlist in Zonix Studio</span>
                             </button>
@@ -940,16 +964,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     `;
                 } else {
                     const cinemaBtn = (!isYT && !video.isYouTube && video.url && video.url.startsWith('http'))
-                        ? `<button class="btn-cinema-watch" id="btn_cinema_${video.id}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;" onmouseover="this.style.background='rgba(16,185,129,0.2)'" onmouseout="this.style.background='rgba(16,185,129,0.1)'">
+                        ? `<button class="btn-cinema-watch" id="btn_cinema_${safeId}" style="width:100%; margin-top:6px; display:flex; align-items:center; justify-content:center; gap:6px; padding:9px 16px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.25); color:#10b981; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.2s ease;">
                                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
                                 <span>Watch Ad-Free in Zonix Cinema</span>
                             </button>`
                         : '';
                     actionRowHtml = `
                         <div class="card-action-row" style="margin-top: 10px;">
-                            <button class="btn-primary-download" id="btn_dl_${video.id}" style="width: 100%;">
+                            <button class="btn-primary-download" id="btn_dl_${safeId}" style="width: 100%;">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                                <span>${(currentSiteName === 'YouTube' || video.isYouTube || isYT) ? 'Download Video (Best Quality)' : buttonLabel}</span>
+                                <span>${escapeHtml((currentSiteName === 'YouTube' || video.isYouTube || isYT) ? 'Download Video (Best Quality)' : buttonLabel)}</span>
                             </button>
                             ${cinemaBtn}
                         </div>
@@ -958,17 +982,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 card.innerHTML = `
                     <div class="card-main-row">
-                        <div class="card-thumb-box" id="thumb_box_${video.id}">
+                        <div class="card-thumb-box" id="thumb_box_${safeId}">
                             ${thumbHtml}
                             ${durationHtml}
                         </div>
                         <div class="card-details">
-                            <div class="show-title-text" id="title_${video.id}">${currentShow}</div>
-                            <div class="show-subtitle-text" id="sub_${video.id}">${currentSub}</div>
+                            <div class="show-title-text" id="title_${safeId}">${escapeHtml(currentShow)}</div>
+                            <div class="show-subtitle-text" id="sub_${safeId}">${escapeHtml(currentSub)}</div>
                             <div class="meta-badges-row">
-                                <span class="badge-tag" id="res_tag_${video.id}">${sanitizeStar(isAlreadyDownloaded ? 'Downloaded' : (isDownloadPossible ? 'Ready' : 'Stream'))}</span>
-                                <span class="badge-tag badge-size" id="size_tag_${video.id}"></span>
-                                <span class="badge-tag">${(ytDetails && ytDetails.hasPlaylist) ? 'YouTube Mix' : currentSiteName}</span>
+                                <span class="badge-tag" id="res_tag_${safeId}">${escapeHtml(sanitizeStar(isAlreadyDownloaded ? 'Downloaded' : (isDownloadPossible ? 'Ready' : 'Stream')))}</span>
+                                <span class="badge-tag badge-size" id="size_tag_${safeId}"></span>
+                                <span class="badge-tag">${escapeHtml((ytDetails && ytDetails.hasPlaylist) ? 'YouTube Mix' : currentSiteName)}</span>
                             </div>
                         </div>
                     </div>
@@ -976,18 +1000,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                     <div class="card-control-row">
                         <div class="control-field">
                             <span class="control-label">Quality</span>
-                            <select class="quality-dropdown" id="qual_${video.id}">
-                                <option value="">${sanitizeStar(qualityLabel)}</option>
+                            <select class="quality-dropdown" id="qual_${safeId}">
+                                <option value="">${escapeHtml(sanitizeStar(qualityLabel))}</option>
                             </select>
                         </div>
                         <div class="filename-preview-row">
-                            File: <span id="file_prev_${video.id}">${safeFileName}</span>
+                            File: <span id="file_prev_${safeId}">${escapeHtml(safeFileName)}</span>
                         </div>
                     </div>
 
                     ${actionRowHtml}
-                    <div class="error-banner ${isDownloadPossible ? 'hidden' : ''}" id="err_${video.id}">
-                        ${video.downloadNotice || `${currentSiteName} stream detected.`}
+                    <div class="error-banner ${isDownloadPossible ? 'hidden' : ''}" id="err_${safeId}">
+                        ${escapeHtml(video.downloadNotice || `${currentSiteName} stream detected.`)}
                     </div>
                 `;
 
@@ -1010,8 +1034,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (thumbBox && thumbUrl && !thumbUrl.includes('data:image/svg+xml') && !thumbBox.querySelector('.thumb-image')) {
                     thumbBox.innerHTML = `
-                        <img class="thumb-image" src="${thumbUrl}" alt="Thumbnail">
-                        ${video.duration ? `<span class="duration-chip">${video.duration}</span>` : ''}
+                        <img class="thumb-image" src="${escapeHtml(safeHttpUrl(thumbUrl))}" alt="Thumbnail">
+                        ${video.duration ? `<span class="duration-chip">${escapeHtml(video.duration)}</span>` : ''}
                     `;
                 }
             }
@@ -1024,6 +1048,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const qualSelect = card.querySelector(`#qual_${video.id}`);
         const resTag = card.querySelector(`#res_tag_${video.id}`);
         const errBanner = card.querySelector(`#err_${video.id}`);
+        const getSelectedQuality = () => qualSelect.value || '1080p';
 
         if (video.isYouTube || siteName === 'YouTube' || isYT) {
             const durSeconds = video.durationSeconds || livePageMetadata?.durationSeconds || parseDurationSeconds(video.duration || livePageMetadata?.duration);
@@ -1107,7 +1132,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 qualityOptions[0].selected = true;
             }
 
-            qualSelect.innerHTML = qualityOptions.map(opt => `<option value="${opt.value}" ${opt.selected ? 'selected' : ''} data-tag="${sanitizeStar(opt.tag)}" data-size="${opt.size}">${sanitizeStar(opt.label)}</option>`).join('');
+            qualSelect.innerHTML = qualityOptions.map(opt => `<option value="${escapeHtml(opt.value)}" ${opt.selected ? 'selected' : ''} data-tag="${escapeHtml(sanitizeStar(opt.tag))}" data-size="${escapeHtml(opt.size)}">${escapeHtml(sanitizeStar(opt.label))}</option>`).join('');
 
             const currentOpt = qualityOptions.find(o => o.selected) || qualityOptions[0];
             resTag.textContent = sanitizeStar((ytDetails && ytDetails.hasPlaylist) ? 'Playlist' : (currentOpt.tag || '1080p'));
@@ -1169,7 +1194,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                                 activeVal = 'best';
                             }
 
-                            qualSelect.innerHTML = backendOptions.map(opt => `<option value="${opt.value}" ${opt.value === activeVal ? 'selected' : ''} data-tag="${sanitizeStar(opt.tag)}" data-size="${opt.size}">${sanitizeStar(opt.label)}</option>`).join('');
+                            qualSelect.innerHTML = backendOptions.map(opt => `<option value="${escapeHtml(opt.value)}" ${opt.value === activeVal ? 'selected' : ''} data-tag="${escapeHtml(sanitizeStar(opt.tag))}" data-size="${escapeHtml(opt.size)}">${escapeHtml(sanitizeStar(opt.label))}</option>`).join('');
 
                             const activeOpt = backendOptions.find(o => o.value === qualSelect.value) || backendOptions[0];
                             if (activeOpt) {
@@ -1207,8 +1232,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                     btnSingleSpan.textContent = `Download Video (${optTag})`;
                 }
             });
-
-            const getSelectedQuality = () => qualSelect.value || '1080p';
 
             const btnYtSingle = card.querySelector(`#btn_yt_single_${video.id}`);
             const btnYtPlaylist = card.querySelector(`#btn_yt_playlist_${video.id}`);
@@ -1321,7 +1344,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (video.isDirectMp4 && video.url && video.url.startsWith('http') && !video.url.includes('.m3u8')) {
             const qOpt = video.qualityLabel || (video.resolution ? `Original MP4 (${video.resolution})` : 'Original Quality (MP4)');
-            qualSelect.innerHTML = `<option value="">${qOpt}</option>`;
+            qualSelect.innerHTML = `<option value="">${escapeHtml(qOpt)}</option>`;
             dlBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="margin-right: 6px; vertical-align: middle;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Download ${siteName === 'Instagram' ? 'Reel' : 'Video'}</span>`;
             dlBtn.disabled = false;
             resTag.textContent = 'Ready';
@@ -1346,7 +1369,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         const best = parsed.bestVariant || parsed.variants[0];
                         const cleanLabel = sanitizeStar(best.label.split(' • ')[0]);
                         resTag.textContent = `${cleanLabel}`;
-                        dlBtn.innerHTML = `<span>Download ${cleanLabel}</span>`;
+                        dlBtn.innerHTML = `<span>Download ${escapeHtml(cleanLabel)}</span>`;
                         dlBtn.disabled = false;
                         errBanner.classList.add('hidden');
                     } else if (!parsed.isInvalid) {
@@ -1367,7 +1390,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const selectedText = qualSelect.options[qualSelect.selectedIndex]?.text || '';
             const cleanTier = sanitizeStar(selectedText.replace(/^[⭐★\s•—\u0090\x90]+/, '').replace('Best Quality — ', '').replace('Best Available', 'Best Quality').split(' • ')[0]);
             if (!dlBtn.disabled) {
-                dlBtn.innerHTML = `<span>Download ${cleanTier}</span>`;
+                dlBtn.innerHTML = `<span>Download ${escapeHtml(cleanTier)}</span>`;
             }
         });
 
@@ -1515,36 +1538,46 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : ((item.filename && item.filename.toLowerCase() !== 'video.mp4') ? item.filename.replace(/\.[^/.]+$/, "") : 'Media Download');
 
             const thumbUrl = item.thumbnail || item.thumbnailUrl || '';
+            const safeThumbUrl = escapeHtml(safeHttpUrl(thumbUrl));
+            const safeTitle = escapeHtml(rawTitle);
             const div = document.createElement('div');
             div.className = 'history-item';
             div.innerHTML = `
                 <div class="history-item-left">
                     <div class="history-thumb-wrap">
-                        ${thumbUrl ? `<img class="history-thumb-img" src="${thumbUrl}" alt="Cover" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">` : ''}
-                        <div class="history-icon-badge" style="${thumbUrl ? 'display:none;' : ''}">
+                        ${safeThumbUrl ? `<img class="history-thumb-img" src="${safeThumbUrl}" alt="Cover">` : ''}
+                        <div class="history-icon-badge" style="${safeThumbUrl ? 'display:none;' : ''}">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                         </div>
                     </div>
                     <div class="history-title-col">
-                        <span class="history-filename" title="${rawTitle}">${rawTitle}</span>
+                        <span class="history-filename" title="${safeTitle}">${safeTitle}</span>
                         <div class="history-meta-row">
-                            <span class="hist-pill hist-quality">${item.quality || '1080p'}</span>
-                            <span class="hist-pill hist-size">${item.size || 'Saved'}</span>
-                            <span class="hist-site">${item.site || 'YouTube'}</span>
+                            <span class="hist-pill hist-quality">${escapeHtml(item.quality || '1080p')}</span>
+                            <span class="hist-pill hist-size">${escapeHtml(item.size || 'Saved')}</span>
+                            <span class="hist-site">${escapeHtml(item.site || 'YouTube')}</span>
                         </div>
                     </div>
                 </div>
                 <div class="history-actions">
                     ${item.downloadId ? `
-                        <button class="history-btn btn-open-folder" data-dlid="${item.downloadId}" title="Show in folder">
+                        <button class="history-btn btn-open-folder" data-dlid="${escapeHtml(item.downloadId)}" title="Show in folder">
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                         </button>
                     ` : ''}
-                    <button class="history-btn btn-remove-hist" data-id="${item.id || item.filename}" title="Remove from history">
+                    <button class="history-btn btn-remove-hist" data-id="${escapeHtml(item.id || item.filename)}" title="Remove from history">
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                 </div>
             `;
+
+            const histImg = div.querySelector('.history-thumb-img');
+            if (histImg) {
+                histImg.addEventListener('error', () => {
+                    histImg.style.display = 'none';
+                    if (histImg.nextElementSibling) histImg.nextElementSibling.style.display = 'flex';
+                }, { once: true });
+            }
 
             const openBtn = div.querySelector('.btn-open-folder');
             if (openBtn) {

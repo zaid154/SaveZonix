@@ -54,8 +54,8 @@ public class StreamQuality
             }
 
             string bwText = Bandwidth > 0 ? $" • {(Bandwidth / 1000000.0):F1} Mbps" : string.Empty;
-            string sizeText = (!string.IsNullOrEmpty(FormattedEstimatedSize) && !FormattedEstimatedSize.Contains("~0 MB")) 
-                ? $" • {FormattedEstimatedSize}" 
+            string sizeText = !string.IsNullOrEmpty(FormattedEstimatedSize)
+                ? $" • {FormattedEstimatedSize}"
                 : string.Empty;
             string directTag = IsDirectFile ? " • Direct Stream" : string.Empty;
 
@@ -69,8 +69,11 @@ public class StreamQuality
         var xyMatch = System.Text.RegularExpressions.Regex.Match(resolution, @"\d+x(\d+)");
         if (xyMatch.Success && int.TryParse(xyMatch.Groups[1].Value, out var hXy)) return hXy;
 
-        var pMatch = System.Text.RegularExpressions.Regex.Match(resolution, @"(\d+)p");
+        var pMatch = System.Text.RegularExpressions.Regex.Match(resolution, @"(\d+)p", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (pMatch.Success && int.TryParse(pMatch.Groups[1].Value, out var num)) return num;
+
+        var bareMatch = System.Text.RegularExpressions.Regex.Match(resolution, @"^\s*(\d{3,4})\s*$");
+        if (bareMatch.Success && int.TryParse(bareMatch.Groups[1].Value, out var bareNum)) return bareNum;
 
         return 0;
     }
@@ -85,9 +88,11 @@ public class StreamAnalysisResult
     public string Description { get; set; } = string.Empty;
     public string ThumbnailUrl { get; set; } = string.Empty;
     public int DurationSeconds { get; set; }
-    public string FormattedDuration => DurationSeconds > 0 
-        ? $"{(DurationSeconds / 60):D2}:{(DurationSeconds % 60):D2}" 
-        : string.Empty;
+    public string FormattedDuration => DurationSeconds >= 3600
+        ? $"{(DurationSeconds / 3600):D2}:{((DurationSeconds % 3600) / 60):D2}:{(DurationSeconds % 60):D2}"
+        : (DurationSeconds > 0
+            ? $"{(DurationSeconds / 60):D2}:{(DurationSeconds % 60):D2}"
+            : string.Empty);
     public string Platform { get; set; } = "Web Stream";
     public int TotalSegments { get; set; }
     public long ContentLengthBytes { get; set; } = 0;

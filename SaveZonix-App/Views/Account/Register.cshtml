@@ -62,9 +62,21 @@
                     <input id="txtEmail" type="email" class="form-control" placeholder="rahul.sharma@gmail.com" required autocomplete="email" style="width: 100%; box-sizing: border-box; padding: 9px 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; color: #f0f6fc; font-size: 13px; outline: none; transition: border-color 0.2s;" />
                 </div>
 
-                <div class="form-group" style="margin-bottom: 14px;">
+                <div class="form-group" style="margin-bottom: 12px;">
                     <label for="txtPassword" style="display: block; font-size: 12px; font-weight: 600; color: #c9d1d9; margin-bottom: 5px;">Password</label>
                     <input id="txtPassword" type="password" class="form-control" placeholder="At least 6 characters" minlength="6" required autocomplete="new-password" style="width: 100%; box-sizing: border-box; padding: 9px 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; color: #f0f6fc; font-size: 13px; outline: none; transition: border-color 0.2s;" />
+                </div>
+
+                <div class="form-group" style="margin-bottom: 12px;">
+                    <label for="txtConfirmPassword" style="display: block; font-size: 12px; font-weight: 600; color: #c9d1d9; margin-bottom: 5px;">Confirm Password</label>
+                    <input id="txtConfirmPassword" type="password" class="form-control" placeholder="Repeat password" minlength="6" required autocomplete="new-password" style="width: 100%; box-sizing: border-box; padding: 9px 12px; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; color: #f0f6fc; font-size: 13px; outline: none; transition: border-color 0.2s;" />
+                </div>
+
+                <div class="form-group" style="margin-bottom: 14px;">
+                    <label style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: #8b949e; cursor: pointer; line-height: 1.4;">
+                        <input id="chkAcceptTerms" type="checkbox" required style="margin-top: 2px;" />
+                        <span>I agree to the <a asp-controller="Legal" asp-action="Terms" target="_blank" style="color: #58a6ff;">Terms of Service</a> &amp; <a asp-controller="Legal" asp-action="Privacy" target="_blank" style="color: #58a6ff;">Privacy Policy</a></span>
+                    </label>
                 </div>
 
                 <button type="submit" id="btnSendOtp" class="btn btn-primary btn-block" style="width: 100%; box-sizing: border-box; margin-top: 6px; padding: 10px 16px; background: #238636; border: 1px solid rgba(240, 246, 252, 0.1); border-radius: 8px; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer; transition: all 0.2s;">
@@ -203,6 +215,17 @@
         const fullName = document.getElementById('txtFullName').value.trim();
         const email = document.getElementById('txtEmail').value.trim();
         const password = document.getElementById('txtPassword').value;
+        const confirmPassword = document.getElementById('txtConfirmPassword').value;
+        const acceptTerms = document.getElementById('chkAcceptTerms').checked;
+
+        if (password !== confirmPassword) {
+            showAlert('Passwords do not match.');
+            return;
+        }
+        if (!acceptTerms) {
+            showAlert('You must accept the Terms of Service & Privacy Policy to continue.');
+            return;
+        }
 
         const btn = document.getElementById('btnSendOtp');
         const btnText = document.getElementById('btnSendOtpText');
@@ -312,9 +335,11 @@
                 startResendCountdown(45);
             } else {
                 showAlert(data.message || 'Could not resend code.');
+                btnResend.textContent = 'Resend code';
             }
         } catch (err) {
             showAlert('Error: ' + err.message);
+            btnResend.textContent = 'Resend code';
         }
     }
 

@@ -109,14 +109,15 @@ window.addEventListener('DOMContentLoaded', () => {
     const paramTitle = urlParams.get('title');
     const paramOrigUrl = urlParams.get('originalUrl');
 
-    if (paramTitle) window.initialQueryTitle = decodeURIComponent(paramTitle);
-    if (paramOrigUrl) window.initialQueryOriginalUrl = decodeURIComponent(paramOrigUrl);
+    // URLSearchParams.get() already percent-decodes once; avoid double-decode errors
+    if (paramTitle) window.initialQueryTitle = paramTitle;
+    if (paramOrigUrl) window.initialQueryOriginalUrl = paramOrigUrl;
 
     if (urlParams.get('autoDownload') === '1' || urlParams.get('auto') === '1') {
         autoStartDownload = true;
     }
     if (paramStreamUrl) {
-        streamUrlInput.value = decodeURIComponent(paramStreamUrl);
+        streamUrlInput.value = paramStreamUrl;
         setTimeout(() => {
             btnAnalyze.click();
         }, 300);
@@ -660,7 +661,7 @@ function renderStreamDetails(data) {
         if (existingLiveCinema) existingLiveCinema.remove();
         const cinemaBtn = document.createElement('a');
         cinemaBtn.id = 'btnLiveCinemaLink';
-        cinemaBtn.href = `/cinema?stream=${encodeURIComponent(streamUrlInput.value.trim())}`;
+        cinemaBtn.href = `/cinema?url=${encodeURIComponent(streamUrlInput.value.trim())}`;
         cinemaBtn.target = '_blank';
         cinemaBtn.className = 'badge badge-cinema';
         cinemaBtn.style.cssText = 'background: #e11d48; color: #fff; font-size: 11px; padding: 2px 10px; border-radius: 4px; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;';
@@ -695,9 +696,36 @@ function renderStreamDetails(data) {
         thumbFallback.style.display = 'flex';
     }
 
-    // Reset to Video Tab & Render
-    currentFormatMode = 'video';
-    renderVideoQualities();
+    // Apply query quality preference (auto-switch to Audio tab for ?quality=mp3|m4a|audio)
+    const reqQualityParam = (new URLSearchParams(window.location.search).get('quality') || '').trim().toLowerCase();
+    if (reqQualityParam === 'mp3' || reqQualityParam === 'm4a' || reqQualityParam === 'audio') {
+        switchFormatMode('audio');
+        if (qualitySelect && (reqQualityParam === 'mp3' || reqQualityParam === 'm4a')) {
+            const matchIdx = Array.from(qualitySelect.options).findIndex(o => (o.dataset.format || '').toLowerCase() === reqQualityParam);
+            if (matchIdx >= 0) {
+                qualitySelect.selectedIndex = matchIdx;
+                qualitySelect.dispatchEvent(new Event('change'));
+            }
+        }
+    } else {
+        switchFormatMode('video');
+    }
+
+    // Power Feature: pre-check SponsorBlock segments for YouTube streams
+    window.lastSponsorSegments = [];
+    const chkSponsorBlock = document.getElementById('chkSponsorBlock');
+    const ytVidId = extractYouTubeVideoId(streamUrlInput?.value || '');
+    if (chkSponsorBlock?.checked && ytVidId) {
+        fetch(`/api/power/sponsors?videoId=${encodeURIComponent(ytVidId)}`)
+            .then(r => r.ok ? r.json() : null)
+            .then(res => {
+                if (res?.success && Array.isArray(res.segments) && res.segments.length > 0) {
+                    window.lastSponsorSegments = res.segments;
+                    badgeDuration.textContent = `${data.formattedDuration || 'HD'} • ${res.segments.length} Sponsor${res.segments.length > 1 ? 's' : ''} Detected`;
+                }
+            })
+            .catch(() => {});
+    }
 
     if (btnStartDownload) btnStartDownload.disabled = false;
     streamDetails.classList.remove('hidden');
@@ -883,10 +911,10 @@ btnStartDownload.addEventListener('click', async () => {
                 title: streamData.title || fileName,
                 thumbnailUrl: streamData.thumbnailUrl || '',
                 platform: streamData.platform || 'Web Stream',
-                quality: selectedOpt?.dataset.res || '1080p',
-                format: isDirectFile ? 'MP4' : 'HLS/MP4',
+                quality: isAudioMode ? 'AudioOnly' : (selectedOpt?.dataset.res || '1080p'),
+                format: isAudioMode ? selectedFormat : (isDirectFile ? 'MP4' : 'HLS/MP4'),
                 fileName,
-                concurrency,
+                concurrency: applySpeedThrottleCap(concurrency),
                 estimatedSizeBytes,
                 isDirectFile,
                 durationSeconds: streamData.durationSeconds || 0,
@@ -899,7 +927,7 @@ btnStartDownload.addEventListener('click', async () => {
         const data = await response.json();
         if (!response.ok || !data.taskId) {
             if (data.requireAuth) {
-                showError(`${data.message} <br><br><div style="display:flex; gap:10px; margin-top:10px; justify-content:center;"><a href="/Account/Login" class="btn btn-sm btn-primary" style="text-decoration:none;">🔑 Sign In to Continue</a> <a href="/Account/Register" class="btn btn-sm btn-subtle" style="text-decoration:none;">✨ Create Free Account</a></div>`);
+                showErrorHtml(`${escapeHtml(data.message || 'Sign in required.')} <br><br><div style="display:flex; gap:10px; margin-top:10px; justify-content:center;"><a href="/Account/Login" class="btn btn-sm btn-primary" style="text-decoration:none;">🔑 Sign In to Continue</a> <a href="/Account/Register" class="btn btn-sm btn-subtle" style="text-decoration:none;">✨ Create Free Account</a></div>`);
                 btnStartDownload.disabled = false;
                 streamDetails.classList.remove('hidden');
                 progressSection.classList.add('hidden');
@@ -918,28 +946,31 @@ btnStartDownload.addEventListener('click', async () => {
     }
 });
 
-// Pause / Resume Button Handler
+// Pause / Restart Button Handler
 if (btnPauseResume) {
     btnPauseResume.addEventListener('click', async () => {
         if (!currentTaskId) return;
 
         if (!isPaused) {
-            // Send Cancel/Pause to backend
+            isPaused = true;
+            if (pollInterval) {
+                clearInterval(pollInterval);
+                pollInterval = null;
+            }
             try {
                 await fetch(`/api/cancel/${currentTaskId}`, { method: 'POST' });
-                isPaused = true;
-                pauseResumeText.textContent = 'Resume';
-                pauseResumeIcon.innerHTML = '<polygon points="5 3 19 12 5 21 5 3"></polygon>';
-                statusBadge.textContent = 'Paused';
-                statusBadge.style.color = '#fbbf24';
             } catch { }
+            pauseResumeText.textContent = 'Restart';
+            pauseResumeIcon.innerHTML = '<polygon points="5 3 19 12 5 21 5 3"></polygon>';
+            statusBadge.textContent = 'Paused (Ready to Restart)';
+            statusBadge.style.color = '#fbbf24';
         } else {
-            // Resume download
             isPaused = false;
             pauseResumeText.textContent = 'Pause';
             pauseResumeIcon.innerHTML = '<rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect>';
-            statusBadge.textContent = 'Connecting...';
+            statusBadge.textContent = 'Restarting...';
             statusBadge.style.color = '#34d399';
+            btnStartDownload?.click();
         }
     });
 }
@@ -947,6 +978,10 @@ if (btnPauseResume) {
 // Cancel Download Button Handler
 if (btnCancelDownload) {
     btnCancelDownload.addEventListener('click', async () => {
+        if (pollInterval) {
+            clearInterval(pollInterval);
+            pollInterval = null;
+        }
         if (currentTaskId) {
             try { await fetch(`/api/cancel/${currentTaskId}`, { method: 'POST' }); } catch { }
         }
@@ -971,7 +1006,7 @@ function startPollingProgress(taskId, fileName, userMaxThreads) {
             if (state.isError) {
                 clearInterval(pollInterval);
                 const errMsg = state.errorMessage || state.status || 'Download Failed/Corrupted – Please Redownload';
-                showError(`⚠️ <strong>Download Failed/Corrupted</strong><br><span style="font-size:13px; color:#fca5a5;">${errMsg}</span><br><br><span style="font-size:12px; color:var(--text-muted);">The invalid file was removed and was not saved as a completed download.</span><br><button type="button" id="btnRetryDownload" class="btn btn-primary btn-sm" style="margin-top:10px;">Retry Download</button>`);
+                showErrorHtml(`⚠️ <strong>Download Failed/Corrupted</strong><br><span style="font-size:13px; color:#fca5a5;">${escapeHtml(errMsg)}</span><br><br><span style="font-size:12px; color:var(--text-muted);">The invalid file was removed and was not saved as a completed download.</span><br><button type="button" id="btnRetryDownload" class="btn btn-primary btn-sm" style="margin-top:10px;">Retry Download</button>`);
                 progressSection.classList.add('hidden');
                 btnStartDownload.disabled = false;
                 streamDetails.classList.remove('hidden');
@@ -1229,7 +1264,13 @@ function onDownloadComplete(state, fileName) {
     }
 
     const peakText = state.peakSpeedMBps > 0 ? ` • Peak: ${state.peakSpeedMBps.toFixed(1)} MB/s` : '';
-    successSummary.textContent = `Completed in ${state.mergeSeconds ? state.mergeSeconds.toFixed(1) : '1'}s • File Size: ${formatBytes(state.totalBytesDownloaded || 0, false)}${peakText}`;
+    const sponsorNote = Array.isArray(window.lastSponsorSegments) && window.lastSponsorSegments.length > 0
+        ? ` • ${window.lastSponsorSegments.length} Sponsor segment(s) flagged`
+        : '';
+    successSummary.textContent = `Completed in ${state.mergeSeconds ? state.mergeSeconds.toFixed(1) : '1'}s • File Size: ${formatBytes(state.totalBytesDownloaded || 0, false)}${peakText}${sponsorNote}`;
+
+    // ⚡ Power Features: Lossless Trim & Subtitles Lookup
+    applyPostDownloadPowerFeatures(state, fileName);
 
     // 📱 Apple Web Share / AirDrop Support
     const btnShareApple = document.getElementById('btnShareApple');
@@ -1352,8 +1393,105 @@ function setLoading(loading, text = 'Analyzing...') {
     }
 }
 
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[ch]));
+}
+
+function safeHttpUrl(rawUrl) {
+    try {
+        const parsed = new URL(String(rawUrl || ''), window.location.origin);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : '#';
+    } catch {
+        return '#';
+    }
+}
+
+function extractYouTubeVideoId(url) {
+    const m = String(url || '').trim().match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/|\/v\/|^)([a-zA-Z0-9_-]{11})(?:[?&#/]|$)/);
+    return m ? m[1] : '';
+}
+
+function parseTimeToSeconds(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return NaN;
+    if (/^\d+(?:\.\d+)?$/.test(text)) return parseFloat(text);
+    const parts = text.split(':').map(Number);
+    if (parts.some(n => isNaN(n) || n < 0)) return NaN;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return NaN;
+}
+
+function applySpeedThrottleCap(threads) {
+    const mbpsCap = parseInt(document.getElementById('selSpeedThrottle')?.value || '0', 10);
+    if (!mbpsCap || mbpsCap <= 0) return threads;
+    const capMap = { 5: 4, 10: 8, 20: 16, 50: 32 };
+    const maxThreads = capMap[mbpsCap] || Math.max(2, Math.round(mbpsCap * 0.8));
+    return Math.min(threads, maxThreads);
+}
+
+async function applyPostDownloadPowerFeatures(state, fileName) {
+    const chkSubtitles = document.getElementById('chkSubtitles');
+    const ytId = extractYouTubeVideoId(streamUrlInput?.value || '');
+    if (chkSubtitles?.checked && ytId) {
+        try {
+            const subRes = await fetch(`/api/power/subtitles?videoId=${encodeURIComponent(ytId)}`);
+            if (subRes.ok) {
+                const subData = await subRes.json();
+                if (subData?.success && subData.count > 0 && successSummary) {
+                    const langs = (subData.subtitles || []).slice(0, 4).map(s => s.languageCode).filter(Boolean).join(', ');
+                    successSummary.textContent += ` • Subtitles available (${subData.count}: ${langs})`;
+                }
+            }
+        } catch { }
+    }
+
+    const chkTrim = document.getElementById('chkTrimSnippet');
+    if (chkTrim?.checked && state.outputPath && !fileName.toLowerCase().endsWith('.mp3')) {
+        const startSec = parseTimeToSeconds(document.getElementById('trimStartTime')?.value || '0');
+        const endSec = parseTimeToSeconds(document.getElementById('trimEndTime')?.value || '');
+        if (!isNaN(startSec) && !isNaN(endSec) && endSec > startSec && startSec >= 0) {
+            try {
+                if (successSummary) successSummary.textContent += ' • Trimming snippet...';
+                const trimRes = await fetch('/api/power/trim', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ inputPath: state.outputPath, startSeconds: startSec, endSeconds: endSec })
+                });
+                const trimData = await trimRes.json();
+                if (trimRes.ok && trimData?.success && trimData.outputPath) {
+                    lastCompletedOutputPath = trimData.outputPath;
+                    const savedFullPathDisplay = document.getElementById('savedFullPathDisplay');
+                    if (savedFullPathDisplay) {
+                        savedFullPathDisplay.textContent = trimData.outputPath;
+                        savedFullPathDisplay.title = trimData.outputPath;
+                    }
+                    if (btnDirectSave && trimData.previewUrl) {
+                        btnDirectSave.href = trimData.previewUrl;
+                        btnDirectSave.setAttribute('download', trimData.fileName || fileName);
+                    }
+                    if (successSummary) {
+                        successSummary.textContent = successSummary.textContent.replace(' • Trimming snippet...', '') + ` • Trimmed: ${trimData.fileName}`;
+                    }
+                }
+            } catch { }
+        }
+    }
+}
+
 function showError(msg) {
-    errorMessage.innerHTML = msg;
+    errorMessage.textContent = msg == null ? '' : String(msg);
+    errorBox.classList.remove('hidden');
+}
+
+function showErrorHtml(html) {
+    errorMessage.innerHTML = html;
     errorBox.classList.remove('hidden');
 }
 
@@ -1372,14 +1510,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }).catch(() => {});
 
-        const params = new URLSearchParams(window.location.search);
-        const autoUrl = params.get('url');
-        if (autoUrl && streamUrlInput) {
-            streamUrlInput.value = autoUrl;
-            if (typeof analyzeStream === 'function') {
-                analyzeStream(autoUrl);
-            }
-        }
+        // Handled by initial DOMContentLoaded listener above
     } catch { }
 });
 
@@ -1511,8 +1642,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             if (bulkItemsList && Array.isArray(b.items)) {
                                 bulkItemsList.innerHTML = b.items.map(it => `
                                     <div style="display:flex; justify-content:space-between; padding:3px 6px; background:#1e293b; border-radius:4px;">
-                                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:70%;">${it.title || it.url}</span>
-                                        <span style="color:${it.status === 'Completed' ? '#10b981' : it.status === 'Failed' ? '#f43f5e' : '#38bdf8'}; font-weight:600;">${it.status} (${it.percentage}%)</span>
+                                        <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:70%;">${escapeHtml(it.title || it.url)}</span>
+                                        <span style="color:${it.status === 'Completed' ? '#10b981' : it.status === 'Failed' ? '#f43f5e' : '#38bdf8'}; font-weight:600;">${escapeHtml(it.status)} (${Number(it.percentage) || 0}%)</span>
                                     </div>
                                 `).join('');
                             }
@@ -1604,11 +1735,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 const res = await fetch('/api/system/network-info');
                 const data = await res.json();
                 if (data.success && data.fullUrls && data.fullUrls.length > 0) {
-                    primaryMobileUrl.innerHTML = data.fullUrls.map(u => `
+                    primaryMobileUrl.innerHTML = data.fullUrls.map(u => {
+                        const safeHref = escapeHtml(safeHttpUrl(u));
+                        return `
                         <div style="margin-bottom:6px;">
-                            <a href="${u}" target="_blank" style="color:#38bdf8; text-decoration:none; font-size:16px;">${u}</a>
-                        </div>
-                    `).join('');
+                            <a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-size:16px;">${escapeHtml(u)}</a>
+                        </div>`;
+                    }).join('');
                 }
             } catch { }
         });

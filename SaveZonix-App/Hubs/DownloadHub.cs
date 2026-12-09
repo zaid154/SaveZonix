@@ -1,16 +1,19 @@
 using System;
+using System.Security.Claims;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using SaveZonix.Core;
 using SaveZonix.Models;
 
 namespace SaveZonix.Hubs;
 
+[Authorize]
 public class DownloadHub : Hub
 {
     public async Task JoinTask(string taskId)
     {
-        if (!string.IsNullOrWhiteSpace(taskId))
+        if (!string.IsNullOrWhiteSpace(taskId) && CanAccessTask(taskId))
         {
             await Groups.AddToGroupAsync(Context.ConnectionId, $"task_{taskId}");
         }
@@ -42,30 +45,48 @@ public class DownloadHub : Hub
 
     public Task<DownloadTaskState?> GetTaskState(string taskId)
     {
-        return Task.FromResult(DownloadTaskManager.GetTask(taskId));
+        var task = DownloadTaskManager.GetTask(taskId);
+        if (task == null || !IsAuthorizedForTask(task)) return Task.FromResult<DownloadTaskState?>(null);
+        return Task.FromResult<DownloadTaskState?>(task);
     }
 
     public Task RequestPauseTask(string taskId)
     {
         var task = DownloadTaskManager.GetTask(taskId);
-        if (task != null)
+        if (task != null && IsAuthorizedForTask(task))
         {
-            task.Status = "Paused";
-            task.Cts?.Cancel();
+            DownloadTaskManager.CancelTask(taskId, markAsPaused: true);
         }
         return Task.CompletedTask;
     }
 
     public Task RequestCancelTask(string taskId)
     {
-        DownloadTaskManager.CancelTask(taskId);
+        var task = DownloadTaskManager.GetTask(taskId);
+        if (task != null && IsAuthorizedForTask(task))
+        {
+            DownloadTaskManager.CancelTask(taskId);
+        }
         return Task.CompletedTask;
     }
 
-    public override Task OnConnectedAsync()
+    public override async Task OnConnectedAsync()
     {
-        // Add connection to global telemetry broadcast group
-        Groups.AddToGroupAsync(Context.ConnectionId, "global_telemetry");
-        return base.OnConnectedAsync();
+        await Groups.AddToGroupAsync(Context.ConnectionId, "global_telemetry");
+        await base.OnConnectedAsync();
+    }
+
+    private bool CanAccessTask(string taskId)
+    {
+        var task = DownloadTaskManager.GetTask(taskId);
+        return task == null || IsAuthorizedForTask(task);
+    }
+
+    private bool IsAuthorizedForTask(DownloadTaskState task)
+    {
+        if (Context.User?.IsInRole("Admin") == true) return true;
+        if (string.IsNullOrEmpty(task.UserId)) return true;
+        string? callerId = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        return !string.IsNullOrEmpty(callerId) && string.Equals(task.UserId, callerId, StringComparison.Ordinal);
     }
 }

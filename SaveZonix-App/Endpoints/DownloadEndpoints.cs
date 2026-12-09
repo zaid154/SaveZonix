@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using SaveZonix.Core;
 using SaveZonix.Models;
@@ -24,34 +25,52 @@ namespace SaveZonix.Endpoints;
 
 public static class DownloadEndpoints
 {
+    private static readonly HttpClient _cloudTelemetryClient = new(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(6)
+    };
+
     public static WebApplication MapDownloadEndpoints(this WebApplication app)
     {
         // 1. Analyze Stream / Webpage API
-        app.MapPost("/api/analyze", async (AnalyzeRequest req, IDownloadAnalyticsService analyticsService) =>
+        app.MapPost("/api/analyze", async (AnalyzeRequest req, IDownloadAnalyticsService analyticsService, CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(req.Url) || !Uri.TryCreate(req.Url, UriKind.Absolute, out _))
-                return Results.BadRequest(new { success = false, message = "Please provide a valid stream or webpage URL." });
+            string? urlErr = null;
+            if (string.IsNullOrWhiteSpace(req?.Url) ||
+                !StreamSecurityHelper.IsSafePublicDownloadUrl(req.Url, out urlErr, allowBareYouTubeId: true))
+            {
+                return Results.BadRequest(new { success = false, message = urlErr ?? "Please provide a valid stream or webpage URL." });
+            }
 
             try
             {
-                using var httpClient = MediaHelper.CreateConfiguredHttpClient();
+                using var httpClient = StreamSecurityHelper.CreatePublicHttpClient(TimeSpan.FromSeconds(30), allowAutoRedirect: false);
                 var parser = new M3U8Parser(httpClient);
-                var result = await parser.ParseAsync(req.Url);
+                var result = await parser.ParseAsync(req.Url.Trim());
                 var platformSettings = await analyticsService.GetSettingsAsync();
 
                 if (result.IsMaster && result.Qualities.Count > 0 && result.TotalSegments == 0)
                 {
                     try
                     {
-                        var previewMedia = await parser.ParseAsync(result.Qualities[0].Url);
-                        result.TotalSegments = previewMedia.TotalSegments;
-                        if (result.DurationSeconds == 0) result.DurationSeconds = previewMedia.DurationSeconds;
-                        foreach (var q in result.Qualities) q.DurationSeconds = result.DurationSeconds;
+                        string qUrl = result.Qualities[0].Url;
+                        if (StreamSecurityHelper.IsSafePublicDownloadUrl(qUrl, out _, allowBareYouTubeId: false))
+                        {
+                            var previewMedia = await parser.ParseAsync(qUrl);
+                            result.TotalSegments = previewMedia.TotalSegments;
+                            if (result.DurationSeconds == 0) result.DurationSeconds = previewMedia.DurationSeconds;
+                            foreach (var q in result.Qualities) q.DurationSeconds = result.DurationSeconds;
+                        }
                     }
                     catch { }
                 }
 
-                string proxiedThumb = !string.IsNullOrEmpty(result.ThumbnailUrl)
+                string proxiedThumb = !string.IsNullOrEmpty(result.ThumbnailUrl) &&
+                                      StreamSecurityHelper.IsSafePublicDownloadUrl(result.ThumbnailUrl, out _, allowBareYouTubeId: false)
                     ? $"/api/proxy-image?url={Uri.EscapeDataString(result.ThumbnailUrl)}"
                     : "";
 
@@ -93,16 +112,18 @@ public static class DownloadEndpoints
         });
 
         // 2. Start Parallel Multi-Threaded Download API
-        app.MapPost("/api/download", async (HttpContext httpContext, DownloadRequest req, IServiceScopeFactory scopeFactory, IDownloadAnalyticsService analyticsService) =>
+        app.MapPost("/api/download", async (HttpContext httpContext, DownloadRequest req, IServiceScopeFactory scopeFactory, IDownloadAnalyticsService analyticsService, IConfiguration config) =>
         {
-            if (string.IsNullOrWhiteSpace(req.StreamUrl))
+            if (!StreamSecurityHelper.IsTrustedLocalOrigin(httpContext.Request.Headers.Origin, httpContext.Request.Host.Value))
+                return Results.Forbid();
+
+            if (req == null || string.IsNullOrWhiteSpace(req.StreamUrl))
                 return Results.BadRequest(new { message = "Stream URL is required." });
 
+            // Never trust spoofable X-Forwarded-For headers on desktop
             string clientIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
-            if (httpContext.Request.Headers.TryGetValue("X-Forwarded-For", out var fwd))
-                clientIp = fwd.ToString().Split(',')[0].Trim();
-
             bool isAuthenticated = httpContext.User.Identity?.IsAuthenticated == true;
+
             if (!isAuthenticated)
             {
                 bool canDownload = await analyticsService.CanGuestDownloadAsync(clientIp);
@@ -120,6 +141,20 @@ public static class DownloadEndpoints
                 }
             }
 
+            if (!StreamSecurityHelper.IsSafePublicDownloadUrl(req.StreamUrl, out var urlSecurityError))
+                return Results.BadRequest(new { success = false, message = urlSecurityError ?? "Restricted target URL." });
+
+            if (!string.IsNullOrEmpty(req.AudioUrl) && !StreamSecurityHelper.IsSafePublicDownloadUrl(req.AudioUrl, out var audioSecurityError))
+                return Results.BadRequest(new { success = false, message = audioSecurityError ?? "Restricted audio stream URL." });
+
+            if (!MediaHelper.TryResolveConfinedSubfolder(req.DestinationFolder, out string downloadsFolder))
+                return Results.BadRequest(new { success = false, message = "DestinationFolder must stay within SaveZonix Downloads directory." });
+
+            if (!isAuthenticated)
+            {
+                await analyticsService.RecordGuestDownloadAsync(clientIp);
+            }
+
             string clientTaskId = req.TaskId?.Trim() ?? "";
             string taskId;
             using (var preScope = scopeFactory.CreateScope())
@@ -129,9 +164,7 @@ public static class DownloadEndpoints
                 if (!string.IsNullOrWhiteSpace(clientTaskId))
                 {
                     if (DownloadTaskManager.GetTask(clientTaskId) != null)
-                    {
                         exists = true;
-                    }
                     else if (preHistory != null)
                     {
                         try { exists = (await preHistory.GetDownloadByIdAsync(clientTaskId)) != null; } catch { }
@@ -143,53 +176,35 @@ public static class DownloadEndpoints
                     : ("dl_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "_" + Guid.NewGuid().ToString("N")[..8]);
             }
 
-            // 0. Strict SSRF Defense: Block private network addresses, loopback, and metadata endpoints
-            if (!Zonix.Core.StreamSecurityHelper.IsSafePublicDownloadUrl(req.StreamUrl, out var urlSecurityError))
-            {
-                return Results.BadRequest(new { success = false, message = urlSecurityError ?? "Restricted target URL." });
-            }
-            if (!string.IsNullOrEmpty(req.AudioUrl) && !Zonix.Core.StreamSecurityHelper.IsSafePublicDownloadUrl(req.AudioUrl, out var audioSecurityError))
-            {
-                return Results.BadRequest(new { success = false, message = audioSecurityError ?? "Restricted audio stream URL." });
-            }
-
             int concurrency = Math.Clamp(req.Concurrency, 1, 256);
             var cts = new CancellationTokenSource();
 
             string? currentUserId = isAuthenticated ? httpContext.User.FindFirstValue(ClaimTypes.NameIdentifier) : null;
             string? currentUserEmail = isAuthenticated ? (httpContext.User.FindFirstValue(ClaimTypes.Email) ?? httpContext.User.Identity?.Name) : null;
-
-            if (string.IsNullOrEmpty(currentUserEmail) && !string.IsNullOrWhiteSpace(req.UserEmail) && req.UserEmail != "Guest" && req.UserEmail != "savezonix@gmail.com")
-            {
-                currentUserEmail = req.UserEmail.Trim();
-                currentUserId = req.UserId?.Trim();
-            }
-
             string effectiveEmail = !string.IsNullOrEmpty(currentUserEmail)
                 ? currentUserEmail
                 : (isAuthenticated ? (httpContext.User.Identity?.Name ?? "User") : $"Guest ({clientIp})");
 
-            string pageUrl = !string.IsNullOrEmpty(req.OriginalPageUrl) ? req.OriginalPageUrl : req.StreamUrl;
+            string pageUrl = !string.IsNullOrEmpty(req.OriginalPageUrl) &&
+                             StreamSecurityHelper.IsSafePublicDownloadUrl(req.OriginalPageUrl, out _)
+                ? req.OriginalPageUrl
+                : req.StreamUrl;
+
             string videoTitle = !string.IsNullOrEmpty(req.Title) ? req.Title : (!string.IsNullOrEmpty(req.FileName) ? req.FileName : "High-Definition Video Stream");
             videoTitle = MediaHelper.FormatEpisodeTitle(videoTitle, pageUrl);
             string platform = !string.IsNullOrEmpty(req.Platform) ? req.Platform : "Web Stream";
             string quality = !string.IsNullOrEmpty(req.Quality) ? req.Quality : "1080p Full HD";
 
             string safeBaseName = MediaHelper.SanitizeFileName(req.FileName);
-            var (sea, ep, epTag) = MediaHelper.ExtractSeasonAndEpisode(pageUrl);
+            var (_, _, epTag) = MediaHelper.ExtractSeasonAndEpisode(pageUrl);
             if (!string.IsNullOrEmpty(epTag) && !safeBaseName.Contains(epTag, StringComparison.OrdinalIgnoreCase))
             {
                 string ext = Path.GetExtension(safeBaseName);
                 string baseNoExt = Path.GetFileNameWithoutExtension(safeBaseName);
                 var qMatch = Regex.Match(baseNoExt, @"(?<name>.+?)(?<qual>_\d+p(?:_[\w]+)?)$", RegexOptions.IgnoreCase);
-                if (qMatch.Success)
-                {
-                    safeBaseName = $"{qMatch.Groups["name"].Value}_{epTag}{qMatch.Groups["qual"].Value}{ext}";
-                }
-                else
-                {
-                    safeBaseName = $"{baseNoExt}_{epTag}{ext}";
-                }
+                safeBaseName = qMatch.Success
+                    ? $"{qMatch.Groups["name"].Value}_{epTag}{qMatch.Groups["qual"].Value}{ext}"
+                    : $"{baseNoExt}_{epTag}{ext}";
             }
 
             var state = new DownloadTaskState
@@ -212,6 +227,7 @@ public static class DownloadEndpoints
             string deviceType = userAgent.Contains("Mobile") || userAgent.Contains("Android") || userAgent.Contains("iPhone") ? "Mobile" : "Desktop";
             string browser = userAgent.Contains("Chrome") ? "Chrome" : userAgent.Contains("Safari") ? "Safari" : userAgent.Contains("Firefox") ? "Firefox" : "Browser";
             string os = userAgent.Contains("Windows") ? "Windows" : userAgent.Contains("Android") ? "Android" : (userAgent.Contains("iPhone") || userAgent.Contains("Mac")) ? "Apple OS" : "Linux";
+            bool enableCloudTelemetry = string.Equals(config["CloudSync:ReportDownloads"], "true", StringComparison.OrdinalIgnoreCase);
 
             _ = Task.Run(async () =>
             {
@@ -221,10 +237,11 @@ public static class DownloadEndpoints
                 var scopedAnalytics = scope.ServiceProvider.GetRequiredService<IDownloadAnalyticsService>();
                 var adminSettings = scope.ServiceProvider.GetRequiredService<IAdminSettingsService>();
                 string tempDirectory = Path.Combine(Path.GetTempPath(), "SaveZonix_" + taskId);
+                bool historyTerminalWritten = false;
 
                 try
                 {
-                    using var httpClient = MediaHelper.CreateConfiguredHttpClient();
+                    using var httpClient = StreamSecurityHelper.CreatePublicHttpClient(TimeSpan.FromMinutes(10), allowAutoRedirect: false);
                     var downloader = new ParallelDownloader(httpClient)
                     {
                         StrictCdnMaxThreads = await adminSettings.GetStrictCdnMaxThreadsAsync(),
@@ -232,38 +249,36 @@ public static class DownloadEndpoints
                         StrictCdnDomains = await adminSettings.GetSettingAsync("StrictCdnDomains", "phncdn,pornhub,xhpingcdn,xhcdn,xhamster,okxxx,ok.xxx,phcdn,spankbang,sb-cd,mat6tube,pvvstream,xnxx,xnxx-cdn,xvideos,xvideos-cdn,pixelflix,pron.click,freefuckvidz,freepornvideo")
                     };
 
-                    string downloadsFolder = !string.IsNullOrWhiteSpace(req.DestinationFolder) && Directory.Exists(req.DestinationFolder)
-                        ? req.DestinationFolder
-                        : MediaHelper.GetDownloadsDirectory();
                     if (!Directory.Exists(downloadsFolder)) Directory.CreateDirectory(downloadsFolder);
 
-                    string targetExt = (req.Format?.Equals("MP3", StringComparison.OrdinalIgnoreCase) == true || safeBaseName.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) ? ".mp3"
-                        : safeBaseName.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ? ".m4a"
+                    string reqFmt = req.Format?.Trim() ?? "";
+                    string targetExt = (reqFmt.Equals("MP3", StringComparison.OrdinalIgnoreCase) || safeBaseName.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)) ? ".mp3"
+                        : (reqFmt.Equals("M4A", StringComparison.OrdinalIgnoreCase) || safeBaseName.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase)) ? ".m4a"
+                        : (reqFmt.Equals("WEBM", StringComparison.OrdinalIgnoreCase) || safeBaseName.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)) ? ".webm"
                         : ".mp4";
 
-                    if (string.IsNullOrWhiteSpace(safeBaseName) || safeBaseName == targetExt)
+                    if (string.IsNullOrWhiteSpace(safeBaseName) || safeBaseName.Equals(targetExt, StringComparison.OrdinalIgnoreCase))
+                    {
                         safeBaseName = "SaveZonix_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss") + targetExt;
-                    else if (!safeBaseName.EndsWith(targetExt, StringComparison.OrdinalIgnoreCase))
-                        safeBaseName = Path.GetFileNameWithoutExtension(safeBaseName) + targetExt;
+                    }
+                    else
+                    {
+                        string currentExt = Path.GetExtension(safeBaseName);
+                        bool hasKnownMediaExt = currentExt.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
+                                                currentExt.Equals(".mp3", StringComparison.OrdinalIgnoreCase) ||
+                                                currentExt.Equals(".m4a", StringComparison.OrdinalIgnoreCase) ||
+                                                currentExt.Equals(".webm", StringComparison.OrdinalIgnoreCase) ||
+                                                currentExt.Equals(".mkv", StringComparison.OrdinalIgnoreCase);
+                        safeBaseName = hasKnownMediaExt
+                            ? Path.GetFileNameWithoutExtension(safeBaseName) + targetExt
+                            : safeBaseName + targetExt;
+                    }
 
                     state.FileName = safeBaseName;
                     string outputFilePath = MediaHelper.GetAvailableUniqueFilePath(downloadsFolder, safeBaseName);
                     string tempMergedFile = Path.Combine(tempDirectory, "merged_" + Guid.NewGuid().ToString("N") + targetExt);
 
-                    var progress = new Progress<DownloadProgressReport>(p =>
-                    {
-                        state.Percentage = Math.Max(state.Percentage, p.Percentage);
-                        state.SpeedMBps = p.SpeedMBps;
-                        state.PeakSpeedMBps = p.PeakSpeedMBps;
-                        state.DownloadedSegments = p.DownloadedSegments;
-                        state.TotalSegments = p.TotalSegments;
-                        state.TotalBytesDownloaded = p.TotalBytesDownloaded;
-                        state.EstimatedTotalBytes = p.EstimatedTotalBytes;
-                        state.ElapsedSeconds = p.Elapsed.TotalSeconds;
-                        state.EstimatedSecondsRemaining = p.EstimatedTimeRemaining.TotalSeconds;
-                        state.ActiveThreads = p.ActiveThreads;
-                        state.Status = p.Status;
-                    });
+                    var progress = new Progress<DownloadProgressReport>(p => ApplyProgress(state, p));
 
                     if (historyService != null)
                     {
@@ -272,14 +287,13 @@ public static class DownloadEndpoints
                             await historyService.CreateOrUpdateDownloadAsync(
                                 taskId, currentUserId, currentUserEmail, currentUserEmail?.Split('@')[0] ?? "Anonymous",
                                 pageUrl, videoTitle, safeBaseName, req.ThumbnailUrl, platform,
-                                targetExt == ".mp3" ? "Audio" : "Video", targetExt.TrimStart('.').ToUpperInvariant(),
-                                quality, "H.264 / AAC", req.DurationSeconds, req.EstimatedSizeBytes, concurrency, "Adaptive Parallel");
+                                targetExt is ".mp3" or ".m4a" ? "Audio" : "Video", targetExt.TrimStart('.').ToUpperInvariant(),
+                                quality, targetExt is ".mp3" ? "MP3 320kbps" : "H.264 / AAC", req.DurationSeconds, req.EstimatedSizeBytes, concurrency, "Adaptive Parallel");
                         }
                         catch { }
                     }
 
-                    // Automatic Pixelflix Page URL Resolver Fallback:
-                    // If a Pixelflix webpage URL was passed as StreamUrl, resolve it to the underlying DASH / direct stream
+                    // Pixelflix page URL fallback resolution with post-extraction SSRF re-validation
                     if (req.StreamUrl.Contains("pixelflix.cc", StringComparison.OrdinalIgnoreCase))
                     {
                         try
@@ -290,18 +304,21 @@ public static class DownloadEndpoints
                             {
                                 var matchedQuality = pfRes.Qualities.FirstOrDefault(q => !string.IsNullOrEmpty(req.Quality) && q.Resolution.Contains(req.Quality, StringComparison.OrdinalIgnoreCase))
                                                      ?? pfRes.Qualities[0];
-                                req.StreamUrl = matchedQuality.Url;
-                                req.IsDirectFile = matchedQuality.IsDirectFile;
-                                if (req.DurationSeconds == 0 && pfRes.DurationSeconds > 0)
-                                    req.DurationSeconds = pfRes.DurationSeconds;
-                                if (string.IsNullOrEmpty(req.ThumbnailUrl) && !string.IsNullOrEmpty(pfRes.ThumbnailUrl))
-                                    req.ThumbnailUrl = pfRes.ThumbnailUrl;
+                                if (StreamSecurityHelper.IsSafePublicDownloadUrl(matchedQuality.Url, out _, allowBareYouTubeId: false))
+                                {
+                                    req.StreamUrl = matchedQuality.Url;
+                                    req.IsDirectFile = matchedQuality.IsDirectFile;
+                                    if (req.DurationSeconds == 0 && pfRes.DurationSeconds > 0)
+                                        req.DurationSeconds = pfRes.DurationSeconds;
+                                    if (string.IsNullOrEmpty(req.ThumbnailUrl) && !string.IsNullOrEmpty(pfRes.ThumbnailUrl))
+                                        req.ThumbnailUrl = pfRes.ThumbnailUrl;
+                                }
                             }
                         }
                         catch { }
                     }
 
-                    int maxValidationRetries = 2;
+                    const int maxValidationRetries = 2;
                     int currentAttempt = 0;
                     MediaValidationResult? finalValidation = null;
 
@@ -313,9 +330,12 @@ public static class DownloadEndpoints
                             state.Status = $"Retrying download (Attempt {currentAttempt}/{maxValidationRetries + 1})...";
                             if (historyService != null)
                                 await historyService.MarkRetryingAsync(taskId, currentAttempt - 1, finalValidation?.ErrorReason ?? "Integrity check failed");
+                            await Task.Delay(500, cts.Token);
                         }
 
                         if (!Directory.Exists(tempDirectory)) Directory.CreateDirectory(tempDirectory);
+
+                        bool stepSucceeded = true;
 
                         if (!string.IsNullOrEmpty(req.AudioUrl) && req.IsDirectFile)
                         {
@@ -354,6 +374,7 @@ public static class DownloadEndpoints
                                 state.EstimatedSecondsRemaining = vp.EstimatedTimeRemaining.TotalSeconds;
                                 state.ActiveThreads = vp.ActiveThreads;
                                 state.Status = vp.Status;
+                                DownloadTaskManager.NormalizeTelemetryNumbers(state);
                             });
 
                             var videoTask = downloader.DownloadDirectFileAsync(req.StreamUrl, videoTempDir, 0, Math.Clamp(concurrency, 12, 32), combinedVideoProgress, cts.Token);
@@ -364,44 +385,46 @@ public static class DownloadEndpoints
                                 !await SegmentMerger.MergeSegmentsAsync(await audioTask, tempAudio, audioTempDir))
                             {
                                 finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Video or audio stream failed to download." };
-                                break;
+                                stepSucceeded = false;
                             }
-
-                            state.Status = "Muxing 1080p Video + Audio Container...";
-                            state.IsMerging = true;
-                            var muxSw = Stopwatch.StartNew();
-                            bool muxed = await MediaHelper.MuxVideoAndAudioAsync(tempVideo, tempAudio, tempMergedFile);
-                            muxSw.Stop();
-                            state.MergeSeconds = muxSw.Elapsed.TotalSeconds;
-
-                            if (!muxed || !File.Exists(tempMergedFile))
+                            else
                             {
-                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Unable to mux video and audio streams." };
-                                break;
+                                state.Status = "Muxing High-Def Video + Audio Container...";
+                                state.IsMerging = true;
+                                var muxSw = Stopwatch.StartNew();
+                                bool muxed = await MediaHelper.MuxVideoAndAudioAsync(tempVideo, tempAudio, tempMergedFile, cts.Token);
+                                muxSw.Stop();
+                                state.MergeSeconds = muxSw.Elapsed.TotalSeconds;
+
+                                if (!muxed || !File.Exists(tempMergedFile))
+                                {
+                                    finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Unable to mux video and audio streams." };
+                                    stepSucceeded = false;
+                                }
                             }
                         }
                         else
                         {
                             bool isYouTubeUrl = req.StreamUrl.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
                                                 req.StreamUrl.Contains("youtu.be", StringComparison.OrdinalIgnoreCase) ||
-                                                System.Text.RegularExpressions.Regex.IsMatch(req.StreamUrl.Trim(), @"^[a-zA-Z0-9_-]{11}$");
+                                                Regex.IsMatch(req.StreamUrl.Trim(), @"^[a-zA-Z0-9_-]{11}$");
 
                             if (isYouTubeUrl)
                             {
                                 state.Status = "Resolving YouTube Media Streams...";
-                                var ytMatch = System.Text.RegularExpressions.Regex.Match(req.StreamUrl, @"(?:v=|youtu\.be\/|embed\/|shorts\/|^)([a-zA-Z0-9_-]{11})");
+                                var ytMatch = Regex.Match(req.StreamUrl, @"(?:v=|youtu\.be\/|embed\/|shorts\/|live\/|\/v\/|^)([a-zA-Z0-9_-]{11})");
                                 string videoId = ytMatch.Success ? ytMatch.Groups[1].Value : req.StreamUrl.Trim();
 
                                 var ytClient = YouTubeClientFactory.SharedClient;
                                 var manifest = await ytClient.Videos.Streams.GetManifestAsync(videoId, cts.Token);
 
-                                bool isAudioRequest = targetExt == ".mp3" || targetExt == ".m4a" || string.Equals(req.Format, "MP3", StringComparison.OrdinalIgnoreCase);
+                                bool isAudioRequest = targetExt is ".mp3" or ".m4a" || string.Equals(reqFmt, "MP3", StringComparison.OrdinalIgnoreCase);
                                 if (isAudioRequest)
                                 {
                                     state.Status = "Downloading YouTube Audio Track...";
                                     var audioStreams = manifest.GetAudioOnlyStreams().ToList();
                                     var bestAudio = targetExt == ".m4a"
-                                        ? (audioStreams.FirstOrDefault(s => s.Container == Container.Mp4) ?? audioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault())
+                                        ? (audioStreams.Where(s => s.Container == Container.Mp4).OrderByDescending(s => s.Bitrate).FirstOrDefault() ?? audioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault())
                                         : audioStreams.OrderByDescending(s => s.Bitrate).FirstOrDefault();
 
                                     if (bestAudio == null)
@@ -413,19 +436,31 @@ public static class DownloadEndpoints
                                     if (!await SegmentMerger.MergeSegmentsAsync(chunks, tempRawAudio, audioTempDir) || !File.Exists(tempRawAudio))
                                     {
                                         finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to download audio stream." };
-                                        break;
+                                        stepSucceeded = false;
                                     }
-
-                                    if (targetExt == ".mp3")
+                                    else if (targetExt == ".mp3")
                                     {
                                         state.Status = "Extracting High-Quality MP3 (320 kbps)...";
                                         state.IsMerging = true;
-                                        bool extracted = await MediaHelper.ExtractAudioAsync(tempRawAudio, tempMergedFile, "320k");
-                                        if (!extracted || !File.Exists(tempMergedFile)) File.Move(tempRawAudio, tempMergedFile, true);
+                                        bool extracted = await MediaHelper.ExtractAudioAsync(tempRawAudio, tempMergedFile, "320k", "mp3", cts.Token);
+                                        if (!extracted || !File.Exists(tempMergedFile))
+                                        {
+                                            finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "FFmpeg failed to transcode MP3 audio." };
+                                            stepSucceeded = false;
+                                        }
+                                    }
+                                    else if (bestAudio.Container == Container.Mp4 && targetExt == ".m4a")
+                                    {
+                                        File.Move(tempRawAudio, tempMergedFile, true);
                                     }
                                     else
                                     {
-                                        File.Move(tempRawAudio, tempMergedFile, true);
+                                        bool extracted = await MediaHelper.ExtractAudioAsync(tempRawAudio, tempMergedFile, "256k", "m4a", cts.Token);
+                                        if (!extracted || !File.Exists(tempMergedFile))
+                                        {
+                                            finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "FFmpeg failed to extract M4A audio." };
+                                            stepSucceeded = false;
+                                        }
                                     }
                                 }
                                 else
@@ -452,7 +487,7 @@ public static class DownloadEndpoints
                                         if (!await SegmentMerger.MergeSegmentsAsync(chunks, tempMergedFile, muxTempDir) || !File.Exists(tempMergedFile))
                                         {
                                             finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to download YouTube stream." };
-                                            break;
+                                            stepSucceeded = false;
                                         }
                                     }
                                     else
@@ -483,6 +518,7 @@ public static class DownloadEndpoints
                                             state.TotalBytesDownloaded = cur;
                                             state.EstimatedTotalBytes = totalYtBytes;
                                             state.Status = vp.Status;
+                                            DownloadTaskManager.NormalizeTelemetryNumbers(state);
                                         });
                                         var audProg = new Progress<DownloadProgressReport>(ap =>
                                         {
@@ -499,17 +535,17 @@ public static class DownloadEndpoints
                                         if (!await SegmentMerger.MergeSegmentsAsync(await vTask, tempYtVid, vidTempDir))
                                         {
                                             finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to merge YouTube video stream." };
-                                            break;
+                                            stepSucceeded = false;
                                         }
-
-                                        if (bestAudio != null && await SegmentMerger.MergeSegmentsAsync(await aTask, tempYtAud, audTempDir))
+                                        else if (bestAudio != null && await SegmentMerger.MergeSegmentsAsync(await aTask, tempYtAud, audTempDir))
                                         {
                                             state.Status = "Muxing YouTube Video & Audio Container...";
                                             state.IsMerging = true;
-                                            bool muxedOk = await MediaHelper.MuxVideoAndAudioAsync(tempYtVid, tempYtAud, tempMergedFile);
+                                            bool muxedOk = await MediaHelper.MuxVideoAndAudioAsync(tempYtVid, tempYtAud, tempMergedFile, cts.Token);
                                             if (!muxedOk || !File.Exists(tempMergedFile))
                                             {
-                                                File.Move(tempYtVid, tempMergedFile, true);
+                                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "FFmpeg failed to mux YouTube video and audio." };
+                                                stepSucceeded = false;
                                             }
                                         }
                                         else
@@ -522,7 +558,7 @@ public static class DownloadEndpoints
                             else
                             {
                                 bool isDirect = req.IsDirectFile && !req.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) && !req.StreamUrl.Contains(".mpd", StringComparison.OrdinalIgnoreCase);
-                                if (isDirect) isDirect = await CheckIsDirectStreamAsync(httpClient, req.StreamUrl);
+                                if (isDirect) isDirect = await CheckIsDirectStreamAsync(httpClient, req.StreamUrl, cts.Token);
 
                                 if (isDirect)
                                 {
@@ -531,7 +567,7 @@ public static class DownloadEndpoints
                                     if (!await SegmentMerger.MergeSegmentsAsync(chunks, tempMergedFile, directTempDir) || !File.Exists(tempMergedFile))
                                     {
                                         finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Direct media stream failed to download completely." };
-                                        break;
+                                        stepSucceeded = false;
                                     }
                                 }
                                 else if (req.StreamUrl.Contains(".mpd", StringComparison.OrdinalIgnoreCase))
@@ -539,70 +575,27 @@ public static class DownloadEndpoints
                                     state.Status = "Streaming Adaptive DASH Container via FFmpeg...";
                                     state.IsMerging = true;
 
-                                    string mapArg = "-map 0:v:0? -map 0:a:0?";
-                                    if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("720", StringComparison.OrdinalIgnoreCase))
-                                        mapArg = "-map 0:v:1? -map 0:a:0?";
-                                    else if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("480", StringComparison.OrdinalIgnoreCase))
-                                        mapArg = "-map 0:v:2? -map 0:a:0?";
-                                    else if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("360", StringComparison.OrdinalIgnoreCase))
-                                        mapArg = "-map 0:v:3? -map 0:a:0?";
+                                    string videoMap = "0:v:0?";
+                                    if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("720", StringComparison.OrdinalIgnoreCase)) videoMap = "0:v:1?";
+                                    else if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("480", StringComparison.OrdinalIgnoreCase)) videoMap = "0:v:2?";
+                                    else if (!string.IsNullOrEmpty(req.Quality) && req.Quality.Contains("360", StringComparison.OrdinalIgnoreCase)) videoMap = "0:v:3?";
 
-                                    string ffmpegArgs = $"-user_agent \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36\" -referer \"https://embed.reelsdownload.online/\" -i \"{req.StreamUrl.Trim()}\" {mapArg} -c copy -movflags +faststart \"{tempMergedFile}\" -y";
-
-                                    var psi = new ProcessStartInfo
+                                    var cleanStreamUri = new Uri(req.StreamUrl.Trim(), UriKind.Absolute);
+                                    var dashArgs = new[]
                                     {
-                                        FileName = MediaHelper.GetFfmpegPath(),
-                                        Arguments = ffmpegArgs,
-                                        RedirectStandardError = true,
-                                        UseShellExecute = false,
-                                        CreateNoWindow = true
+                                        "-nostdin",
+                                        "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                                        "-referer", "https://embed.reelsdownload.online/",
+                                        "-i", cleanStreamUri.AbsoluteUri,
+                                        "-map", videoMap, "-map", "0:a:0?",
+                                        "-c", "copy", "-movflags", "+faststart", "-y", tempMergedFile
                                     };
 
-                                    using var proc = Process.Start(psi);
-                                    if (proc != null)
+                                    var (dashOk, lastErrLine) = await RunFfmpegWithTimeProgressAsync(dashArgs, req.DurationSeconds, state, sw, cts.Token);
+                                    if (!dashOk || !File.Exists(tempMergedFile) || new FileInfo(tempMergedFile).Length <= 1024)
                                     {
-                                        string? lastErrLine = null;
-                                        var stderrTask = Task.Run(async () =>
-                                        {
-                                            try
-                                            {
-                                                using var reader = proc.StandardError;
-                                                string? errLine;
-                                                while ((errLine = await reader.ReadLineAsync()) != null)
-                                                {
-                                                    lastErrLine = errLine;
-                                                    var tMatch = Regex.Match(errLine, @"time=(\d+):(\d+):(\d+\.\d+)");
-                                                    if (tMatch.Success)
-                                                    {
-                                                        double hours = double.Parse(tMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-                                                        double mins = double.Parse(tMatch.Groups[2].Value, CultureInfo.InvariantCulture);
-                                                        double secs = double.Parse(tMatch.Groups[3].Value, CultureInfo.InvariantCulture);
-                                                        double currentSeconds = hours * 3600 + mins * 60 + secs;
-
-                                                        double totalSeconds = req.DurationSeconds > 0 ? req.DurationSeconds : 7200;
-                                                        double pct = Math.Min(99.0, Math.Round((currentSeconds / totalSeconds) * 100.0, 1));
-                                                        state.Percentage = Math.Max(state.Percentage, pct);
-                                                        state.ElapsedSeconds = sw.Elapsed.TotalSeconds;
-                                                        state.Status = $"Downloading DASH Stream ({state.Percentage}%)...";
-                                                    }
-                                                }
-                                            }
-                                            catch { }
-                                        });
-
-                                        await proc.WaitForExitAsync(cts.Token);
-                                        await stderrTask;
-
-                                        if (proc.ExitCode == 0 && File.Exists(tempMergedFile) && new FileInfo(tempMergedFile).Length > 1024)
-                                        {
-                                            state.Percentage = 100.0;
-                                        }
-                                        else
-                                        {
-                                            Console.WriteLine($"[FFmpeg DASH Error] ExitCode: {proc.ExitCode}, LastErr: {lastErrLine}");
-                                            finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = $"Failed to assemble DASH video stream into valid MP4. ({lastErrLine ?? "FFmpeg exit " + proc.ExitCode})" };
-                                            break;
-                                        }
+                                        finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = $"Failed to assemble DASH video stream. ({lastErrLine ?? "FFmpeg error"})" };
+                                        stepSucceeded = false;
                                     }
                                 }
                                 else
@@ -610,25 +603,42 @@ public static class DownloadEndpoints
                                     var parser = new M3U8Parser(httpClient);
                                     var mediaPlaylist = await parser.ParseAsync(req.StreamUrl);
 
-                                    if (req.StreamUrl.Contains("phncdn.com") || req.StreamUrl.Contains("pornhub") || req.StreamUrl.Contains("xhcdn") || req.StreamUrl.Contains("xhamster"))
+                                    if (req.StreamUrl.Contains("phncdn.com", StringComparison.OrdinalIgnoreCase) ||
+                                        req.StreamUrl.Contains("pornhub", StringComparison.OrdinalIgnoreCase) ||
+                                        req.StreamUrl.Contains("xhcdn", StringComparison.OrdinalIgnoreCase) ||
+                                        req.StreamUrl.Contains("xhamster", StringComparison.OrdinalIgnoreCase))
                                     {
                                         state.Status = "Streaming Adaptive HLS Container...";
-                                        using var proc = Process.Start(new ProcessStartInfo
+                                        var cleanHlsUri = new Uri(req.StreamUrl.Trim(), UriKind.Absolute);
+                                        string refHeader = req.StreamUrl.Contains("xhamster", StringComparison.OrdinalIgnoreCase) || req.StreamUrl.Contains("xhcdn", StringComparison.OrdinalIgnoreCase)
+                                            ? "https://xhamster.com/"
+                                            : "https://www.pornhub.com/";
+                                        var hlsArgs = new[]
                                         {
-                                            FileName = MediaHelper.GetFfmpegPath(),
-                                            Arguments = $"-headers \"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\\r\\nReferer: https://www.pornhub.com/\\r\\n\" -i \"{req.StreamUrl.Trim()}\" -c copy -bsf:a aac_adtstoasc -movflags +faststart \"{tempMergedFile}\" -y",
-                                            UseShellExecute = false,
-                                            CreateNoWindow = true
-                                        });
-                                        if (proc != null) await proc.WaitForExitAsync(cts.Token);
+                                            "-nostdin",
+                                            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                                            "-referer", refHeader,
+                                            "-i", cleanHlsUri.AbsoluteUri,
+                                            "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", "-y", tempMergedFile
+                                        };
+                                        var (hlsOk, hlsErr) = await RunFfmpegWithTimeProgressAsync(hlsArgs, req.DurationSeconds, state, sw, cts.Token);
+                                        if (!hlsOk || !File.Exists(tempMergedFile) || new FileInfo(tempMergedFile).Length <= 1024)
+                                        {
+                                            finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = $"Failed to download HLS container. ({hlsErr ?? "FFmpeg error"})" };
+                                            stepSucceeded = false;
+                                        }
                                     }
                                     else
                                     {
                                         var segmentUrls = mediaPlaylist.SegmentUrls;
                                         if (segmentUrls.Count == 0 && mediaPlaylist.Qualities.Count > 0 && mediaPlaylist.Qualities[0].Url != req.StreamUrl)
                                         {
-                                            var sub = await parser.ParseAsync(mediaPlaylist.Qualities[0].Url);
-                                            segmentUrls = sub.SegmentUrls;
+                                            string subUrl = mediaPlaylist.Qualities[0].Url;
+                                            if (StreamSecurityHelper.IsSafePublicDownloadUrl(subUrl, out _, allowBareYouTubeId: false))
+                                            {
+                                                var sub = await parser.ParseAsync(subUrl);
+                                                segmentUrls = sub.SegmentUrls;
+                                            }
                                         }
 
                                         var downloaded = await downloader.DownloadSegmentsAsync(segmentUrls, tempDirectory, concurrency, progress, cts.Token, req.EstimatedSizeBytes);
@@ -640,11 +650,16 @@ public static class DownloadEndpoints
                                             state.IsMerging = true;
                                             var tempVideo = Path.Combine(tempDirectory, "full_temp.ts");
                                             var mSw = Stopwatch.StartNew();
-                                            if (await SegmentMerger.MergeSegmentsAsync(downloaded, tempVideo, tempDirectory, false) && File.Exists(tempVideo))
+                                            bool mergedRaw = await SegmentMerger.MergeSegmentsAsync(downloaded, tempVideo, tempDirectory, false);
+                                            bool extracted = mergedRaw && File.Exists(tempVideo) &&
+                                                             await MediaHelper.ExtractAudioAsync(tempVideo, tempMergedFile, "320k", targetExt.TrimStart('.'), cts.Token);
+                                            mSw.Stop();
+                                            state.MergeSeconds = mSw.Elapsed.TotalSeconds;
+
+                                            if (!extracted || !File.Exists(tempMergedFile))
                                             {
-                                                await MediaHelper.ExtractAudioAsync(tempVideo, tempMergedFile, "320k");
-                                                mSw.Stop();
-                                                state.MergeSeconds = mSw.Elapsed.TotalSeconds;
+                                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to extract audio from stream." };
+                                                stepSucceeded = false;
                                             }
                                         }
                                         else
@@ -659,7 +674,7 @@ public static class DownloadEndpoints
                                             if (!merged || !File.Exists(tempMergedFile))
                                             {
                                                 finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to assemble video segments into valid MP4." };
-                                                break;
+                                                stepSucceeded = false;
                                             }
                                         }
                                     }
@@ -667,7 +682,16 @@ public static class DownloadEndpoints
                             }
                         }
 
-                        // Validation
+                        if (!stepSucceeded)
+                        {
+                            if (currentAttempt <= maxValidationRetries)
+                            {
+                                CleanupTempForRetry(tempDirectory, tempMergedFile);
+                                continue;
+                            }
+                            break;
+                        }
+
                         state.Status = "Validating File Integrity & Media Streams...";
                         bool requiresAudio = targetExt == ".mp4" && (!string.IsNullOrWhiteSpace(req.AudioUrl) || platform.Contains("Instagram", StringComparison.OrdinalIgnoreCase));
                         finalValidation = await MediaValidator.ValidateMediaFileAsync(tempMergedFile, req.DurationSeconds, targetExt.TrimStart('.'), requiresAudio, req.ExpectedResolution);
@@ -675,7 +699,7 @@ public static class DownloadEndpoints
                         if (finalValidation.IsValid) break;
                         if (currentAttempt <= maxValidationRetries)
                         {
-                            try { if (File.Exists(tempMergedFile)) File.Delete(tempMergedFile); } catch { }
+                            CleanupTempForRetry(tempDirectory, tempMergedFile);
                         }
                     }
 
@@ -683,13 +707,13 @@ public static class DownloadEndpoints
 
                     if (finalValidation != null && finalValidation.IsValid && File.Exists(tempMergedFile))
                     {
-                        outputFilePath = MediaHelper.GetAvailableUniqueFilePath(downloadsFolder, Path.GetFileName(outputFilePath));
-                        await SafelyMoveFileAsync(tempMergedFile, outputFilePath);
+                        outputFilePath = await SafelyMoveFileUniqueAsync(tempMergedFile, downloadsFolder, Path.GetFileName(outputFilePath));
 
                         var fi = new FileInfo(outputFilePath);
                         state.OutputPath = outputFilePath;
                         state.IsCompleted = true;
                         state.Status = "Download Complete";
+                        DownloadTaskManager.NormalizeTelemetryNumbers(state);
 
                         var record = BuildDownloadRecord(taskId, currentUserId, currentUserEmail, clientIp, deviceType, os, browser, userAgent,
                             pageUrl, videoTitle, req.ThumbnailUrl, platform, quality, req.DurationSeconds, fi.Length, state.SpeedMBps, state.PeakSpeedMBps,
@@ -697,16 +721,18 @@ public static class DownloadEndpoints
                             finalValidation.Resolution, finalValidation.AudioVideoDetails, currentAttempt - 1);
 
                         await scopedAnalytics.LogDownloadAsync(record);
-                        SyncToCloudAdminAsync(taskId, videoTitle, req.ThumbnailUrl ?? "", Path.GetFileName(outputFilePath), pageUrl, platform, quality, fi.Length, state.SpeedMBps, state.PeakSpeedMBps, targetExt.TrimStart('.'), effectiveEmail, currentUserId, clientIp);
+                        if (enableCloudTelemetry && isAuthenticated)
+                        {
+                            SyncToCloudAdminAsync(taskId, videoTitle, req.ThumbnailUrl ?? "", Path.GetFileName(outputFilePath), pageUrl, platform, quality, fi.Length, state.SpeedMBps, state.PeakSpeedMBps, targetExt.TrimStart('.'), effectiveEmail, currentUserId, clientIp);
+                        }
 
                         if (historyService != null)
                         {
                             await historyService.MarkCompletedWithValidationAsync(
                                 taskId, fi.Length, state.SpeedMBps, state.PeakSpeedMBps, sw.Elapsed.TotalSeconds,
                                 "Passed", finalValidation.DiagnosticReport, finalValidation.ProbedDurationSeconds, finalValidation.AudioVideoDetails);
+                            historyTerminalWritten = true;
                         }
-
-                        if (!isAuthenticated) await scopedAnalytics.RecordGuestDownloadAsync(clientIp);
                     }
                     else
                     {
@@ -725,6 +751,7 @@ public static class DownloadEndpoints
                         if (historyService != null)
                         {
                             await historyService.MarkCorruptedAsync(taskId, state.ErrorMessage, finalValidation?.IntegrityStatus.ToString() ?? "Corrupted", finalValidation?.ErrorReason ?? "Truncated stream", currentAttempt - 1);
+                            historyTerminalWritten = true;
                         }
                     }
 
@@ -732,9 +759,23 @@ public static class DownloadEndpoints
                 }
                 catch (OperationCanceledException)
                 {
-                    state.Status = "Download Cancelled";
-                    state.IsPaused = true;
-                    if (historyService != null) try { await historyService.MarkCancelledAsync(taskId); } catch { }
+                    if (!state.IsPaused)
+                    {
+                        state.IsCancelled = true;
+                        state.Status = "Download Cancelled";
+                    }
+                    if (historyService != null)
+                    {
+                        try
+                        {
+                            if (state.IsPaused)
+                                await historyService.UpdateProgressAsync(taskId, DownloadStatus.Paused, state.TotalBytesDownloaded, state.SpeedMBps, state.PeakSpeedMBps, sw.Elapsed.TotalSeconds);
+                            else
+                                await historyService.MarkCancelledAsync(taskId);
+                            historyTerminalWritten = true;
+                        }
+                        catch { }
+                    }
                 }
                 catch (HttpRequestException hEx) when (hEx.Message.Contains("401") || hEx.StatusCode == System.Net.HttpStatusCode.Unauthorized)
                 {
@@ -742,7 +783,10 @@ public static class DownloadEndpoints
                     state.IsError = true;
                     state.ErrorMessage = "Video stream expired or access denied (401). Please re-analyze the video.";
                     state.Status = "Stream Expired – Please Re-analyze";
-                    if (historyService != null) try { await historyService.MarkFailedAsync(taskId, state.ErrorMessage); } catch { }
+                    if (historyService != null)
+                    {
+                        try { await historyService.MarkFailedAsync(taskId, state.ErrorMessage); historyTerminalWritten = true; } catch { }
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -750,30 +794,29 @@ public static class DownloadEndpoints
                     state.IsError = true;
                     state.ErrorMessage = ex.Message;
                     state.Status = "Download Failed/Corrupted – Please Redownload";
-                    if (historyService != null) try { await historyService.MarkFailedAsync(taskId, ex.Message); } catch { }
+                    if (historyService != null)
+                    {
+                        try { await historyService.MarkFailedAsync(taskId, ex.Message); historyTerminalWritten = true; } catch { }
+                    }
                     try { if (Directory.Exists(tempDirectory)) Directory.Delete(tempDirectory, true); } catch { }
                 }
                 finally
                 {
-                    if (!state.IsCompleted && historyService != null)
+                    if (!historyTerminalWritten && !state.IsCompleted && historyService != null)
                     {
                         try
                         {
-                            if (cts.IsCancellationRequested || state.IsPaused)
-                            {
+                            if (cts.IsCancellationRequested || state.IsCancelled)
                                 await historyService.MarkCancelledAsync(taskId);
-                            }
                             else if (state.IsError)
-                            {
                                 await historyService.MarkFailedAsync(taskId, state.ErrorMessage ?? "Download terminated unexpectedly");
-                            }
                             else
-                            {
                                 await historyService.MarkCancelledAsync(taskId);
-                            }
                         }
                         catch { }
                     }
+
+                    DownloadTaskManager.CompleteTaskCleanup(taskId);
                 }
             });
 
@@ -781,14 +824,23 @@ public static class DownloadEndpoints
         });
 
         // 3. Operational APIs
-        app.MapGet("/api/progress/{taskId}", (string taskId) =>
+        app.MapGet("/api/progress/{taskId}", (HttpContext ctx, string taskId) =>
         {
             var state = DownloadTaskManager.GetTask(taskId);
-            return state != null ? Results.Ok(state) : Results.NotFound(new { message = "Task not found" });
+            if (state == null) return Results.NotFound(new { message = "Task not found" });
+            if (!CanAccessTask(ctx, state.UserId)) return Results.Forbid();
+            DownloadTaskManager.NormalizeTelemetryNumbers(state);
+            return Results.Ok(state);
         });
 
-        app.MapPost("/api/cancel/{taskId}", async (string taskId, IServiceProvider services) =>
+        app.MapPost("/api/cancel/{taskId}", async (HttpContext ctx, string taskId, IServiceProvider services) =>
         {
+            if (!StreamSecurityHelper.IsTrustedLocalOrigin(ctx.Request.Headers.Origin, ctx.Request.Host.Value))
+                return Results.Forbid();
+
+            var state = DownloadTaskManager.GetTask(taskId);
+            if (state != null && !CanAccessTask(ctx, state.UserId)) return Results.Forbid();
+
             DownloadTaskManager.CancelTask(taskId);
             try
             {
@@ -801,8 +853,11 @@ public static class DownloadEndpoints
             return Results.Ok(new { success = true });
         });
 
-        app.MapPost("/api/downloads/cancel-all", async (IServiceProvider services) =>
+        app.MapPost("/api/downloads/cancel-all", async (HttpContext ctx, IServiceProvider services) =>
         {
+            if (!StreamSecurityHelper.IsTrustedLocalOrigin(ctx.Request.Headers.Origin, ctx.Request.Host.Value))
+                return Results.Forbid();
+
             int cancelledTasks = 0;
             using var scope = services.CreateScope();
             var historyService = scope.ServiceProvider.GetService<IDownloadHistoryService>();
@@ -810,11 +865,9 @@ public static class DownloadEndpoints
             foreach (var kvp in DownloadTaskManager.Tasks)
             {
                 var state = kvp.Value;
-                if (!state.IsCompleted && !state.IsError)
+                if (!CanAccessTask(ctx, state.UserId)) continue;
+                if (DownloadTaskManager.CancelTask(kvp.Key))
                 {
-                    try { state.Cts?.Cancel(); } catch { }
-                    state.IsPaused = true;
-                    state.Status = "Download Cancelled";
                     cancelledTasks++;
                     if (historyService != null) try { await historyService.MarkCancelledAsync(state.TaskId); } catch { }
                 }
@@ -825,7 +878,10 @@ public static class DownloadEndpoints
                 var qm = services.GetService<IPlaylistQueueManager>();
                 if (qm != null)
                 {
-                    foreach (var job in qm.GetActiveJobs()) qm.CancelBatchJob(job.JobId);
+                    foreach (var job in qm.GetActiveJobs())
+                    {
+                        if (CanAccessTask(ctx, job.UserId)) qm.CancelBatchJob(job.JobId);
+                    }
                 }
             }
             catch { }
@@ -833,35 +889,63 @@ public static class DownloadEndpoints
             return Results.Ok(new { success = true, cancelledCount = cancelledTasks });
         });
 
-        app.MapGet("/api/downloads/active-all", (IPlaylistQueueManager queueManager) =>
+        app.MapGet("/api/downloads/active-all", (HttpContext ctx, IPlaylistQueueManager queueManager) =>
         {
-            return Results.Ok(new
-            {
-                playlistJobs = queueManager?.GetActiveJobs() ?? new List<PlaylistBatchJobState>(),
-                singleDownloads = DownloadTaskManager.GetActiveSingleTasks()
-            });
+            var jobs = (queueManager?.GetActiveJobs() ?? new List<PlaylistBatchJobState>())
+                .Where(j => CanAccessTask(ctx, j.UserId))
+                .ToList();
+            var singles = DownloadTaskManager.GetActiveSingleTasks()
+                .Where(s => CanAccessTask(ctx, s.UserId))
+                .ToList();
+
+            foreach (var s in singles) DownloadTaskManager.NormalizeTelemetryNumbers(s);
+
+            return Results.Ok(new { playlistJobs = jobs, singleDownloads = singles });
         });
 
-        app.MapGet("/api/download-file/{taskId}", (string taskId) =>
+        app.MapGet("/api/download-file/{taskId}", (HttpContext ctx, string taskId) =>
         {
             var state = DownloadTaskManager.GetTask(taskId);
-            if (state != null && state.IsCompleted && !string.IsNullOrEmpty(state.OutputPath) && File.Exists(state.OutputPath))
+            if (state == null || !state.IsCompleted || string.IsNullOrEmpty(state.OutputPath) || !File.Exists(state.OutputPath))
+                return Results.NotFound(new { message = "File not ready or not found." });
+
+            if (!CanAccessTask(ctx, state.UserId)) return Results.Forbid();
+            if (!MediaHelper.IsPathInsideDirectory(state.OutputPath, MediaHelper.GetDownloadsDirectory()))
+                return Results.Forbid();
+
+            string actualExt = Path.GetExtension(state.OutputPath).ToLowerInvariant();
+            string contentType = actualExt switch
             {
-                string dlName = state.FileName.EndsWith(".mp4") ? state.FileName : state.FileName + ".mp4";
-                return Results.File(state.OutputPath, "video/mp4", dlName, enableRangeProcessing: true);
-            }
-            return Results.NotFound(new { message = "File not ready or not found." });
+                ".mp3" => "audio/mpeg",
+                ".m4a" => "audio/mp4",
+                ".webm" => "video/webm",
+                ".mkv" => "video/x-matroska",
+                ".wav" => "audio/wav",
+                ".flac" => "audio/flac",
+                _ => "video/mp4"
+            };
+
+            string dlName = Path.GetFileName(state.OutputPath);
+            return Results.File(state.OutputPath, contentType, dlName, enableRangeProcessing: true);
         });
 
         app.MapGet("/api/downloads-directory", () => Results.Ok(new { path = MediaHelper.GetDownloadsDirectory() }));
 
-        app.MapPost("/api/open-folder", () =>
+        app.MapPost("/api/open-folder", (HttpContext ctx) =>
         {
+            if (!StreamSecurityHelper.IsTrustedLocalOrigin(ctx.Request.Headers.Origin, ctx.Request.Host.Value))
+                return Results.Forbid();
+
             string downloadsFolder = MediaHelper.GetDownloadsDirectory();
             if (!Directory.Exists(downloadsFolder)) Directory.CreateDirectory(downloadsFolder);
             try
             {
-                Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{downloadsFolder}\"", UseShellExecute = true });
+                if (OperatingSystem.IsWindows())
+                {
+                    var psi = new ProcessStartInfo { FileName = "explorer.exe", UseShellExecute = false };
+                    psi.ArgumentList.Add(downloadsFolder);
+                    Process.Start(psi)?.Dispose();
+                }
             }
             catch { }
             return Results.Ok(new { success = true, path = downloadsFolder });
@@ -870,40 +954,183 @@ public static class DownloadEndpoints
         return app;
     }
 
-    private static async Task<bool> CheckIsDirectStreamAsync(HttpClient client, string url)
+    private static bool CanAccessTask(HttpContext ctx, string? ownerUserId)
     {
+        if (string.IsNullOrWhiteSpace(ownerUserId)) return true;
+        if (ctx.User.IsInRole("Admin")) return true;
+        string? callerId = ctx.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        return ctx.User.Identity?.IsAuthenticated == true &&
+               !string.IsNullOrEmpty(callerId) &&
+               string.Equals(ownerUserId, callerId, StringComparison.Ordinal);
+    }
+
+    private static void ApplyProgress(DownloadTaskState state, DownloadProgressReport p)
+    {
+        state.Percentage = Math.Max(state.Percentage, p.Percentage);
+        state.SpeedMBps = p.SpeedMBps;
+        state.PeakSpeedMBps = p.PeakSpeedMBps;
+        state.DownloadedSegments = p.DownloadedSegments;
+        state.TotalSegments = p.TotalSegments;
+        state.TotalBytesDownloaded = p.TotalBytesDownloaded;
+        state.EstimatedTotalBytes = p.EstimatedTotalBytes;
+        state.ElapsedSeconds = p.Elapsed.TotalSeconds;
+        state.EstimatedSecondsRemaining = p.EstimatedTimeRemaining.TotalSeconds;
+        state.ActiveThreads = p.ActiveThreads;
+        state.Status = p.Status;
+        DownloadTaskManager.NormalizeTelemetryNumbers(state);
+    }
+
+    private static void CleanupTempForRetry(string tempDirectory, string tempMergedFile)
+    {
+        try { if (File.Exists(tempMergedFile)) File.Delete(tempMergedFile); } catch { }
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-            var referers = StreamSecurityHelper.GetCandidateReferers(new Uri(url));
-            if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]))
-                req.Headers.TryAddWithoutValidation("Referer", referers[0]);
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-            if (resp.IsSuccessStatusCode)
+            if (Directory.Exists(tempDirectory))
             {
-                string cType = resp.Content.Headers.ContentType?.MediaType ?? "";
-                if (cType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) || cType.Contains("m3u", StringComparison.OrdinalIgnoreCase)) return false;
-                var bytes = await resp.Content.ReadAsByteArrayAsync(cts.Token);
-                if (bytes.Length > 7 && bytes[0] == '#' && bytes[1] == 'E' && bytes[2] == 'X' && bytes[3] == 'T') return false;
+                Directory.Delete(tempDirectory, true);
+                Directory.CreateDirectory(tempDirectory);
             }
         }
         catch { }
-        return true;
     }
 
-    private static async Task SafelyMoveFileAsync(string src, string dst)
+    private static async Task<(bool Success, string? LastErrorLine)> RunFfmpegWithTimeProgressAsync(
+        IReadOnlyList<string> args,
+        int durationSeconds,
+        DownloadTaskState state,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = MediaHelper.GetFfmpegPath(),
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        Process? proc = null;
+        try
+        {
+            proc = Process.Start(psi);
+            if (proc == null) return (false, "Failed to start FFmpeg.");
+
+            var stdoutDrain = proc.StandardOutput.ReadToEndAsync(ct);
+            string? lastErrLine = null;
+            var stderrTask = Task.Run(async () =>
+            {
+                try
+                {
+                    using var reader = proc.StandardError;
+                    string? errLine;
+                    while ((errLine = await reader.ReadLineAsync(ct)) != null)
+                    {
+                        lastErrLine = errLine;
+                        var tMatch = Regex.Match(errLine, @"time=(\d+):(\d+):(\d+\.\d+)");
+                        if (tMatch.Success)
+                        {
+                            double hours = double.Parse(tMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+                            double mins = double.Parse(tMatch.Groups[2].Value, CultureInfo.InvariantCulture);
+                            double secs = double.Parse(tMatch.Groups[3].Value, CultureInfo.InvariantCulture);
+                            double currentSeconds = hours * 3600 + mins * 60 + secs;
+
+                            double totalSeconds = durationSeconds > 0 ? durationSeconds : 7200;
+                            double pct = Math.Min(99.0, Math.Round((currentSeconds / totalSeconds) * 100.0, 1));
+                            state.Percentage = Math.Max(state.Percentage, pct);
+                            state.ElapsedSeconds = sw.Elapsed.TotalSeconds;
+                            state.Status = $"Downloading Stream ({state.Percentage}%)...";
+                            DownloadTaskManager.NormalizeTelemetryNumbers(state);
+                        }
+                    }
+                }
+                catch { }
+            }, ct);
+
+            await proc.WaitForExitAsync(ct);
+            proc.WaitForExit();
+            try { await Task.WhenAll(stdoutDrain, stderrTask); } catch { }
+
+            if (proc.ExitCode == 0)
+            {
+                state.Percentage = 100.0;
+                return (true, null);
+            }
+            return (false, lastErrLine);
+        }
+        catch (OperationCanceledException)
+        {
+            MediaHelper.SafeKillProcessTree(proc);
+            throw;
+        }
+        finally
+        {
+            proc?.Dispose();
+        }
+    }
+
+    private static async Task<bool> CheckIsDirectStreamAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+            var referers = StreamSecurityHelper.GetCandidateReferers(uri);
+            string? firstRef = referers.Count > 0 && !string.IsNullOrEmpty(referers[0]) ? referers[0] : null;
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            using var resp = await StreamSecurityHelper.SendPublicWithSafeRedirectsAsync(
+                client,
+                u =>
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Get, u);
+                    req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+                    if (firstRef != null) req.Headers.TryAddWithoutValidation("Referer", firstRef);
+                    return req;
+                },
+                uri,
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token);
+
+            if (!resp.IsSuccessStatusCode) return false;
+
+            string cType = resp.Content.Headers.ContentType?.MediaType ?? "";
+            if (cType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
+                cType.Contains("m3u", StringComparison.OrdinalIgnoreCase) ||
+                cType.Contains("html", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            byte[] buf = new byte[512];
+            int read = await stream.ReadAsync(buf.AsMemory(0, buf.Length), cts.Token);
+            if (read >= 7 && buf[0] == '#' && buf[1] == 'E' && buf[2] == 'X' && buf[3] == 'T')
+                return false;
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<string> SafelyMoveFileUniqueAsync(string src, string folder, string desiredFileName)
     {
         for (int i = 1; i <= 10; i++)
         {
+            string dst = MediaHelper.GetAvailableUniqueFilePath(folder, desiredFileName);
             try
             {
-                if (File.Exists(dst)) File.Delete(dst);
-                File.Move(src, dst, true);
-                return;
+                File.Move(src, dst, overwrite: false);
+                return dst;
+            }
+            catch (IOException) when (File.Exists(dst))
+            {
+                continue;
             }
             catch
             {
@@ -911,12 +1138,14 @@ public static class DownloadEndpoints
             }
         }
 
-        using (var inStream = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-        using (var outStream = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None))
+        string fallbackDst = MediaHelper.GetAvailableUniqueFilePath(folder, desiredFileName);
+        await using (var inStream = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        await using (var outStream = new FileStream(fallbackDst, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             await inStream.CopyToAsync(outStream);
         }
         try { File.Delete(src); } catch { }
+        return fallbackDst;
     }
 
     private static DownloadRecord BuildDownloadRecord(
@@ -955,7 +1184,7 @@ public static class DownloadEndpoints
             Status = status,
             ErrorMessage = errorMsg,
             CorruptionReason = errorMsg,
-            AppVersion = MediaValidator.CurrentAppVersion,
+            AppVersion = AppConstants.AppVersion,
             SystemVersion = MediaValidator.CurrentSystemVersion,
             RetryCount = retryCount
         };
@@ -971,15 +1200,14 @@ public static class DownloadEndpoints
             {
                 try
                 {
-                    using var cloudClient = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
                     var payload = new
                     {
                         taskId, title, thumbnailUrl = thumbUrl, fileName, originalUrl, platform, quality,
                         fileSize, downloadSpeedMBps = speed, peakSpeedMBps = peakSpeed, format, status = "Completed",
                         userEmail = effectiveEmail, userId, ipAddress = ip
                     };
-                    var content = new StringContent(System.Text.Json.JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json");
-                    var resp = await cloudClient.PostAsync("https://savezonix.onrender.com/api/admin/record-download", content);
+                    using var content = new StringContent(System.Text.Json.JsonSerializer.Serialize(payload), System.Text.Encoding.UTF8, "application/json");
+                    using var resp = await _cloudTelemetryClient.PostAsync("https://savezonix.onrender.com/api/admin/record-download", content);
                     if (resp.IsSuccessStatusCode) break;
                 }
                 catch { await Task.Delay(2000); }
