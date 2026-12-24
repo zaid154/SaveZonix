@@ -46,27 +46,37 @@ flowchart TD
 ```text
 SaveZonix/
 ├── build-installer.bat              # Builds app, bundles extension ZIP & compiles Inno Setup EXE
+├── sync-logo.bat                    # Syncs brand logo assets across desktop, web & extension
+├── branding/                        # Shared logo.png & sync-branding.ps1
 ├── README.md
 │
 ├── SaveZonix-App/                   # Desktop app (.NET 10 ASP.NET Core / Win-x64)
-│   ├── Controllers/                 # MVC controllers (Home, Account, Cinema, Playlist, Admin)
-│   ├── Core/                        # ParallelDownloader, YouTubeExtractor, MediaValidator, MediaHelper
+│   ├── Program.cs / Zonix.csproj    # ASP.NET Core host entry & project file
+│   ├── Controllers/                 # MVC controllers (Home, Account, Cinema, Playlist, Admin, Legal)
+│   ├── Core/                        # ParallelDownloader, YouTubeClientFactory, MediaValidator, MediaHelper, Engines/, Extractors/
 │   ├── Data/                        # SaveZonixDbContext (SQLite savezonix.db + QualityUpgradeCache)
 │   ├── Endpoints/                   # Minimal API slices (Auth, Download, Extension, MediaPower, System)
 │   ├── Extension/                   # Unpacked Chromium Extension (Manifest V3)
 │   ├── Extensions/                  # DI registration & security middleware extensions
+│   ├── Hubs/                        # SignalR download progress hub
 │   ├── Models/                      # Domain & API request/response models
 │   ├── Services/                    # YouTubePlaylistService, PlaylistQueueManager, SQLite history
+│   ├── ViewComponents/ & ViewModels/# MVC view components & view models
 │   ├── Views/                       # Razor views (Home, Playlist Studio, Downloads, Admin, Account)
 │   ├── wwwroot/                     # Desktop frontend scripts, CSS & synced SaveZonix-Extension.zip
+│   ├── deploy/                      # Dockerfile, docker-compose.yml & render.yaml
+│   ├── scripts/                     # Setup/utility batch scripts (e.g. setup-ffmpeg.bat)
 │   └── installer/                   # Inno Setup configuration (installer.iss)
 │
 ├── SaveZonixHost/                   # Windows native messaging host launcher
 ├── SaveZonix.Tests/                 # xUnit unit & integration test suite (.NET 10)
 │
-└── SaveZonix-Web/                   # Hosted web portal & API
+└── SaveZonix-Web/                   # Hosted web portal, Electron wrapper & API
     ├── client/                      # React + Vite frontend (includes synced public/SaveZonix-Extension.zip)
-    └── server/                      # Node.js + Express backend (MediaResolver, FFmpegService, quotas)
+    ├── desktop/                     # Electron desktop wrapper & assets
+    ├── docs/                        # Security & release audit checklists
+    ├── scripts/                     # Extension packaging & PII cleanup scripts
+    └── server/                      # Node.js + Express backend (MediaResolver, FFmpegService, quotas, Prisma)
 ```
 
 ---
