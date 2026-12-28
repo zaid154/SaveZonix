@@ -303,12 +303,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch { }
     }
 
+    function triggerCookieVaultSync(baseUrl) {
+        return new Promise((resolve) => {
+            try {
+                chrome.runtime.sendMessage({ action: 'syncCookiesToVault', baseUrl }, () => {
+                    if (chrome.runtime.lastError) { }
+                    resolve();
+                });
+            } catch {
+                resolve();
+            }
+        });
+    }
+
     async function ensureDesktopBackendRunning(onProgress) {
         if (onProgress) onProgress('Checking desktop app...');
 
         // 1. Fast check if already running
         const activeUrl = await checkEngineHealth();
         if (activeUrl) {
+            await triggerCookieVaultSync(activeUrl);
             return activeUrl;
         }
 
@@ -338,6 +352,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 backendBaseUrl = `http://127.0.0.1:${hit.port}`;
                 chrome.storage.local.set({ savezonix_backend_url: backendBaseUrl, savezonix_backend_port: hit.port });
                 updateEngineUI(true, hit.port, hit.data?.version || '2.5.4');
+                await triggerCookieVaultSync(backendBaseUrl);
                 if (onProgress) onProgress('Connected.');
                 return backendBaseUrl;
             }
