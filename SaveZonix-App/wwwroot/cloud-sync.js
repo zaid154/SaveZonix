@@ -605,19 +605,22 @@
         const modal = document.createElement('div');
         modal.id = 'cloudAuthModal';
         modal.style.cssText = 'display: none; position: fixed; inset: 0; background: rgba(3, 7, 18, 0.88); z-index: 99999; align-items: center; justify-content: center; backdrop-filter: blur(10px); padding: 20px; box-sizing: border-box;';
+        const eyeSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
         modal.innerHTML = `
-            <div style="max-width: 440px; width: 100%; background: #0a0f1d; border: 1px solid #1e293b; border-radius: 18px; padding: 30px 26px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.85); position: relative; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; box-sizing: border-box;">
-                <button id="btnCloudAuthClose" aria-label="Close" style="position: absolute; top: 16px; right: 16px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 14px; cursor: pointer; transition: all 0.2s ease;">✕</button>
+            <div style="max-width: 440px; width: 100%; background: #0a0f1d; border: 1px solid #1e293b; border-radius: 18px; padding: 26px 26px 28px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.85); position: relative; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; box-sizing: border-box;">
+                <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px;">
+                    <div>
+                        <h2 id="cloudAuthTitle" style="color: #f8fafc; font-size: 20px; font-weight: 800; margin: 0 0 5px 0;">Sign In to SaveZonix</h2>
+                        <p id="cloudAuthSubtitle" style="color: #94a3b8; font-size: 13px; line-height: 1.45; margin: 0;">Access your profile, sync downloads, and enjoy VIP speeds.</p>
+                    </div>
+                    <button id="btnCloudAuthClose" aria-label="Close" style="flex-shrink: 0; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 14px; cursor: pointer; transition: all 0.2s ease;">✕</button>
+                </div>
 
                 <!-- Status Message -->
-                <div id="cloudAuthMessage" role="alert" style="display: none; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 14px; line-height: 1.4;"></div>
+                <div id="cloudAuthMessage" role="alert" style="display: none; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 14px; line-height: 1.45;"></div>
 
                 <!-- VIEW 0: GUEST LIMIT REACHED -->
                 <div id="viewLimitReached" style="display: none; text-align: center;">
-                    
-                    <h2 style="color: #f8fafc; font-size: 21px; font-weight: 800; margin: 0 0 6px 0;">Guest Limit Reached</h2>
-                    <p style="color: #94a3b8; font-size: 13.5px; line-height: 1.5; margin: 0 0 18px 0;">You have completed your free guest downloads today.<br>Sign in with your account or register to unlock more downloads!
-                    </p>
 
                     <div style="background: #030712; border: 1px solid #1e293b; border-radius: 12px; padding: 14px; margin-bottom: 20px; display: flex; justify-content: space-around; align-items: center;">
                         <div>
@@ -651,10 +654,6 @@
 
                 <!-- VIEW 1: SIGN IN -->
                 <div id="viewSignIn" style="display: none;">
-                    <h2 style="color: #f8fafc; font-size: 20px; font-weight: 800; margin: 0 0 6px 0;">Sign In to SaveZonix</h2>
-                    <p style="color: #94a3b8; font-size: 13px; margin: 0 0 16px 0;">Access your profile, sync downloads, and enjoy VIP speeds.
-                    </p>
-                    
                     <form id="formSignIn" style="display: flex; flex-direction: column; gap: 14px;">
                         <div>
                             <label style="display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">Email Address</label>
@@ -665,7 +664,10 @@
                                 <label style="font-size: 12px; font-weight: 700; color: #cbd5e1;">Password</label>
                                 <a href="#" id="linkForgotPassword" style="font-size: 11.5px; color: #38bdf8; text-decoration: none;">Forgot password?</a>
                             </div>
-                            <input type="password" id="inputSignInPassword" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="••••••••" required />
+                            <div style="position: relative;">
+                                <input type="password" id="inputSignInPassword" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 40px 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="••••••••" required />
+                                <button type="button" class="sz-pw-toggle" data-target="inputSignInPassword" aria-label="Show password" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #64748b; cursor: pointer; display: flex; align-items: center; padding: 4px;">${eyeSvg}</button>
+                            </div>
                         </div>
                         <button type="submit" id="btnSubmitSignIn" style="box-sizing: border-box; width: 100%; margin-top: 6px; padding: 12px; background: linear-gradient(135deg, #0284c7, #0ea5e9); color: #fff; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer;">Sign In</button>
                     </form>
@@ -679,10 +681,6 @@
 
                 <!-- VIEW 2: REGISTER -->
                 <div id="viewRegister" style="display: none;">
-                    <h2 style="color: #f8fafc; font-size: 20px; font-weight: 800; margin: 0 0 6px 0;">Create Free Account</h2>
-                    <p style="color: #94a3b8; font-size: 13px; margin: 0 0 16px 0;">Sign up with your details to get started.
-                    </p>
-
                     <form id="formRegister" style="display: flex; flex-direction: column; gap: 14px;">
                         <div>
                             <label style="display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">Full Name</label>
@@ -694,7 +692,10 @@
                         </div>
                         <div>
                             <label style="display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">Choose Password</label>
-                            <input type="password" id="inputRegisterPassword" minlength="6" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="At least 6 characters" required />
+                            <div style="position: relative;">
+                                <input type="password" id="inputRegisterPassword" minlength="6" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 40px 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="At least 6 characters" required />
+                                <button type="button" class="sz-pw-toggle" data-target="inputRegisterPassword" aria-label="Show password" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #64748b; cursor: pointer; display: flex; align-items: center; padding: 4px;">${eyeSvg}</button>
+                            </div>
                         </div>
                         <button type="submit" id="btnSubmitRegister" style="box-sizing: border-box; width: 100%; margin-top: 6px; padding: 12px; background: linear-gradient(135deg, #0284c7, #0ea5e9); color: #fff; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer;">Create Free Account</button>
                     </form>
@@ -708,9 +709,7 @@
 
                 <!-- VIEW 3: OTP VERIFICATION -->
                 <div id="viewOtp" style="display: none; text-align: center;">
-                    
-                    <h2 style="color: #f8fafc; font-size: 20px; font-weight: 800; margin: 0 0 6px 0;">Enter 6-Digit Code</h2>
-                    <p id="txtOtpNotice" style="color: #94a3b8; font-size: 13px; margin: 0 0 20px 0;">We sent a verification code to your email.</p>
+                    <p id="txtOtpNotice" style="color: #94a3b8; font-size: 13px; margin: 0 0 18px 0;">We sent a verification code to your email.</p>
 
                     <form id="formOtp" style="display: flex; flex-direction: column; gap: 18px;">
                         <input type="text" id="inputOtpCode" maxlength="6" pattern="[0-9]{6}" style="box-sizing: border-box; width: 220px; margin: 0 auto; text-align: center; font-size: 28px; font-weight: 900; letter-spacing: 8px; padding: 12px; background: #030712; border: 2px solid #38bdf8; border-radius: 12px; color: #38bdf8; font-family: monospace;" placeholder="------" required />
@@ -730,9 +729,6 @@
 
                 <!-- VIEW 4: FORGOT PASSWORD -->
                 <div id="viewForgotPassword" style="display: none;">
-                    <h2 style="color: #f8fafc; font-size: 20px; font-weight: 800; margin: 0 0 6px 0;">Reset Password</h2>
-                    <p style="color: #94a3b8; font-size: 13px; margin: 0 0 20px 0;">Enter your registered email to receive a reset code.</p>
-
                     <form id="formForgotStep1" style="display: flex; flex-direction: column; gap: 14px;">
                         <div>
                             <label style="display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">Registered Email</label>
@@ -748,7 +744,10 @@
                         </div>
                         <div>
                             <label style="display: block; font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 6px;">New Password</label>
-                            <input type="password" id="inputForgotNewPassword" minlength="6" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="At least 6 characters" required />
+                            <div style="position: relative;">
+                                <input type="password" id="inputForgotNewPassword" minlength="6" style="box-sizing: border-box; width: 100%; display: block; padding: 11px 40px 11px 14px; background: #030712; border: 1px solid #334155; border-radius: 8px; color: #fff; font-size: 13.5px;" placeholder="At least 6 characters" required />
+                                <button type="button" class="sz-pw-toggle" data-target="inputForgotNewPassword" aria-label="Show password" style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: #64748b; cursor: pointer; display: flex; align-items: center; padding: 4px;">${eyeSvg}</button>
+                            </div>
                         </div>
                         <button type="submit" id="btnSubmitResetPassword" style="box-sizing: border-box; width: 100%; padding: 12px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer;">Save New Password &amp; Sign In</button>
                     </form>
@@ -763,6 +762,16 @@
 
         // Wire Event Listeners
         document.getElementById('btnCloudAuthClose')?.addEventListener('click', closeAuthModal);
+        modal.querySelectorAll('.sz-pw-toggle').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const target = document.getElementById(btn.getAttribute('data-target'));
+                if (!target) return;
+                const isHidden = target.type === 'password';
+                target.type = isHidden ? 'text' : 'password';
+                btn.style.color = isHidden ? '#38bdf8' : '#64748b';
+                btn.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+            });
+        });
         document.getElementById('linkGoToRegister')?.addEventListener('click', (e) => { e.preventDefault(); switchAuthView('register'); });
         document.getElementById('linkGoToSignIn')?.addEventListener('click', (e) => { e.preventDefault(); switchAuthView('signIn'); });
         document.getElementById('linkQuickSignIn')?.addEventListener('click', (e) => { e.preventDefault(); switchAuthView('signIn'); });
@@ -998,6 +1007,18 @@
 
     function switchAuthView(viewName) {
         showAuthMessage('');
+        const headerMeta = {
+            limitReached: { title: 'Guest Limit Reached', subtitle: 'You have completed your free guest downloads today. Sign in or register to continue.' },
+            signIn: { title: 'Welcome Back', subtitle: 'Login to access your VIP status and sync download stats.' },
+            register: { title: 'Create Free Account', subtitle: 'Sign up with your details to get started.' },
+            otp: { title: 'Enter 6-Digit Code', subtitle: 'Verify your email address to activate your account.' },
+            forgot: { title: 'Reset Password', subtitle: 'Enter your registered email to receive a reset code.' }
+        };
+        const titleEl = document.getElementById('cloudAuthTitle');
+        const subEl = document.getElementById('cloudAuthSubtitle');
+        if (titleEl && headerMeta[viewName]) titleEl.textContent = headerMeta[viewName].title;
+        if (subEl && headerMeta[viewName]) subEl.textContent = headerMeta[viewName].subtitle;
+
         const views = {
             limitReached: document.getElementById('viewLimitReached'),
             signIn: document.getElementById('viewSignIn'),
