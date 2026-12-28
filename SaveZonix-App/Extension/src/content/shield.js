@@ -902,9 +902,10 @@
             ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
             ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
             ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+            ytd-engagement-panel-section-list-renderer:has(ytd-ads-engagement-panel-content-renderer),
+            ytd-ads-engagement-panel-content-renderer,
             #masthead-ad,
             #player-ads,
-            #panels:has(ytd-ads-engagement-panel-content-renderer),
             /* YouTube Interruption Toasts & Anti-Adblock Banners */
             yt-notification-action-renderer,
             tp-yt-paper-toast,
