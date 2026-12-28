@@ -1035,8 +1035,15 @@ async function checkExtensionAutoSync() {
         const stored = await chrome.storage.local.get([
             'savezonix_backend_url',
             'sz_last_reloaded_version',
-            'sz_last_ext_fingerprint'
+            'sz_last_ext_fingerprint',
+            'sz_last_reload_ts'
         ]);
+
+        const now = Date.now();
+        if (stored?.sz_last_reload_ts && (now - stored.sz_last_reload_ts < 60 * 1000)) {
+            return; // Never reload more than once per 60 seconds
+        }
+
         const localBase = String(stored?.savezonix_backend_url || 'http://127.0.0.1:50550').replace('://localhost:', '://127.0.0.1:');
 
         // 1. Check local desktop app (updated silently by SilentUpdateManager or folder sync)
@@ -1053,6 +1060,7 @@ async function checkExtensionAutoSync() {
 
                 if (diskFp && !prevFp) {
                     await chrome.storage.local.set({ sz_last_ext_fingerprint: diskFp });
+                    if (!versionNewer) return;
                 }
 
                 if (versionNewer || folderChanged) {
@@ -1062,7 +1070,8 @@ async function checkExtensionAutoSync() {
                     }
                     await chrome.storage.local.set({
                         sz_last_reloaded_version: diskVer || currentVer,
-                        sz_last_ext_fingerprint: diskFp || prevFp
+                        sz_last_ext_fingerprint: diskFp || prevFp,
+                        sz_last_reload_ts: now
                     });
                     chrome.runtime.reload();
                     return;
