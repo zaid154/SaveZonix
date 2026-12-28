@@ -1871,7 +1871,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         {
             try
             {
-                return await _youtubeClient.Videos.Streams.GetManifestAsync(videoId, ct);
+                return await YouTubeClientFactory.GetManifestWithIosFallbackAsync(_youtubeClient, videoId, ct);
             }
             catch (Exception ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
             {
@@ -1879,6 +1879,6 @@ public class PlaylistQueueManager : IPlaylistQueueManager
                 await Task.Delay(TimeSpan.FromSeconds(attempt * 1.5), ct);
             }
         }
-        return await _youtubeClient.Videos.Streams.GetManifestAsync(videoId, ct);
+        return await YouTubeClientFactory.GetManifestWithIosFallbackAsync(_youtubeClient, videoId, ct);
     }
 }

@@ -6,6 +6,7 @@ using YoutubeExplode.Common;
 using YoutubeExplode.Exceptions;
 using YoutubeExplode.Playlists;
 using YoutubeExplode.Videos.Streams;
+using Zonix.Core;
 
 namespace SaveZonix.Services;
 
@@ -427,7 +428,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
         var resolutions = new List<string>();
         try
         {
-            var manifest = await _youtubeClient.Videos.Streams.GetManifestAsync(videoId, cancellationToken);
+            var manifest = await YouTubeClientFactory.GetManifestWithIosFallbackAsync(_youtubeClient, videoId, cancellationToken);
             var videoStreams = manifest.GetVideoStreams()
                 .OrderByDescending(s => s.VideoQuality.MaxHeight)
                 .ThenByDescending(s => s.Bitrate)
@@ -601,7 +602,7 @@ public class YouTubePlaylistService : IYouTubePlaylistService
                 {
                     try
                     {
-                        var origManifest = await _youtubeClient.Videos.Streams.GetManifestAsync(vid, cancellationToken);
+                        var origManifest = await YouTubeClientFactory.GetManifestWithIosFallbackAsync(_youtubeClient, vid, cancellationToken);
                         origMaxH = origManifest.GetVideoStreams()
                             .Select(s => s.VideoQuality.MaxHeight)
                             .DefaultIfEmpty(0)

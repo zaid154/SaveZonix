@@ -367,7 +367,7 @@ public static class DownloadEndpoints
                         {
                             var ytUpgradeClient = YouTubeClientFactory.SharedClient;
                             int? requestedH = YouTubeExtractor.ParseRequestedVideoHeight(req.Quality);
-                            preloadedYtManifest = await ytUpgradeClient.Videos.Streams.GetManifestAsync(ytVideoIdForSubs, cts.Token);
+                            preloadedYtManifest = await YouTubeClientFactory.GetManifestWithIosFallbackAsync(ytUpgradeClient, ytVideoIdForSubs, cts.Token);
                             originalMaxHBeforeUpgrade = preloadedYtManifest.GetVideoStreams()
                                 .Select(s => s.VideoQuality.MaxHeight)
                                 .DefaultIfEmpty(0)
@@ -542,7 +542,7 @@ public static class DownloadEndpoints
                                     : (ytMatch.Success ? ytMatch.Groups[1].Value : effectiveStreamUrl.Trim());
 
                                 var ytClient = YouTubeClientFactory.SharedClient;
-                                var manifest = preloadedYtManifest ?? await ytClient.Videos.Streams.GetManifestAsync(videoId, cts.Token);
+                                var manifest = preloadedYtManifest ?? await YouTubeClientFactory.GetManifestWithIosFallbackAsync(ytClient, videoId, cts.Token);
 
                                 bool isAudioRequest = targetExt is ".mp3" or ".m4a" || string.Equals(reqFmt, "MP3", StringComparison.OrdinalIgnoreCase);
                                 if (isAudioRequest)
