@@ -35,7 +35,7 @@
         // Broadcast metadata only from top frame without modifying page objects
         if (isTopFrame && metadata && metadata.title && metadata.title !== 'Video') {
             try {
-                chrome.runtime.sendMessage({
+                const p1 = chrome.runtime.sendMessage({
                     action: 'updateTabTitle',
                     title: metadata.title,
                     metadata: { ...metadata, platform: siteName },
@@ -44,6 +44,7 @@
                     hostname: window.location.hostname,
                     site: siteName
                 });
+                if (p1 && typeof p1.catch === 'function') p1.catch(() => { });
             } catch { }
         }
 
@@ -51,7 +52,7 @@
         streams.forEach(stream => {
             if (stream.url && stream.url.startsWith('http')) {
                 try {
-                    chrome.runtime.sendMessage({
+                    const p2 = chrome.runtime.sendMessage({
                         action: 'videoDetected',
                         video: {
                             url: stream.url,
@@ -78,6 +79,7 @@
                             downloadNotice: stream.downloadNotice || ''
                         }
                     });
+                    if (p2 && typeof p2.catch === 'function') p2.catch(() => { });
                 } catch { }
             }
         });

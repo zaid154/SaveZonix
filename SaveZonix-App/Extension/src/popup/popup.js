@@ -96,6 +96,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             chrome.runtime.sendMessage({ action: 'getShieldStats', tabId: activeTabId }, (res) => {
+                if (chrome.runtime.lastError) return;
                 if (res) {
                     const isSiteWhitelisted = Array.isArray(res.whitelist) && currentTabHostname && res.whitelist.includes(currentTabHostname);
                     updateShieldUIState(res.enabled, res.blockedCount || 0, isSiteWhitelisted);
@@ -106,6 +107,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 toggleShieldSwitch.addEventListener('change', (e) => {
                     const isEnabled = e.target.checked;
                     chrome.runtime.sendMessage({ action: 'toggleShield', enabled: isEnabled }, (res) => {
+                        if (chrome.runtime.lastError) return;
                         updateShieldUIState(isEnabled, res?.blockedCount || 0);
                     });
                 });
@@ -115,6 +117,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 shieldWhitelistBtn.addEventListener('click', () => {
                     if (!currentTabHostname) return;
                     chrome.runtime.sendMessage({ action: 'toggleWhitelistSite', hostname: currentTabHostname }, (res) => {
+                        if (chrome.runtime.lastError) return;
                         const isWhitelisted = Boolean(res?.isWhitelisted);
                         updateShieldUIState(toggleShieldSwitch ? toggleShieldSwitch.checked : true, 0, isWhitelisted);
                         // Reload tab to immediately apply or disable shield

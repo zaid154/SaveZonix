@@ -978,21 +978,38 @@ function compareSemver(a, b) {
 async function checkExtensionAutoSync() {
     try {
         const currentVer = chrome.runtime.getManifest()?.version || '2.5.4';
-        const stored = await chrome.storage.local.get(['savezonix_backend_url', 'sz_last_reloaded_version']);
+        const stored = await chrome.storage.local.get([
+            'savezonix_backend_url',
+            'sz_last_reloaded_version',
+            'sz_last_ext_fingerprint'
+        ]);
         const localBase = String(stored?.savezonix_backend_url || 'http://127.0.0.1:50550').replace('://localhost:', '://127.0.0.1:');
 
-        // 1. Check local desktop app (updated silently by SilentUpdateManager)
+        // 1. Check local desktop app (updated silently by SilentUpdateManager or folder sync)
         try {
-            const res = await fetch(`${localBase}/api/extension/version`, { signal: AbortSignal.timeout(1500) });
+            const res = await fetch(`${localBase}/api/extension/info`, { signal: AbortSignal.timeout(1500) });
             if (res.ok) {
                 const data = await res.json();
                 const diskVer = String(data?.version || '').trim();
-                if (diskVer && compareSemver(diskVer, currentVer) > 0 && stored?.sz_last_reloaded_version !== diskVer) {
+                const diskFp = String(data?.fingerprint || '').trim();
+                const prevFp = String(stored?.sz_last_ext_fingerprint || '').trim();
+
+                const versionNewer = Boolean(diskVer && compareSemver(diskVer, currentVer) > 0 && stored?.sz_last_reloaded_version !== diskVer);
+                const folderChanged = Boolean(diskFp && prevFp && diskFp !== prevFp);
+
+                if (diskFp && !prevFp) {
+                    await chrome.storage.local.set({ sz_last_ext_fingerprint: diskFp });
+                }
+
+                if (versionNewer || folderChanged) {
                     const activeDownloads = await chrome.downloads.search({ state: 'in_progress' }).catch(() => []);
                     if (Array.isArray(activeDownloads) && activeDownloads.length > 0) {
                         return;
                     }
-                    await chrome.storage.local.set({ sz_last_reloaded_version: diskVer });
+                    await chrome.storage.local.set({
+                        sz_last_reloaded_version: diskVer || currentVer,
+                        sz_last_ext_fingerprint: diskFp || prevFp
+                    });
                     chrome.runtime.reload();
                     return;
                 }
@@ -1022,7 +1039,7 @@ async function checkExtensionAutoSync() {
 }
 
 if (typeof chrome !== 'undefined' && chrome.alarms) {
-    chrome.alarms.create('sz_ext_version_check', { periodInMinutes: 30 });
+    chrome.alarms.create('sz_ext_version_check', { periodInMinutes: 1 });
     chrome.alarms.onAlarm.addListener((alarm) => {
         if (alarm && alarm.name === 'sz_ext_version_check') {
             checkExtensionAutoSync();

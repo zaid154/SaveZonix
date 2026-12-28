@@ -305,17 +305,45 @@ public static class ExtensionEndpoints
 
             string? hostExe = FindSaveZonixHostExecutable();
             var (hostConfigured, originCount) = ReadNativeHostStatus();
+            string fingerprint = ComputeExtensionFingerprint(extensionPath);
 
             return Results.Ok(new
             {
                 success = true,
                 version = extVersion,
+                fingerprint,
                 extensionPath = extensionPath ?? defaultInstallDir,
                 exists,
                 defaultInstalledPath = defaultInstallDir,
                 nativeHostAvailable = !string.IsNullOrEmpty(hostExe),
                 nativeHostConfigured = hostConfigured,
                 registeredOrigins = originCount
+            });
+        });
+
+        app.MapGet("/api/extension/version", () =>
+        {
+            string? extensionPath = MediaHelper.GetExtensionDirectory();
+            string extVersion = AppConstants.AppVersion;
+            if (!string.IsNullOrEmpty(extensionPath) && Directory.Exists(extensionPath))
+            {
+                try
+                {
+                    string manifestJsonPath = Path.Combine(extensionPath, "manifest.json");
+                    if (File.Exists(manifestJsonPath))
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(manifestJsonPath));
+                        if (doc.RootElement.TryGetProperty("version", out var vEl) && !string.IsNullOrWhiteSpace(vEl.GetString()))
+                            extVersion = vEl.GetString()!;
+                    }
+                }
+                catch { }
+            }
+            return Results.Ok(new
+            {
+                success = true,
+                version = extVersion,
+                fingerprint = ComputeExtensionFingerprint(extensionPath)
             });
         });
 
@@ -387,6 +415,28 @@ public static class ExtensionEndpoints
         });
 
         return app;
+    }
+
+    private static string ComputeExtensionFingerprint(string? extensionPath)
+    {
+        if (string.IsNullOrEmpty(extensionPath) || !Directory.Exists(extensionPath))
+            return string.Empty;
+        try
+        {
+            int count = 0;
+            long maxTicks = 0;
+            foreach (var file in Directory.EnumerateFiles(extensionPath, "*", SearchOption.AllDirectories))
+            {
+                count++;
+                long ticks = File.GetLastWriteTimeUtc(file).Ticks;
+                if (ticks > maxTicks) maxTicks = ticks;
+            }
+            return $"{count}:{maxTicks}";
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     private static string? FindSaveZonixHostExecutable()
