@@ -956,9 +956,63 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
             });
         });
         return true;
+    } else if (req.action === 'syncCookiesToVault') {
+        syncBrowserCookiesToVault(req.baseUrl || '').then((ok) => sendResponse({ success: ok })).catch(() => sendResponse({ success: false }));
+        return true;
     }
     return false;
 });
+
+async function syncBrowserCookiesToVault(explicitBaseUrl = '') {
+    try {
+        if (typeof chrome === 'undefined' || !chrome.cookies || !chrome.cookies.getAll) return false;
+        const [ytCookies, googleCookies, igCookies] = await Promise.all([
+            chrome.cookies.getAll({ domain: 'youtube.com' }).catch(() => []),
+            chrome.cookies.getAll({ domain: 'google.com' }).catch(() => []),
+            chrome.cookies.getAll({ domain: 'instagram.com' }).catch(() => [])
+        ]);
+
+        const merged = [...ytCookies, ...googleCookies, ...igCookies]
+            .filter(c => c && c.name && c.domain)
+            .map(c => ({
+                domain: c.domain,
+                name: c.name,
+                value: c.value || '',
+                path: c.path || '/',
+                secure: Boolean(c.secure),
+                expirationDate: c.expirationDate || 0
+            }));
+
+        if (merged.length === 0) return false;
+
+        const payload = JSON.stringify(merged);
+        const stored = await chrome.storage.local.get(['sz_last_cookie_sync_len', 'sz_last_cookie_sync_ts']);
+        const now = Date.now();
+        if (stored?.sz_last_cookie_sync_len === payload.length && stored?.sz_last_cookie_sync_ts && (now - stored.sz_last_cookie_sync_ts < 5 * 60 * 1000)) {
+            return true;
+        }
+
+        const baseUrl = explicitBaseUrl
+            ? String(explicitBaseUrl).replace('://localhost:', '://127.0.0.1:')
+            : await findBackendBaseUrl();
+
+        const res = await fetch(`${baseUrl}/api/cookies/import`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: payload }),
+            signal: AbortSignal.timeout(2500)
+        });
+
+        if (res.ok) {
+            await chrome.storage.local.set({
+                sz_last_cookie_sync_len: payload.length,
+                sz_last_cookie_sync_ts: now
+            });
+            return true;
+        }
+    } catch { }
+    return false;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Extension Auto-Sync & Version Watcher
@@ -1043,10 +1097,13 @@ if (typeof chrome !== 'undefined' && chrome.alarms) {
     chrome.alarms.onAlarm.addListener((alarm) => {
         if (alarm && alarm.name === 'sz_ext_version_check') {
             checkExtensionAutoSync();
+syncBrowserCookiesToVault();
         }
     });
 }
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
-    chrome.runtime.onStartup.addListener(() => { checkExtensionAutoSync(); });
+    chrome.runtime.onStartup.addListener(() => { checkExtensionAutoSync();
+syncBrowserCookiesToVault(); });
 }
 checkExtensionAutoSync();
+syncBrowserCookiesToVault();

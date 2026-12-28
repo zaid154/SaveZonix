@@ -1437,6 +1437,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const readyBase = await ensureDesktopBackendRunning((msg) => {
                         dlSpan.textContent = msg;
                     });
+                    await new Promise(r => { try { chrome.runtime.sendMessage({ action: 'syncCookiesToVault', baseUrl: readyBase }, () => { if (chrome.runtime.lastError) {} r(); }); } catch { r(); } });
                     dlSpan.textContent = 'Download started.';
                     chrome.tabs.create({
                         url: `${readyBase}/?url=${encodeURIComponent(singleUrl)}&quality=${encodeURIComponent(chosenQuality)}&autoDownload=1`
