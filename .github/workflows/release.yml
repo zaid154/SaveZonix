@@ -1,0 +1,137 @@
+name: SaveZonix Release & Auto-Update Sync
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'SaveZonix-App/Core/AppConstants.cs'
+      - 'SaveZonix-App/Extension/manifest.json'
+      - 'SaveZonix-App/installer/installer.iss'
+      - 'SaveZonix-App/**/*.cs'
+      - 'SaveZonix-App/Extension/**'
+      - 'SaveZonixHost/**/*.cs'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+
+      - name: Read Version Metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $appCs = Get-Content "SaveZonix-App/Core/AppConstants.cs" -Raw
+          if ($appCs -match 'AppVersion\s*=\s*"([^"]+)"') {
+            $appVer = $Matches[1].Trim()
+          } else {
+            throw "Could not parse AppVersion from AppConstants.cs"
+          }
+
+          $manifest = Get-Content "SaveZonix-App/Extension/manifest.json" -Raw | ConvertFrom-Json
+          $extVer = $manifest.version.Trim()
+
+          "app_version=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ext_version=$extVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Installer & Extension Package
+        shell: cmd
+        run: call build-installer.bat --no-pause
+
+      - name: Prepare Release Artifacts & SHA-256 Checksums
+        id: artifacts
+        shell: pwsh
+        run: |
+          $appVer = "${{ steps.meta.outputs.app_version }}"
+          $extVer = "${{ steps.meta.outputs.ext_version }}"
+          $outDir = "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $setupSrc = Get-ChildItem -Path "SaveZonix-App/installer" -Filter "SaveZonix-Setup*.exe" | Select-Object -First 1
+          if (-not $setupSrc) { throw "Setup EXE not found!" }
+
+          $setupName = "SaveZonix-Setup-v$appVer.exe"
+          $setupDest = Join-Path $outDir $setupName
+          Copy-Item $setupSrc.FullName $setupDest -Force
+
+          $extZipSrc = "SaveZonix-App/wwwroot/SaveZonix-Extension.zip"
+          $extDest = Join-Path $outDir "SaveZonix-Extension.zip"
+          Copy-Item $extZipSrc $extDest -Force
+
+          $appHash = (Get-FileHash $setupDest -Algorithm SHA256).Hash.ToLower()
+          $extHash = (Get-FileHash $extDest -Algorithm SHA256).Hash.ToLower()
+
+          "$appHash  $setupName" | Out-File -FilePath (Join-Path $outDir "SHA256SUMS.txt") -Encoding utf8
+          "$extHash  SaveZonix-Extension.zip" | Out-File -FilePath (Join-Path $outDir "SHA256SUMS.txt") -Append -Encoding utf8
+
+          $appDownloadUrl = "https://github.com/${{ github.repository }}/releases/download/v$appVer/$setupName"
+          $extDownloadUrl = "https://github.com/${{ github.repository }}/releases/download/v$appVer/SaveZonix-Extension.zip"
+
+          $versionJson = @{
+            latestAppVersion = $appVer
+            appDownloadUrl = $appDownloadUrl
+            appSha256 = $appHash
+            extensionVersion = $extVer
+            extensionDownloadUrl = $extDownloadUrl
+            extensionSha256 = $extHash
+            releasedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+          } | ConvertTo-Json -Depth 4
+          $versionJson | Out-File -FilePath (Join-Path $outDir "version.json") -Encoding utf8
+
+          "app_url=$appDownloadUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "app_sha=$appHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ext_url=$extDownloadUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "ext_sha=$extHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: SaveZonix v${{ steps.meta.outputs.app_version }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/SaveZonix-Setup-v${{ steps.meta.outputs.app_version }}.exe
+            release-artifacts/SaveZonix-Extension.zip
+            release-artifacts/SHA256SUMS.txt
+            release-artifacts/version.json
+
+      - name: Sync Release Metadata to Cloud API
+        if: env.RELEASE_SYNC_TOKEN != ''
+        env:
+          RELEASE_SYNC_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+        shell: pwsh
+        run: |
+          $body = @{
+            latestAppVersion = "${{ steps.meta.outputs.app_version }}"
+            appDownloadUrl = "${{ steps.artifacts.outputs.app_url }}"
+            appSha256 = "${{ steps.artifacts.outputs.app_sha }}"
+            extensionVersion = "${{ steps.meta.outputs.ext_version }}"
+            extensionDownloadUrl = "${{ steps.artifacts.outputs.ext_url }}"
+            extensionSha256 = "${{ steps.artifacts.outputs.ext_sha }}"
+          } | ConvertTo-Json
+
+          Invoke-RestMethod -Uri "https://savezonix.onrender.com/api/app-config/sync-release" `
+            -Method Post `
+            -Headers @{ "x-release-sync-token" = $env:RELEASE_SYNC_TOKEN } `
+            -ContentType "application/json" `
+            -Body $body

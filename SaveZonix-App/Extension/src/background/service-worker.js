@@ -492,7 +492,7 @@ async function resolveActiveBackendBaseUrl() {
         try {
             const ctrl = new AbortController();
             const timer = setTimeout(() => ctrl.abort(), 250);
-            const r = await fetch(`http://localhost:${port}/api/system/health`, { signal: ctrl.signal });
+            const r = await fetch(`http://127.0.0.1:${port}/api/system/health`, { signal: ctrl.signal });
             clearTimeout(timer);
             return r.ok ? port : 0;
         } catch {
@@ -501,11 +501,11 @@ async function resolveActiveBackendBaseUrl() {
     }));
     const activePort = results.find(p => p > 0);
     if (activePort) {
-        const base = `http://localhost:${activePort}`;
+        const base = `http://127.0.0.1:${activePort}`;
         chrome.storage.local.set({ savezonix_backend_url: base, savezonix_backend_port: activePort }).catch(() => { });
         return base;
     }
-    return 'http://localhost:50550';
+    return 'http://127.0.0.1:50550';
 }
 
 async function addDetectedVideo(tabId, videoData) {
@@ -959,3 +959,77 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     }
     return false;
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Extension Auto-Sync & Version Watcher
+// Automatically reloads unpacked {app}\Extension when Desktop SilentUpdater
+// installs a newer version on disk, and records cloud extension updates.
+// ─────────────────────────────────────────────────────────────────────────────
+function compareSemver(a, b) {
+    const pa = String(a || '0.0.0').split('.').map(n => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').split('.').map(n => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+}
+
+async function checkExtensionAutoSync() {
+    try {
+        const currentVer = chrome.runtime.getManifest()?.version || '2.5.4';
+        const stored = await chrome.storage.local.get(['savezonix_backend_url', 'sz_last_reloaded_version']);
+        const localBase = String(stored?.savezonix_backend_url || 'http://127.0.0.1:50550').replace('://localhost:', '://127.0.0.1:');
+
+        // 1. Check local desktop app (updated silently by SilentUpdateManager)
+        try {
+            const res = await fetch(`${localBase}/api/extension/version`, { signal: AbortSignal.timeout(1500) });
+            if (res.ok) {
+                const data = await res.json();
+                const diskVer = String(data?.version || '').trim();
+                if (diskVer && compareSemver(diskVer, currentVer) > 0 && stored?.sz_last_reloaded_version !== diskVer) {
+                    const activeDownloads = await chrome.downloads.search({ state: 'in_progress' }).catch(() => []);
+                    if (Array.isArray(activeDownloads) && activeDownloads.length > 0) {
+                        return;
+                    }
+                    await chrome.storage.local.set({ sz_last_reloaded_version: diskVer });
+                    chrome.runtime.reload();
+                    return;
+                }
+            }
+        } catch { }
+
+        // 2. Check cloud config for latest extension version metadata
+        try {
+            const cloudRes = await fetch('https://savezonix.onrender.com/api/app-config', { signal: AbortSignal.timeout(4000) });
+            if (cloudRes.ok) {
+                const cfg = await cloudRes.json();
+                const cloudExtVer = String(cfg?.extensionVersion || '').trim();
+                if (cloudExtVer && compareSemver(cloudExtVer, currentVer) > 0) {
+                    await chrome.storage.local.set({
+                        extensionUpdateInfo: {
+                            version: cloudExtVer,
+                            downloadUrl: cfg?.extensionDownloadUrl || 'https://savezonix-pro.vercel.app/SaveZonix-Extension.zip',
+                            detectedAt: Date.now()
+                        }
+                    });
+                } else {
+                    await chrome.storage.local.remove('extensionUpdateInfo');
+                }
+            }
+        } catch { }
+    } catch { }
+}
+
+if (typeof chrome !== 'undefined' && chrome.alarms) {
+    chrome.alarms.create('sz_ext_version_check', { periodInMinutes: 30 });
+    chrome.alarms.onAlarm.addListener((alarm) => {
+        if (alarm && alarm.name === 'sz_ext_version_check') {
+            checkExtensionAutoSync();
+        }
+    });
+}
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
+    chrome.runtime.onStartup.addListener(() => { checkExtensionAutoSync(); });
+}
+checkExtensionAutoSync();

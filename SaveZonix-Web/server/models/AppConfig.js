@@ -22,6 +22,10 @@ const AppConfigSchema = new mongoose.Schema({
     type: String,
     default: 'https://github.com/zaid154/SaveZonix/releases/latest'
   },
+  appSha256: {
+    type: String,
+    default: ''
+  },
   updateChangelog: {
     type: String,
     default: 'High-speed multi-threaded engine, 4K Cinema Player & HLS stream capture.'
@@ -37,6 +41,10 @@ const AppConfigSchema = new mongoose.Schema({
   extensionDownloadUrl: {
     type: String,
     default: 'https://savezonix-pro.vercel.app/SaveZonix-Extension.zip'
+  },
+  extensionSha256: {
+    type: String,
+    default: ''
   },
   chromeWebStoreUrl: {
     type: String,

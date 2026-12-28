@@ -251,14 +251,14 @@ public class CoreTests
             {
                 "-nostdin", "-f", "lavfi", "-i", "color=c=blue:s=320x180:d=2",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", rawVideo
-            }, TimeSpan.FromSeconds(20));
+            }, TimeSpan.FromSeconds(45));
             Assert.True(vRes.Success, vRes.StdErr);
 
             var aRes = await MediaHelper.RunProcessAsync(ffmpeg, new[]
             {
                 "-nostdin", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
                 "-c:a", "aac", "-y", rawAudio
-            }, TimeSpan.FromSeconds(20));
+            }, TimeSpan.FromSeconds(45));
             Assert.True(aRes.Success, aRes.StdErr);
 
             await File.WriteAllTextAsync(subHi,

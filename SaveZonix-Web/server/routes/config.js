@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const AppConfig = require('../models/AppConfig');
 const { publicCache, adminCache } = require('../utils/cache');
@@ -90,6 +91,10 @@ router.get('/', async (req, res) => {
       vipLifetimePriceINR: config.vipLifetimePriceINR || DEFAULT_CONFIG.vipLifetimePriceINR,
       chromeWebStoreUrl: '',
       appDownloadUrl: config.appDownloadUrl,
+      appSha256: config.appSha256 || '',
+      extensionVersion: config.extensionVersion || '2.5.4',
+      extensionDownloadUrl: config.extensionDownloadUrl || 'https://savezonix-pro.vercel.app/SaveZonix-Extension.zip',
+      extensionSha256: config.extensionSha256 || '',
       silentAutoUpdate: config.silentAutoUpdate !== false,
       announcementMessage: config.announcementMessage,
       maintenanceMode,
@@ -147,6 +152,96 @@ router.post('/update', adminAuth, validateBody(appConfigUpdateSchema), async (re
     return res.json({ success: true, message: 'Configuration updated successfully', config: safeObj });
   } catch (err) {
     return res.status(500).json({ success: false, error: 'Failed to update configuration' });
+  }
+});
+
+// POST /api/app-config/sync-release - CI/CD release sync authenticated via RELEASE_SYNC_TOKEN
+router.post('/sync-release', async (req, res) => {
+  try {
+    const expectedToken = String(process.env.RELEASE_SYNC_TOKEN || '').trim();
+    const providedToken = String(req.headers['x-release-sync-token'] || '').trim();
+
+    if (!expectedToken || !providedToken || expectedToken.length !== providedToken.length ||
+        !crypto.timingSafeEqual(Buffer.from(expectedToken, 'utf8'), Buffer.from(providedToken, 'utf8'))) {
+      return res.status(401).json({ success: false, error: 'Unauthorized release sync token' });
+    }
+
+    const {
+      latestAppVersion,
+      appDownloadUrl,
+      appSha256,
+      extensionVersion,
+      extensionDownloadUrl,
+      extensionSha256,
+      updateChangelog
+    } = req.body || {};
+
+    const semverRe = /^\d+\.\d+\.\d+$/;
+    const shaRe = /^[a-fA-F0-9]{64}$/;
+    const patch = { updatedAt: new Date() };
+
+    if (latestAppVersion) {
+      if (!semverRe.test(String(latestAppVersion).trim())) {
+        return res.status(400).json({ success: false, error: 'Invalid latestAppVersion' });
+      }
+      patch.latestAppVersion = String(latestAppVersion).trim();
+    }
+    if (appDownloadUrl) {
+      const u = String(appDownloadUrl).trim();
+      if (!u.startsWith('https://github.com/zaid154/SaveZonix/releases/download/')) {
+        return res.status(400).json({ success: false, error: 'Invalid appDownloadUrl origin' });
+      }
+      patch.appDownloadUrl = u;
+    }
+    if (appSha256) {
+      if (!shaRe.test(String(appSha256).trim())) {
+        return res.status(400).json({ success: false, error: 'Invalid appSha256' });
+      }
+      patch.appSha256 = String(appSha256).trim().toLowerCase();
+    }
+    if (extensionVersion) {
+      if (!semverRe.test(String(extensionVersion).trim())) {
+        return res.status(400).json({ success: false, error: 'Invalid extensionVersion' });
+      }
+      patch.extensionVersion = String(extensionVersion).trim();
+    }
+    if (extensionDownloadUrl) {
+      const eu = String(extensionDownloadUrl).trim();
+      if (!eu.startsWith('https://github.com/zaid154/SaveZonix/releases/download/') &&
+          !eu.startsWith('https://savezonix-pro.vercel.app/')) {
+        return res.status(400).json({ success: false, error: 'Invalid extensionDownloadUrl origin' });
+      }
+      patch.extensionDownloadUrl = eu;
+    }
+    if (extensionSha256) {
+      if (!shaRe.test(String(extensionSha256).trim())) {
+        return res.status(400).json({ success: false, error: 'Invalid extensionSha256' });
+      }
+      patch.extensionSha256 = String(extensionSha256).trim().toLowerCase();
+    }
+    if (typeof updateChangelog === 'string' && updateChangelog.trim()) {
+      patch.updateChangelog = updateChangelog.trim().slice(0, 500);
+    }
+
+    let config = await AppConfig.findOne();
+    if (!config) {
+      config = new AppConfig(patch);
+    } else {
+      Object.assign(config, patch);
+    }
+    await config.save();
+
+    publicCache.invalidate('config:public');
+    publicCache.invalidate('extension:updates');
+    adminCache.invalidate('admin:settings');
+
+    return res.json({
+      success: true,
+      latestAppVersion: config.latestAppVersion,
+      extensionVersion: config.extensionVersion
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to sync release metadata' });
   }
 });
 

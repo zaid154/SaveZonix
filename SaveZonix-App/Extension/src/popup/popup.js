@@ -159,14 +159,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     initShieldUI(tab);
 
-    let backendBaseUrl = 'http://localhost:50550';
+    let backendBaseUrl = 'http://127.0.0.1:50550';
     let isLaunchingBackend = false;
 
-    // Load cached port/url if available
+    // Load cached port/url if available (normalize localhost -> 127.0.0.1 to avoid Windows IPv6 ::1 2s timeout)
     try {
         chrome.storage.local.get(['savezonix_backend_url', 'savezonix_backend_port'], (res) => {
             if (res && res.savezonix_backend_url) {
-                backendBaseUrl = res.savezonix_backend_url;
+                backendBaseUrl = String(res.savezonix_backend_url).replace('://localhost:', '://127.0.0.1:');
             }
         });
     } catch { }
@@ -213,11 +213,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    async function pingBackend(port, timeoutMs = 200) {
+    async function pingBackend(port, timeoutMs = 500) {
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), timeoutMs);
-            const res = await fetch(`http://localhost:${port}/api/system/health`, { signal: controller.signal });
+            const res = await fetch(`http://127.0.0.1:${port}/api/system/health`, { signal: controller.signal });
             clearTimeout(timeout);
             if (res.ok) {
                 const data = await res.json();
@@ -244,20 +244,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch { }
 
         const primaryPort = (cachedPort && !isNaN(cachedPort)) ? cachedPort : 50550;
-        const cachedRes = await pingBackend(primaryPort, 150);
+        const cachedRes = await pingBackend(primaryPort, 500);
         if (cachedRes.ok) {
-            backendBaseUrl = `http://localhost:${primaryPort}`;
+            backendBaseUrl = `http://127.0.0.1:${primaryPort}`;
             chrome.storage.local.set({ savezonix_backend_url: backendBaseUrl, savezonix_backend_port: primaryPort });
             updateEngineUI(true, primaryPort, cachedRes.data?.version || '2.5.4');
             return backendBaseUrl;
         }
 
-        // 2. Fast parallel check of all other candidate ports with 200ms timeout
+        // 2. Fast parallel check of all other candidate ports with 500ms timeout
         const remainingPorts = candidatePorts.filter(p => p !== primaryPort);
-        const results = await Promise.all(remainingPorts.map(p => pingBackend(p, 200)));
+        const results = await Promise.all(remainingPorts.map(p => pingBackend(p, 500)));
         const active = results.find(r => r && r.ok);
         if (active) {
-            backendBaseUrl = `http://localhost:${active.port}`;
+            backendBaseUrl = `http://127.0.0.1:${active.port}`;
             chrome.storage.local.set({ savezonix_backend_url: backendBaseUrl, savezonix_backend_port: active.port });
             updateEngineUI(true, active.port, active.data?.version || '2.5.4');
             return backendBaseUrl;
@@ -327,12 +327,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         const candidatePorts = [50550, 50551, 50552, 50553, 50554, 50555, 50556, 50557, 50558, 50559, 5000];
         while (Date.now() - startTime < timeoutMs) {
             await new Promise(r => setTimeout(r, 250));
-            const pings = candidatePorts.map(p => pingBackend(p, 200));
+            const pings = candidatePorts.map(p => pingBackend(p, 500));
             const results = await Promise.all(pings);
             const hit = results.find(r => r && r.ok);
             if (hit) {
                 isLaunchingBackend = false;
-                backendBaseUrl = `http://localhost:${hit.port}`;
+                backendBaseUrl = `http://127.0.0.1:${hit.port}`;
                 chrome.storage.local.set({ savezonix_backend_url: backendBaseUrl, savezonix_backend_port: hit.port });
                 updateEngineUI(true, hit.port, hit.data?.version || '2.5.4');
                 if (onProgress) onProgress('Connected.');

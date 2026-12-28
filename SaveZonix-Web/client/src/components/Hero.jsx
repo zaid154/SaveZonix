@@ -97,6 +97,17 @@ export default function Hero({ appConfig, onOpenExtensionModal }) {
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <span style={{ color: '#10b981', fontWeight: 800 }}>✓</span> Permitted &amp; Non-DRM Content Only
           </span>
+          <a
+            href="/#install-guide"
+            onClick={(e) => {
+              e.preventDefault();
+              const el = document.getElementById('install-guide');
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            style={{ color: '#38bdf8', fontWeight: 700, textDecoration: 'none' }}
+          >
+            Mobile &amp; Desktop Install Guide →
+          </a>
         </div>
       </div>
     </section>

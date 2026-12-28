@@ -252,12 +252,24 @@ public static class SilentUpdateManager
                     return;
                 }
 
+                // Final pre-launch race-condition guard: never interrupt a download started during setup fetch
+                if (DownloadTaskManager.GetActiveSingleTasks().Count > 0)
+                {
+                    try { if (File.Exists(setupExe)) File.Delete(setupExe); } catch { }
+                    lock (_lock)
+                    {
+                        _state.IsActive = false;
+                        _state.Status = "Deferred: active download in progress.";
+                    }
+                    return;
+                }
+
                 SetStatus("Installing...");
 
                 var psi = new ProcessStartInfo
                 {
                     FileName = setupExe,
-                    Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART",
+                    Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS",
                     UseShellExecute = true
                 };
                 var proc = Process.Start(psi);

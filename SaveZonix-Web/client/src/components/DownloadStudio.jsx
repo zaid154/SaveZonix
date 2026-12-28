@@ -138,9 +138,12 @@ export default function DownloadStudio({ user, appConfig, privateMode = false, i
     };
 
     checkLocal().then(detectedBase => {
-      // Check if query param ?url= or ?queueKey= exists
+      // Check if query param ?url= or ?text= (Android Share Target) or ?queueKey= exists
       const params = new URLSearchParams(window.location.search);
-      const autoUrl = params.get('url');
+      const rawUrl = params.get('url');
+      const rawText = params.get('text') || '';
+      const extractedTextUrl = rawText.match(/https?:\/\/[^\s"'<>]+/i)?.[0] || '';
+      const autoUrl = rawUrl || extractedTextUrl;
       const autoQueue = params.get('queueKey');
 
       if (autoQueue) {

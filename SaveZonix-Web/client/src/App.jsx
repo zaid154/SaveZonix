@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import Navbar from './components/Navbar';
 import DownloadStudio from './components/DownloadStudio';
 import Hero from './components/Hero';
@@ -8,23 +8,26 @@ import SupportedPlatforms from './components/SupportedPlatforms';
 import Pricing from './components/Pricing';
 import FAQ from './components/FAQ';
 import Footer from './components/Footer';
-import AuthModal from './components/AuthModal';
-import AdminDashboard from './components/AdminDashboard';
-import LegalPage from './components/LegalPage';
-import UpgradeVipModal from './components/UpgradeVipModal';
-import FeedbackPage from './components/FeedbackPage';
-import AboutPage from './components/AboutPage';
-import ContactPage from './components/ContactPage';
-import UserDashboard from './components/UserDashboard';
-import PricingPage from './components/PricingPage';
-import YouTubeDownloaderPage from './components/landing/YouTubeDownloaderPage';
-import YouTubeToMp3Page from './components/landing/YouTubeToMp3Page';
-import InstagramReelsDownloaderPage from './components/landing/InstagramReelsDownloaderPage';
-import PlaylistDownloaderPage from './components/landing/PlaylistDownloaderPage';
-import ExtensionInstallModal from './components/ExtensionInstallModal';
-import FreeTrialGatekeeperModal from './components/FreeTrialGatekeeperModal';
+import InstallGuide from './components/InstallGuide';
+import AppErrorBoundary from './components/AppErrorBoundary';
 import SEOHead from './components/SEOHead';
 import { setMaxFreeTrials } from './utils/trialManager';
+
+const AuthModal = lazy(() => import('./components/AuthModal'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const LegalPage = lazy(() => import('./components/LegalPage'));
+const UpgradeVipModal = lazy(() => import('./components/UpgradeVipModal'));
+const FeedbackPage = lazy(() => import('./components/FeedbackPage'));
+const AboutPage = lazy(() => import('./components/AboutPage'));
+const ContactPage = lazy(() => import('./components/ContactPage'));
+const UserDashboard = lazy(() => import('./components/UserDashboard'));
+const PricingPage = lazy(() => import('./components/PricingPage'));
+const YouTubeDownloaderPage = lazy(() => import('./components/landing/YouTubeDownloaderPage'));
+const YouTubeToMp3Page = lazy(() => import('./components/landing/YouTubeToMp3Page'));
+const InstagramReelsDownloaderPage = lazy(() => import('./components/landing/InstagramReelsDownloaderPage'));
+const PlaylistDownloaderPage = lazy(() => import('./components/landing/PlaylistDownloaderPage'));
+const ExtensionInstallModal = lazy(() => import('./components/ExtensionInstallModal'));
+const FreeTrialGatekeeperModal = lazy(() => import('./components/FreeTrialGatekeeperModal'));
 
 export default function App() {
   const [isAuthOpen, setIsAuthOpen] = useState(() => {
@@ -40,6 +43,18 @@ export default function App() {
   const [currentPath, setCurrentPath] = useState(window.location.pathname);
   const [user, setUser] = useState(null);
   const [appConfig, setAppConfig] = useState(null);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     // Check local storage for logged-in user and verify session token with backend
@@ -215,7 +230,23 @@ export default function App() {
   const isPrivateLocked = Boolean(privateMode && !user && isKnownRoute && !isAdminRoute && !isLegalRoute && !isContactRoute);
 
   return (
+    <AppErrorBoundary>
     <div className="app-wrapper">
+      {!isOnline && (
+        <div
+          role="status"
+          style={{
+            background: '#7f1d1d',
+            color: '#fecaca',
+            textAlign: 'center',
+            padding: '8px 14px',
+            fontSize: '12.5px',
+            fontWeight: 700
+          }}
+        >
+          You are offline — reconnect to analyze or download new videos.
+        </div>
+      )}
       <Navbar
         appConfig={appConfig}
         privateMode={privateMode}
@@ -231,6 +262,7 @@ export default function App() {
       />
 
       <main>
+        <Suspense fallback={<div style={{ padding: '48px 16px', textAlign: 'center', color: '#94a3b8', fontSize: '13.5px' }}>Loading SaveZonix...</div>}>
         {!isKnownRoute ? (
           <section style={{ maxWidth: '580px', margin: '80px auto', padding: '0 16px' }}>
             <SEOHead
@@ -426,6 +458,10 @@ export default function App() {
             <SupportedPlatforms />
             <Features />
             <HowItWorks />
+            <InstallGuide
+              appConfig={appConfig}
+              onOpenExtensionModal={() => setIsExtensionModalOpen(true)}
+            />
             {!privateMode && (
               <Pricing
                 appConfig={appConfig}
@@ -435,6 +471,7 @@ export default function App() {
             <FAQ appConfig={appConfig} />
           </>
         )}
+        </Suspense>
       </main>
 
       {!isAdminRoute && (
@@ -447,37 +484,40 @@ export default function App() {
         />
       )}
 
-      <AuthModal
-        isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
-        onAuthSuccess={(u) => setUser(u)}
-      />
-
-      {!privateMode && (
-        <UpgradeVipModal
-          isOpen={isVipOpen}
-          onClose={() => setIsVipOpen(false)}
-          user={user}
-          appConfig={appConfig}
-          onOpenAuth={() => setIsAuthOpen(true)}
-          onSuccess={(u) => setUser(u)}
+      <Suspense fallback={null}>
+        <AuthModal
+          isOpen={isAuthOpen}
+          onClose={() => setIsAuthOpen(false)}
+          onAuthSuccess={(u) => setUser(u)}
         />
-      )}
 
-      <ExtensionInstallModal
-        isOpen={isExtensionModalOpen}
-        onClose={() => setIsExtensionModalOpen(false)}
-      />
+        {!privateMode && (
+          <UpgradeVipModal
+            isOpen={isVipOpen}
+            onClose={() => setIsVipOpen(false)}
+            user={user}
+            appConfig={appConfig}
+            onOpenAuth={() => setIsAuthOpen(true)}
+            onSuccess={(u) => setUser(u)}
+          />
+        )}
 
-      <FreeTrialGatekeeperModal
-        isOpen={isGatekeeperOpen}
-        appConfig={appConfig}
-        privateMode={privateMode}
-        onClose={() => setIsGatekeeperOpen(false)}
-        onOpenExtension={() => setIsExtensionModalOpen(true)}
-        onOpenVip={() => setIsVipOpen(true)}
-        onOpenAuth={() => setIsAuthOpen(true)}
-      />
+        <ExtensionInstallModal
+          isOpen={isExtensionModalOpen}
+          onClose={() => setIsExtensionModalOpen(false)}
+        />
+
+        <FreeTrialGatekeeperModal
+          isOpen={isGatekeeperOpen}
+          appConfig={appConfig}
+          privateMode={privateMode}
+          onClose={() => setIsGatekeeperOpen(false)}
+          onOpenExtension={() => setIsExtensionModalOpen(true)}
+          onOpenVip={() => setIsVipOpen(true)}
+          onOpenAuth={() => setIsAuthOpen(true)}
+        />
+      </Suspense>
     </div>
+    </AppErrorBoundary>
   );
 }

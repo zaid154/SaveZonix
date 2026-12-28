@@ -18,6 +18,7 @@ public class CloudSettingsSyncWorker : BackgroundService
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<CloudSettingsSyncWorker> _logger;
     private readonly string _cloudConfigUrl;
+    private string? _lastAttemptedUpdateVersion;
     private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
@@ -66,6 +67,8 @@ public class CloudSettingsSyncWorker : BackgroundService
                         {
                             await adminSettings.UpdateSettingsAsync(updates);
                         }
+
+                        TryTriggerSilentAutoUpdate(root);
                     }
                 }
             }
@@ -122,6 +125,40 @@ public class CloudSettingsSyncWorker : BackgroundService
             }
         }
         return delta;
+    }
+
+    private void TryTriggerSilentAutoUpdate(JsonElement root)
+    {
+        try
+        {
+            bool silentEnabled = !TryGetBool(root, "silentAutoUpdate", out var sau) || sau;
+            if (!silentEnabled) return;
+
+            if (!TryGetString(root, "latestAppVersion", out var latestVer)) return;
+            if (!TryGetString(root, "appDownloadUrl", out var dlUrl)) return;
+            TryGetString(root, "appSha256", out var sha256);
+
+            if (!SilentUpdateManager.TryValidateTargetVersion(latestVer, out var cleanVer, out _)) return;
+            if (string.Equals(_lastAttemptedUpdateVersion, cleanVer, StringComparison.OrdinalIgnoreCase)) return;
+            if (!SilentUpdateManager.IsAllowedUpdateUrl(dlUrl, out _)) return;
+
+            var snap = SilentUpdateManager.GetSnapshot();
+            if (snap.IsActive) return;
+
+            if (DownloadTaskManager.GetActiveSingleTasks().Count > 0)
+            {
+                _logger.LogDebug("[CloudSyncWorker] Deferring silent update to v{Version} while download is active.", cleanVer);
+                return;
+            }
+
+            _lastAttemptedUpdateVersion = cleanVer;
+            _logger.LogInformation("[CloudSyncWorker] Triggering zero-touch silent update to v{Version}...", cleanVer);
+            SilentUpdateManager.StartUpdate(dlUrl, cleanVer, string.IsNullOrWhiteSpace(sha256) ? null : sha256);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("[CloudSyncWorker] Auto-update check skipped: {Message}", ex.Message);
+        }
     }
 
     private static bool TryGetString(JsonElement root, string prop, out string value, bool allowEmpty = false)
