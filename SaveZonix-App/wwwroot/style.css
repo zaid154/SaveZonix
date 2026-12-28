@@ -943,12 +943,11 @@ body {
     font-family: monospace;
 }
 
-/* Active Download Mini Video Banner - Clean Responsive Horizontal Row */
+/* Active Download Mini Video Banner - Guaranteed Side-by-Side Grid */
 .active-download-banner {
-    display: flex;
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
     gap: 12px 14px;
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(255, 255, 255, 0.09);
@@ -1039,10 +1038,13 @@ body {
 }
 
 .download-action-controls {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .download-action-controls .btn {
