@@ -151,7 +151,13 @@
                 return hasPendingWork || isOngoing;
             });
 
-            const currentSingleTasks = singleTasks.filter(t => !t.isCompleted && !t.isError && !t.isPaused);
+            const currentSingleTasks = singleTasks.filter(t => {
+                if (t.isCompleted || t.isError || t.isPaused) return false;
+                const st = (t.status || '').toLowerCase().trim();
+                const pct = Number(t.progress ?? t.percent ?? 0);
+                if (pct >= 100 && st === 'download complete') return false;
+                return true;
+            });
 
             if (currentActiveJobs.length === 0 && currentSingleTasks.length === 0) {
                 if ((renderedJobIds.size > 0 || renderedSingleTaskIds.size > 0) && !isReloadPending) {
