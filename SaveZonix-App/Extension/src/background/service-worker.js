@@ -1111,8 +1111,9 @@ syncBrowserCookiesToVault();
     });
 }
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onStartup) {
-    chrome.runtime.onStartup.addListener(() => { checkExtensionAutoSync();
-syncBrowserCookiesToVault(); });
+    chrome.runtime.onStartup.addListener(() => {
+        checkExtensionAutoSync();
+        syncBrowserCookiesToVault();
+    });
 }
-checkExtensionAutoSync();
 syncBrowserCookiesToVault();
