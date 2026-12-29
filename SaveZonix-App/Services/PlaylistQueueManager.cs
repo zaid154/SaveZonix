@@ -364,7 +364,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
 
         _ = Task.Run(async () =>
         {
-            using var semaphore = new SemaphoreSlim(Math.Clamp(job.Items.Count > 2 ? 3 : 2, 1, 3));
+            using var semaphore = new SemaphoreSlim(Math.Clamp(failedItems.Count > 1 ? Math.Min(10, failedItems.Count) : 1, 1, 12));
             var jobToken = job.Cts?.Token ?? CancellationToken.None;
             var tasks = failedItems.Select(async (item, idx) =>
             {
@@ -676,7 +676,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
         }
 
         var cts = new CancellationTokenSource();
-        int concurrency = Math.Clamp(request.Concurrency > 0 ? request.Concurrency : 3, 1, 3);
+        int concurrency = Math.Clamp(request.Concurrency > 0 ? request.Concurrency : 6, 1, 12);
 
         var items = new List<PlaylistItemDownloadState>();
         if (request.Videos != null && request.Videos.Count > 0)
