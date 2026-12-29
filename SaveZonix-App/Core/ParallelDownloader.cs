@@ -283,6 +283,7 @@ public class ParallelDownloader : IDisposable
                          fileUrl.Contains("youtube", StringComparison.OrdinalIgnoreCase);
         bool supportsRange = isYouTube && totalContentLength > 0;
         long confirmedLength = totalContentLength;
+        string? workingReferer = null;
 
         if (!supportsRange)
         {
@@ -324,6 +325,7 @@ public class ParallelDownloader : IDisposable
                     if (rangeRes.StatusCode == HttpStatusCode.PartialContent)
                     {
                         supportsRange = true;
+                        workingReferer = refCandidate;
                         if (rangeRes.Content.Headers.ContentRange?.Length.HasValue == true)
                         {
                             confirmedLength = rangeRes.Content.Headers.ContentRange.Length.Value;
@@ -332,6 +334,7 @@ public class ParallelDownloader : IDisposable
                     }
                     else if (rangeRes.IsSuccessStatusCode)
                     {
+                        workingReferer = refCandidate;
                         if (rangeRes.Content.Headers.ContentLength.HasValue)
                         {
                             confirmedLength = rangeRes.Content.Headers.ContentLength.Value;
@@ -494,7 +497,7 @@ public class ParallelDownloader : IDisposable
         {
             await Parallel.ForEachAsync(chunks, parallelOptions, async (chunk, ct) =>
             {
-                await DownloadRangeChunkWithRetryAsync(chunk, confirmedLength, delta => Interlocked.Add(ref totalBytes, delta), ct);
+                await DownloadRangeChunkWithRetryAsync(chunk, confirmedLength, delta => Interlocked.Add(ref totalBytes, delta), ct, workingReferer: workingReferer);
                 if (chunk.IsDownloaded)
                 {
                     Interlocked.Increment(ref completedChunks);
@@ -520,7 +523,48 @@ public class ParallelDownloader : IDisposable
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (rangeFailed || chunks.Any(c => !c.IsDownloaded || !File.Exists(c.LocalTempPath) || new FileInfo(c.LocalTempPath).Length != (c.RangeEnd - c.RangeStart + 1)))
+        var incompleteChunks = chunks
+            .Where(c => !c.IsDownloaded || !File.Exists(c.LocalTempPath) || new FileInfo(c.LocalTempPath).Length != (c.RangeEnd - c.RangeStart + 1))
+            .ToList();
+
+        // Preserve already-downloaded GBs: recover only the missing/incomplete chunks at lower concurrency + curl fallback
+        if (incompleteChunks.Count > 0 && chunks.Any(c => c.IsDownloaded))
+        {
+            Console.WriteLine($"[Downloader] Recovering {incompleteChunks.Count}/{chunks.Count} incomplete chunks without discarding downloaded data...");
+            using var recoverySem = new SemaphoreSlim(4, 4);
+            var recoveryTasks = incompleteChunks.Select(async chunk =>
+            {
+                await recoverySem.WaitAsync(cancellationToken);
+                try
+                {
+                    await DownloadRangeChunkWithRetryAsync(chunk, confirmedLength, delta => Interlocked.Add(ref totalBytes, delta), cancellationToken, maxRetries: 6, workingReferer: workingReferer);
+                    if (!chunk.IsDownloaded)
+                    {
+                        long expectedLen = chunk.RangeEnd - chunk.RangeStart + 1;
+                        string curlRef = workingReferer ?? StreamSecurityHelper.GetCandidateReferers(new Uri(chunk.Url)).FirstOrDefault() ?? "";
+                        if (await DownloadSegmentWithCurlAsync(chunk.Url, chunk.LocalTempPath, curlRef, chunk.RangeStart, chunk.RangeEnd, cancellationToken))
+                        {
+                            var fi = new FileInfo(chunk.LocalTempPath);
+                            if (fi.Exists && fi.Length == expectedLen)
+                            {
+                                chunk.SizeBytes = fi.Length;
+                                chunk.IsDownloaded = true;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    recoverySem.Release();
+                }
+            });
+            await Task.WhenAll(recoveryTasks);
+            incompleteChunks = chunks
+                .Where(c => !c.IsDownloaded || !File.Exists(c.LocalTempPath) || new FileInfo(c.LocalTempPath).Length != (c.RangeEnd - c.RangeStart + 1))
+                .ToList();
+        }
+
+        if ((rangeFailed && incompleteChunks.Count > 0) || incompleteChunks.Count > 0)
         {
             foreach (var c in chunks)
             {
@@ -691,11 +735,12 @@ public class ParallelDownloader : IDisposable
         }
     }
 
-    private async Task DownloadRangeChunkWithRetryAsync(SegmentItem chunk, long confirmedTotalLength, Action<long> totalBytesRef, CancellationToken ct, int maxRetries = 8)
+    private async Task DownloadRangeChunkWithRetryAsync(SegmentItem chunk, long confirmedTotalLength, Action<long> totalBytesRef, CancellationToken ct, int maxRetries = 8, string? workingReferer = null)
     {
         int attempt = 0;
         var uri = new Uri(chunk.Url);
         var referers = StreamSecurityHelper.GetCandidateReferers(uri);
+        if (referers.Count == 0) referers.Add(string.Empty);
         long expectedTotalBytes = chunk.RangeEnd - chunk.RangeStart + 1;
 
         while (attempt < maxRetries && !ct.IsCancellationRequested)
@@ -724,7 +769,9 @@ public class ParallelDownloader : IDisposable
 
             try
             {
-                string referer = referers[(attempt - 1) % referers.Count];
+                string referer = (workingReferer != null && attempt <= 4)
+                    ? workingReferer
+                    : referers[(attempt - 1) % referers.Count];
 
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 attemptCts.CancelAfter(TimeSpan.FromSeconds(45));
@@ -815,7 +862,7 @@ public class ParallelDownloader : IDisposable
             catch (Exception ex) when (attempt < maxRetries && !ct.IsCancellationRequested)
             {
                 Console.WriteLine($"[ParallelDownloader] Chunk #{chunk.Index} attempt {attempt} retry notice: {ex.Message} (Resuming from {existingBytes}/{expectedTotalBytes} bytes)");
-                await Task.Delay(200 * attempt, ct);
+                await Task.Delay(Math.Min(4000, 400 * attempt), ct);
             }
         }
 
