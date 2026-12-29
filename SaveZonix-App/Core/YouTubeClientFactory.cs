@@ -78,6 +78,22 @@ public static class YouTubeClientFactory
 
     private const string IosUserAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
+    public static string GetYouTubeUserAgentForUrl(string? url)
+    {
+        if (!string.IsNullOrEmpty(url))
+        {
+            if (url.Contains("c=IOS", StringComparison.OrdinalIgnoreCase))
+                return IosUserAgent;
+            if (url.Contains("c=VISIONOS", StringComparison.OrdinalIgnoreCase))
+                return "com.google.ios.youtube/20.10.4 (Apple Vision Pro; U; CPU visionOS 2_0 like Mac OS X;)";
+            if (url.Contains("c=ANDROID_VR", StringComparison.OrdinalIgnoreCase))
+                return "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; Quest 3 Build/SQ3A.220605.009.A1) gzip";
+            if (url.Contains("c=ANDROID", StringComparison.OrdinalIgnoreCase))
+                return "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US) gzip";
+        }
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+    }
+
     /// <summary>
     /// Resolves a YouTube StreamManifest using YoutubeExplode first, and falls back to
     /// InnerTube IOS (/youtubei/v1/player) when YouTube rotates base.js cipher or returns 403.

@@ -293,7 +293,7 @@ public class ParallelDownloader : IDisposable
                 {
                     rangeReq.Version = System.Net.HttpVersion.Version11;
                     rangeReq.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                    rangeReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+                    rangeReq.Headers.TryAddWithoutValidation("User-Agent", YouTubeClientFactory.GetYouTubeUserAgentForUrl(fileUrl));
                     rangeReq.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
                     rangeReq.Headers.TryAddWithoutValidation("Accept", "*/*");
                     rangeReq.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
@@ -692,7 +692,7 @@ public class ParallelDownloader : IDisposable
                 {
                     request.Version = System.Net.HttpVersion.Version11;
                     request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                    request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+                    request.Headers.TryAddWithoutValidation("User-Agent", YouTubeClientFactory.GetYouTubeUserAgentForUrl(uri.AbsoluteUri));
                     request.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
                     request.Headers.TryAddWithoutValidation("Accept", "*/*");
                     request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");

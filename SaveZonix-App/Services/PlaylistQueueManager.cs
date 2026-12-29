@@ -1600,7 +1600,7 @@ public class PlaylistQueueManager : IPlaylistQueueManager
     // ─────────────────────────────────────────────────────────────
     private static void AddYouTubePlayerHeaders(HttpRequestMessage req)
     {
-        req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+        req.Headers.TryAddWithoutValidation("User-Agent", YouTubeClientFactory.GetYouTubeUserAgentForUrl(req.RequestUri?.AbsoluteUri));
         req.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
         req.Headers.TryAddWithoutValidation("Accept", "*/*");
         req.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
