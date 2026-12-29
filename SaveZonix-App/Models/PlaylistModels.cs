@@ -91,6 +91,12 @@ public class PlaylistBatchDownloadRequest
 public class PlaylistProbeRequest
 {
     public string VideoId { get; set; } = string.Empty;
+    public bool IncludeDuration { get; set; } = false;
+}
+
+public class PlaylistBatchProbeRequest
+{
+    public List<string> VideoIds { get; set; } = new();
 }
 
 public class PlaylistItemDownloadState

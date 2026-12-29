@@ -187,21 +187,39 @@ public class PlaylistController : Controller
 
         string formattedDuration = "";
         int durationSeconds = 0;
-        try
+        if (req.IncludeDuration)
         {
-            var ytClient = YouTubeClientFactory.SharedClient;
-            var video = await ytClient.Videos.GetAsync(req.VideoId, ct);
-            if (video.Duration.HasValue)
+            try
             {
-                durationSeconds = (int)video.Duration.Value.TotalSeconds;
-                formattedDuration = video.Duration.Value.TotalHours >= 1
-                    ? video.Duration.Value.ToString(@"hh\:mm\:ss")
-                    : video.Duration.Value.ToString(@"mm\:ss");
+                var ytClient = YouTubeClientFactory.SharedClient;
+                var video = await ytClient.Videos.GetAsync(req.VideoId, ct);
+                if (video.Duration.HasValue)
+                {
+                    durationSeconds = (int)video.Duration.Value.TotalSeconds;
+                    formattedDuration = video.Duration.Value.TotalHours >= 1
+                        ? video.Duration.Value.ToString(@"hh\:mm\:ss")
+                        : video.Duration.Value.ToString(@"mm\:ss");
+                }
             }
+            catch { }
         }
-        catch { }
 
         return Ok(new { success = true, videoId = req.VideoId, resolutions, formattedDuration, durationSeconds });
+    }
+
+    [HttpPost("/api/playlist/probe-batch")]
+    public async Task<IActionResult> ProbeVideosBatch([FromBody] PlaylistBatchProbeRequest? req, CancellationToken ct)
+    {
+        if (!IsTrustedOrigin()) return Forbid();
+
+        var ids = req?.VideoIds?.Where(id => !string.IsNullOrWhiteSpace(id)).Take(10).ToList();
+        if (ids == null || ids.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "At least one Video ID is required." });
+        }
+
+        var results = await _playlistService.GetAvailableResolutionsBatchAsync(ids, ct);
+        return Ok(new { success = true, results });
     }
 
     [HttpPost("/api/playlist/upgrade-4k")]

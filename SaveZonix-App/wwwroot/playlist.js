@@ -967,6 +967,7 @@
 
         hideAlert();
         setLoading(true);
+        resetVideoProbeQueue();
 
         if (playlistWelcomeState) playlistWelcomeState.style.display = 'none';
         if (playlistLoadingBox) playlistLoadingBox.style.display = 'block';
@@ -990,7 +991,7 @@
             const resp = await fetch('/api/playlist/load', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url: url, queueKey: activeQueueKey, limit: isMixUrl ? 25 : 100 })
+                body: JSON.stringify({ url: url, queueKey: activeQueueKey, limit: 25 })
             });
 
             const data = await resp.json();
@@ -1057,6 +1058,15 @@
 
             updateStepper(2);
             saveRecentUrl(url, data.title || 'YouTube Playlist');
+
+            // Automatically load remaining playlist items in the background so the first 25 appear immediately
+            if (!isMixUrl && !activeQueueKey && data.hasMore) {
+                setTimeout(() => {
+                    if (currentPlaylistUrl === url) {
+                        loadMoreVideos(100, true);
+                    }
+                }, 50);
+            }
 
         } catch (err) {
             addTerminalLog('❌', err.message || 'Network communication error', true);
@@ -1390,8 +1400,23 @@
 
     const probedVideoQualityCache = new Map();
     const videoProbeQueue = [];
+    const queuedProbeIds = new Set();
     let activeQualityProbes = 0;
-    const MAX_CONCURRENT_QUALITY_PROBES = 2;
+    const MAX_CONCURRENT_QUALITY_PROBES = 2; // 2 concurrent batch requests x 6 videos = 12 in flight
+    const PROBE_BATCH_SIZE = 6;
+    let probeAbortController = new AbortController();
+    let probeRowObserver = null;
+
+    function resetVideoProbeQueue() {
+        try { probeAbortController.abort(); } catch { }
+        probeAbortController = new AbortController();
+        videoProbeQueue.length = 0;
+        queuedProbeIds.clear();
+        activeQualityProbes = 0;
+        if (probeRowObserver) {
+            probeRowObserver.disconnect();
+        }
+    }
 
     function getMaxHeightFromResolutions(qualities) {
         const list = Array.isArray(qualities) ? qualities : [];
@@ -1646,9 +1671,9 @@
         return `<span class="q-chip q-chip-best" title="Best Available Stream">Auto</span>${upgradedChip}`;
     }
 
-    function queueVideoProbe(video) {
+    function queueVideoProbe(video, prioritize = false) {
         if (!video || !video.videoId || video.hasProbedQuality || probedVideoQualityCache.has(video.videoId)) {
-            if (probedVideoQualityCache.has(video.videoId)) {
+            if (video && probedVideoQualityCache.has(video.videoId)) {
                 video.hasProbedQuality = true;
                 video.availableQualities = probedVideoQualityCache.get(video.videoId);
                 const container = document.getElementById(`qualityChips_${video.videoId}`);
@@ -1657,50 +1682,78 @@
             }
             return;
         }
-        videoProbeQueue.push(video);
+
+        if (queuedProbeIds.has(video.videoId)) {
+            if (prioritize) {
+                const idx = videoProbeQueue.findIndex(v => v.videoId === video.videoId);
+                if (idx > 0) {
+                    const [item] = videoProbeQueue.splice(idx, 1);
+                    videoProbeQueue.unshift(item);
+                }
+            }
+            return;
+        }
+
+        queuedProbeIds.add(video.videoId);
+        if (prioritize) {
+            videoProbeQueue.unshift(video);
+        } else {
+            videoProbeQueue.push(video);
+        }
         processVideoProbeQueue();
+    }
+
+    function applyProbedResolutions(video, resolutions) {
+        const hasValid = Array.isArray(resolutions) && resolutions.length > 0;
+        const finalRes = hasValid ? resolutions : ['Auto'];
+        video.hasProbedQuality = true;
+        video.availableQualities = finalRes;
+        if (hasValid) {
+            probedVideoQualityCache.set(video.videoId, finalRes);
+        }
+        const container = document.getElementById(`qualityChips_${video.videoId}`);
+        if (container) {
+            container.innerHTML = renderQualityChips(finalRes, true, video.upgradedBadgeText || '');
+        }
     }
 
     function processVideoProbeQueue() {
         while (activeQualityProbes < MAX_CONCURRENT_QUALITY_PROBES && videoProbeQueue.length > 0) {
-            const video = videoProbeQueue.shift();
+            const batch = videoProbeQueue.splice(0, PROBE_BATCH_SIZE);
+            if (batch.length === 0) break;
+
+            const signal = probeAbortController.signal;
+            const videoMap = new Map(batch.map(v => [v.videoId, v]));
             activeQualityProbes++;
-            fetch('/api/playlist/probe', {
+
+            fetch('/api/playlist/probe-batch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ videoId: video.videoId })
+                body: JSON.stringify({ videoIds: batch.map(v => v.videoId) }),
+                signal
             })
             .then(res => res.json())
             .then(data => {
-                if (data && data.success && Array.isArray(data.resolutions) && data.resolutions.length > 0) {
-                    video.hasProbedQuality = true;
-                    video.availableQualities = data.resolutions;
-                    probedVideoQualityCache.set(video.videoId, data.resolutions);
-                    const container = document.getElementById(`qualityChips_${video.videoId}`);
-                    if (container) {
-                        container.innerHTML = renderQualityChips(data.resolutions, true, video.upgradedBadgeText || '');
-                    }
-                } else {
-                    video.hasProbedQuality = true;
-                    video.availableQualities = ['Auto'];
-                    const container = document.getElementById(`qualityChips_${video.videoId}`);
-                    if (container) {
-                        container.innerHTML = renderQualityChips(['Auto'], true, video.upgradedBadgeText || '');
-                    }
+                if (signal.aborted) return;
+                const results = (data && data.success && data.results) ? data.results : {};
+                for (const [vidId, video] of videoMap.entries()) {
+                    queuedProbeIds.delete(vidId);
+                    applyProbedResolutions(video, results[vidId]);
                 }
             })
-            .catch(() => {
-                video.hasProbedQuality = true;
-                video.availableQualities = ['Auto'];
-                const container = document.getElementById(`qualityChips_${video.videoId}`);
-                if (container) {
-                    container.innerHTML = renderQualityChips(['Auto'], true, video.upgradedBadgeText || '');
+            .catch(err => {
+                if (err && err.name === 'AbortError') return;
+                for (const [vidId, video] of videoMap.entries()) {
+                    queuedProbeIds.delete(vidId);
+                    applyProbedResolutions(video, ['Auto']);
                 }
             })
             .finally(() => {
-                activeQualityProbes--;
-                processVideoProbeQueue();
-                refreshUpgrade4kButtonState();
+                activeQualityProbes = Math.max(0, activeQualityProbes - 1);
+                if (!signal.aborted) {
+                    processVideoProbeQueue();
+                    refreshUpgrade4kButtonState();
+                }
             });
         }
         refreshUpgrade4kButtonState();
@@ -1834,12 +1887,31 @@
             videoTableBody.appendChild(tr);
         });
 
-        // Trigger lazy background resolution probing for visible page items
-        pageVideos.forEach(v => {
-            if (v && v.videoId && v.isAvailable && !removedVideoIds.has(v.videoId)) {
-                queueVideoProbe(v);
-            }
-        });
+        // Trigger lazy background resolution probing, prioritizing visible viewport rows
+        const probeTargets = pageVideos.filter(v => v && v.videoId && v.isAvailable && !removedVideoIds.has(v.videoId));
+        if (typeof IntersectionObserver !== 'undefined') {
+            if (probeRowObserver) probeRowObserver.disconnect();
+            const pageVideoById = new Map(probeTargets.map(v => [v.videoId, v]));
+            probeRowObserver = new IntersectionObserver((entries) => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) {
+                        const vid = pageVideoById.get(entry.target.dataset.videoid);
+                        if (vid) queueVideoProbe(vid, true);
+                        probeRowObserver.unobserve(entry.target);
+                    }
+                }
+            }, { rootMargin: '250px 0px' });
+
+            probeTargets.forEach(v => {
+                const rowEl = document.getElementById(`vRow_${v.videoId}`);
+                if (rowEl && !v.hasProbedQuality && !probedVideoQualityCache.has(v.videoId)) {
+                    probeRowObserver.observe(rowEl);
+                }
+                queueVideoProbe(v, false);
+            });
+        } else {
+            probeTargets.forEach(v => queueVideoProbe(v, false));
+        }
 
         // Bind table checkbox change events
         videoTableBody.querySelectorAll('.video-chk').forEach(chk => {

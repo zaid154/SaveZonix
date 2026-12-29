@@ -20,12 +20,13 @@ public class YouTubePlaylistService : IYouTubePlaylistService
     {
         _cache = memoryCache ?? new MemoryCache(new MemoryCacheOptions
         {
-            SizeLimit = 250
+            SizeLimit = 1000
         });
     }
 
     private static string CacheKey(string playlistId) => $"ytpl:{playlistId}";
     private static string QueueKey(string key) => $"ytq:{key}";
+    private static string ResolutionCacheKey(string videoId) => $"ytres:{videoId}";
 
     private void StorePlaylistCache(string playlistId, PlaylistInfoResult result)
     {
@@ -425,6 +426,14 @@ public class YouTubePlaylistService : IYouTubePlaylistService
 
     public async Task<List<string>> GetAvailableResolutionsAsync(string videoId, CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrWhiteSpace(videoId))
+            return new List<string> { "Auto", "Audio Only" };
+
+        if (_cache.TryGetValue(ResolutionCacheKey(videoId), out List<string>? cached) && cached != null && cached.Count > 0)
+        {
+            return new List<string>(cached);
+        }
+
         var resolutions = new List<string>();
         try
         {
@@ -442,6 +451,15 @@ public class YouTubePlaylistService : IYouTubePlaylistService
             }
 
             resolutions.Add("Audio Only (HQ MP3 / M4A)");
+
+            if (videoStreams.Count > 0)
+            {
+                _cache.Set(ResolutionCacheKey(videoId), new List<string>(resolutions), new MemoryCacheEntryOptions
+                {
+                    Size = 1,
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(30)
+                });
+            }
         }
         catch (Exception ex)
         {
@@ -450,6 +468,38 @@ public class YouTubePlaylistService : IYouTubePlaylistService
         }
 
         return resolutions;
+    }
+
+    public async Task<Dictionary<string, List<string>>> GetAvailableResolutionsBatchAsync(
+        IEnumerable<string> videoIds,
+        CancellationToken cancellationToken = default)
+    {
+        var distinctIds = videoIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(10)
+            .ToList();
+
+        var results = new System.Collections.Concurrent.ConcurrentDictionary<string, List<string>>(StringComparer.Ordinal);
+        using var throttler = new SemaphoreSlim(6, 6);
+
+        var tasks = distinctIds.Select(async id =>
+        {
+            await throttler.WaitAsync(cancellationToken);
+            try
+            {
+                var res = await GetAvailableResolutionsAsync(id, cancellationToken);
+                results[id] = res;
+            }
+            finally
+            {
+                throttler.Release();
+            }
+        });
+
+        await Task.WhenAll(tasks);
+        return new Dictionary<string, List<string>>(results, StringComparer.Ordinal);
     }
 
     public string SaveImportedQueue(ImportTabQueueRequest request)
