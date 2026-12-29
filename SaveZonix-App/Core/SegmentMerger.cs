@@ -41,11 +41,15 @@ public class SegmentMerger
                 try
                 {
                     using var fs = File.OpenRead(validSegments[0].LocalTempPath);
-                    byte[] checkBuf = new byte[378];
+                    byte[] checkBuf = new byte[1024];
                     int r = fs.Read(checkBuf, 0, checkBuf.Length);
-                    if (r >= 377 && checkBuf[0] == 0x47 && checkBuf[188] == 0x47 && checkBuf[376] == 0x47)
+                    for (int off = 0; off + 376 < r; off++)
                     {
-                        isTsFormat = true;
+                        if (checkBuf[off] == 0x47 && checkBuf[off + 188] == 0x47 && checkBuf[off + 376] == 0x47)
+                        {
+                            isTsFormat = true;
+                            break;
+                        }
                     }
                 }
                 catch { }

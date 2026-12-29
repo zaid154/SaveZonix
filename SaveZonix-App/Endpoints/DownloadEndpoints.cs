@@ -849,40 +849,77 @@ public static class DownloadEndpoints
                                             }
                                         }
 
-                                        var downloaded = await downloader.DownloadSegmentsAsync(segmentUrls, tempDirectory, concurrency, progress, cts.Token, req.EstimatedSizeBytes);
-                                        bool isAudio = targetExt is ".mp3" or ".m4a";
-
-                                        if (isAudio)
+                                        if (segmentUrls.Count == 0 && (mediaPlaylist.IsDirectMediaFile || mediaPlaylist.Qualities.Any(q => q.IsDirectFile)))
                                         {
-                                            state.Status = "Extracting High-Quality Audio Track...";
-                                            state.IsMerging = true;
-                                            var tempVideo = Path.Combine(tempDirectory, "full_temp.ts");
-                                            var mSw = Stopwatch.StartNew();
-                                            bool mergedRaw = await SegmentMerger.MergeSegmentsAsync(downloaded, tempVideo, tempDirectory, false);
-                                            bool extracted = mergedRaw && File.Exists(tempVideo) &&
-                                                             await MediaHelper.ExtractAudioAsync(tempVideo, tempMergedFile, "320k", targetExt.TrimStart('.'), cts.Token);
-                                            mSw.Stop();
-                                            state.MergeSeconds = mSw.Elapsed.TotalSeconds;
-
-                                            if (!extracted || !File.Exists(tempMergedFile))
+                                            string directUrl = mediaPlaylist.Qualities.FirstOrDefault(q => q.IsDirectFile)?.Url ?? req.StreamUrl;
+                                            string directTempDir = Path.Combine(tempDirectory, "direct_fallback_chunks");
+                                            var directChunks = await downloader.DownloadDirectFileAsync(directUrl, directTempDir, req.EstimatedSizeBytes, Math.Clamp(concurrency, 12, 32), progress, cts.Token);
+                                            if (!await SegmentMerger.MergeSegmentsAsync(directChunks, tempMergedFile, directTempDir) || !File.Exists(tempMergedFile))
                                             {
-                                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to extract audio from stream." };
+                                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Direct media stream failed to download completely." };
                                                 stepSucceeded = false;
                                             }
                                         }
+                                        else if (segmentUrls.Count == 0)
+                                        {
+                                            finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "No downloadable video segments found in stream." };
+                                            stepSucceeded = false;
+                                        }
                                         else
                                         {
-                                            state.Status = "Merging Segments into MP4...";
-                                            state.IsMerging = true;
-                                            var mSw = Stopwatch.StartNew();
-                                            bool merged = await SegmentMerger.MergeSegmentsAsync(downloaded, tempMergedFile, tempDirectory, false);
-                                            mSw.Stop();
-                                            state.MergeSeconds = mSw.Elapsed.TotalSeconds;
+                                            var downloaded = await downloader.DownloadSegmentsAsync(segmentUrls, tempDirectory, concurrency, progress, cts.Token, req.EstimatedSizeBytes);
+                                            bool isAudio = targetExt is ".mp3" or ".m4a";
 
-                                            if (!merged || !File.Exists(tempMergedFile))
+                                            if (isAudio)
                                             {
-                                                finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to assemble video segments into valid MP4." };
-                                                stepSucceeded = false;
+                                                state.Status = "Extracting High-Quality Audio Track...";
+                                                state.IsMerging = true;
+                                                var tempVideo = Path.Combine(tempDirectory, "full_temp.ts");
+                                                var mSw = Stopwatch.StartNew();
+                                                bool mergedRaw = await SegmentMerger.MergeSegmentsAsync(downloaded, tempVideo, tempDirectory, false);
+                                                bool extracted = mergedRaw && File.Exists(tempVideo) &&
+                                                                 await MediaHelper.ExtractAudioAsync(tempVideo, tempMergedFile, "320k", targetExt.TrimStart('.'), cts.Token);
+                                                mSw.Stop();
+                                                state.MergeSeconds = mSw.Elapsed.TotalSeconds;
+
+                                                if (!extracted || !File.Exists(tempMergedFile))
+                                                {
+                                                    finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = "Failed to extract audio from stream." };
+                                                    stepSucceeded = false;
+                                                }
+                                            }
+                                            else
+                                            {
+                                                state.Status = "Merging Segments into MP4...";
+                                                state.IsMerging = true;
+                                                var mSw = Stopwatch.StartNew();
+                                                bool merged = await SegmentMerger.MergeSegmentsAsync(downloaded, tempMergedFile, tempDirectory, false);
+                                                mSw.Stop();
+                                                state.MergeSeconds = mSw.Elapsed.TotalSeconds;
+
+                                                if (!merged || !File.Exists(tempMergedFile))
+                                                {
+                                                    // Fallback: let FFmpeg handle encrypted (AES-128) or non-standard HLS streams directly
+                                                    state.Status = "Retrying Stream Assembly via FFmpeg...";
+                                                    var cleanHlsUri = new Uri(req.StreamUrl.Trim(), UriKind.Absolute);
+                                                    var refList = StreamSecurityHelper.GetCandidateReferers(cleanHlsUri);
+                                                    string refHeader = refList.FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? $"{cleanHlsUri.Scheme}://{cleanHlsUri.Authority}/";
+                                                    var hlsFallbackArgs = new[]
+                                                    {
+                                                        "-nostdin",
+                                                        "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                                                        "-referer", refHeader,
+                                                        "-allowed_extensions", "ALL",
+                                                        "-i", cleanHlsUri.AbsoluteUri,
+                                                        "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", "-y", tempMergedFile
+                                                    };
+                                                    var (hlsOk, hlsErr) = await RunFfmpegWithTimeProgressAsync(hlsFallbackArgs, req.DurationSeconds, state, sw, cts.Token);
+                                                    if (!hlsOk || !File.Exists(tempMergedFile) || new FileInfo(tempMergedFile).Length <= 1024)
+                                                    {
+                                                        finalValidation = new MediaValidationResult { IsValid = false, IntegrityStatus = MediaIntegrityStatus.Corrupted, ErrorReason = $"Failed to assemble video segments into valid MP4. ({hlsErr ?? "Segment merge failed"})" };
+                                                        stepSucceeded = false;
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1330,11 +1367,12 @@ public static class DownloadEndpoints
                 HttpCompletionOption.ResponseHeadersRead,
                 cts.Token);
 
-            if (!resp.IsSuccessStatusCode) return false;
+            if (!resp.IsSuccessStatusCode) return true;
 
             string cType = resp.Content.Headers.ContentType?.MediaType ?? "";
             if (cType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
                 cType.Contains("m3u", StringComparison.OrdinalIgnoreCase) ||
+                cType.Contains("dash+xml", StringComparison.OrdinalIgnoreCase) ||
                 cType.Contains("html", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -1350,7 +1388,7 @@ public static class DownloadEndpoints
         }
         catch
         {
-            return false;
+            return true;
         }
     }
 
