@@ -168,6 +168,14 @@ public static class StreamSecurityHelper
         {
             candidates.Add("https://pixelflix.cc/");
         }
+        else if (host.Contains("hakunaymatata") || host.Contains("aoneroom") || host.Contains("moviebox") || full.Contains("vegamovies"))
+        {
+            candidates.Add("https://pixelflix.cc/");
+            candidates.Add("https://embed.reelsdownload.online/");
+            candidates.Add("https://h5.aoneroom.com/");
+            candidates.Add("https://moviebox.ng/");
+            candidates.Add(string.Empty);
+        }
         else if (host.Contains("freepornvideo.sex") || full.Contains("freepornvideo.sex"))
         {
             candidates.Add("https://www.freepornvideo.sex/");

@@ -334,21 +334,33 @@ public class M3U8Parser
         if (!Uri.TryCreate(url, UriKind.Absolute, out var mediaUri))
             throw new InvalidOperationException("Invalid media URL.");
 
+        var candidateReferers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
+        if (candidateReferers.Count == 0) candidateReferers.Add(string.Empty);
+
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Head, mediaUri);
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-            var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
-            if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]))
+            foreach (var refCandidate in candidateReferers)
             {
-                req.Headers.TryAddWithoutValidation("Referer", referers[0]);
-            }
+                using var req = new HttpRequestMessage(HttpMethod.Head, mediaUri);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                if (!string.IsNullOrEmpty(refCandidate))
+                {
+                    req.Headers.TryAddWithoutValidation("Referer", refCandidate);
+                    if (Uri.TryCreate(refCandidate, UriKind.Absolute, out var rUri))
+                    {
+                        req.Headers.TryAddWithoutValidation("Origin", $"{rUri.Scheme}://{rUri.Host}");
+                    }
+                }
 
-            using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-            responseContentType = res.Content.Headers.ContentType?.MediaType ?? "";
-            if (res.Content.Headers.ContentLength.HasValue && res.Content.Headers.ContentLength.Value > 0)
-            {
-                length = res.Content.Headers.ContentLength.Value;
+                using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!res.IsSuccessStatusCode) continue;
+
+                responseContentType = res.Content.Headers.ContentType?.MediaType ?? "";
+                if (res.Content.Headers.ContentLength.HasValue && res.Content.Headers.ContentLength.Value > 0)
+                {
+                    length = res.Content.Headers.ContentLength.Value;
+                }
+                break;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

@@ -288,36 +288,56 @@ public class ParallelDownloader : IDisposable
         {
             try
             {
-                using var rangeReq = new HttpRequestMessage(HttpMethod.Get, fileUrl);
-                if (isYouTube)
-                {
-                    rangeReq.Version = System.Net.HttpVersion.Version11;
-                    rangeReq.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
-                    rangeReq.Headers.TryAddWithoutValidation("User-Agent", YouTubeClientFactory.GetYouTubeUserAgentForUrl(fileUrl));
-                    rangeReq.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
-                    rangeReq.Headers.TryAddWithoutValidation("Accept", "*/*");
-                    rangeReq.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
-                }
-                else
-                {
-                    rangeReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-                }
-                rangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-                var referers = StreamSecurityHelper.GetCandidateReferers(new Uri(fileUrl));
-                if (referers.Count > 0 && !string.IsNullOrEmpty(referers[0]) && !rangeReq.Headers.Contains("Referer")) rangeReq.Headers.TryAddWithoutValidation("Referer", referers[0]);
+                var referers = isYouTube
+                    ? new List<string> { "https://www.youtube.com/" }
+                    : StreamSecurityHelper.GetCandidateReferers(new Uri(fileUrl));
+                if (referers.Count == 0) referers.Add(string.Empty);
 
-                using var rangeRes = await _httpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (rangeRes.StatusCode == HttpStatusCode.PartialContent)
+                foreach (var refCandidate in referers)
                 {
-                    supportsRange = true;
-                    if (rangeRes.Content.Headers.ContentRange?.Length.HasValue == true)
+                    using var rangeReq = new HttpRequestMessage(HttpMethod.Get, fileUrl);
+                    if (isYouTube)
                     {
-                        confirmedLength = rangeRes.Content.Headers.ContentRange.Length.Value;
+                        rangeReq.Version = System.Net.HttpVersion.Version11;
+                        rangeReq.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                        rangeReq.Headers.TryAddWithoutValidation("User-Agent", YouTubeClientFactory.GetYouTubeUserAgentForUrl(fileUrl));
+                        rangeReq.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
+                        rangeReq.Headers.TryAddWithoutValidation("Accept", "*/*");
+                        rangeReq.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
                     }
-                }
-                else if (rangeRes.IsSuccessStatusCode && rangeRes.Content.Headers.ContentLength.HasValue)
-                {
-                    confirmedLength = rangeRes.Content.Headers.ContentLength.Value;
+                    else
+                    {
+                        rangeReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                        if (!string.IsNullOrEmpty(refCandidate))
+                        {
+                            rangeReq.Headers.TryAddWithoutValidation("Referer", refCandidate);
+                            if (Uri.TryCreate(refCandidate, UriKind.Absolute, out var rUri))
+                            {
+                                rangeReq.Headers.TryAddWithoutValidation("Origin", $"{rUri.Scheme}://{rUri.Host}");
+                            }
+                        }
+                    }
+                    rangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
+                    AttachVaultCookie(rangeReq, new Uri(fileUrl));
+
+                    using var rangeRes = await _httpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                    if (rangeRes.StatusCode == HttpStatusCode.PartialContent)
+                    {
+                        supportsRange = true;
+                        if (rangeRes.Content.Headers.ContentRange?.Length.HasValue == true)
+                        {
+                            confirmedLength = rangeRes.Content.Headers.ContentRange.Length.Value;
+                        }
+                        break;
+                    }
+                    else if (rangeRes.IsSuccessStatusCode)
+                    {
+                        if (rangeRes.Content.Headers.ContentLength.HasValue)
+                        {
+                            confirmedLength = rangeRes.Content.Headers.ContentLength.Value;
+                        }
+                        break;
+                    }
                 }
             }
             catch
@@ -548,16 +568,38 @@ public class ParallelDownloader : IDisposable
             throw new InvalidOperationException("Invalid download URL.");
         }
         var referers = StreamSecurityHelper.GetCandidateReferers(uri);
-        string referer = referers.Count > 0 ? referers[0] : "";
+        if (referers.Count == 0) referers.Add(string.Empty);
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
-            if (!string.IsNullOrEmpty(referer)) req.Headers.TryAddWithoutValidation("Referer", referer);
-            AttachVaultCookie(req, uri);
+            HttpResponseMessage? res = null;
+            foreach (var referer in referers)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+                if (!string.IsNullOrEmpty(referer))
+                {
+                    req.Headers.TryAddWithoutValidation("Referer", referer);
+                    if (Uri.TryCreate(referer, UriKind.Absolute, out var rUri))
+                    {
+                        req.Headers.TryAddWithoutValidation("Origin", $"{rUri.Scheme}://{rUri.Host}");
+                    }
+                }
+                AttachVaultCookie(req, uri);
 
-            using var res = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-            res.EnsureSuccessStatusCode();
+                var candidateRes = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (candidateRes.IsSuccessStatusCode)
+                {
+                    res = candidateRes;
+                    break;
+                }
+                candidateRes.Dispose();
+            }
+
+            if (res == null)
+            {
+                throw new HttpRequestException($"Stream server rejected download request (403/404) for {uri.Host}.");
+            }
+            using var _resOwner = res;
 
             long reportedLen = res.Content.Headers.ContentLength ?? totalLength;
             await using var contentStream = await res.Content.ReadAsStreamAsync(ct);
