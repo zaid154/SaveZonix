@@ -36,7 +36,7 @@ public static class ServiceCollectionExtensions
             ?? configuration.GetConnectionString("MongoDb")
             ?? Environment.GetEnvironmentVariable("MONGO_URI")
             ?? Environment.GetEnvironmentVariable("MONGODB_URI");
-        string mongoDbName = configuration["MongoDb:DatabaseName"] ?? "SaveZonixDb";
+        string mongoDbName = configuration["MongoDb:DatabaseName"] ?? "saveZonix";
 
         if (!string.IsNullOrWhiteSpace(mongoConnStr))
         {

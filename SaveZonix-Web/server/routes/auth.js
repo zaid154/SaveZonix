@@ -900,7 +900,7 @@ router.get('/me', authenticateToken, async (req, res) => {
       }
       return res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
     }
-    const user = await User.findById(req.user.userId).select('-password -PasswordHash');
+    const user = await User.findById(req.user.userId).select('-password -PasswordHash -passwordHash');
     if (!user) return res.status(404).json({ error: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ error: 'Account is suspended or banned.' });
 
@@ -972,7 +972,7 @@ router.get('/profile', authenticateToken, async (req, res) => {
       }
       return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
     }
-    const user = await User.findById(req.user.userId).select('-password -PasswordHash');
+    const user = await User.findById(req.user.userId).select('-password -PasswordHash -passwordHash');
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
 
@@ -1250,7 +1250,7 @@ router.get('/my-data', authenticateToken, async (req, res) => {
       }
       return res.status(503).json({ success: false, message: 'Authentication service temporarily unavailable.' });
     }
-    const user = await User.findById(req.user.userId).select('-password -PasswordHash').lean();
+    const user = await User.findById(req.user.userId).select('-password -PasswordHash -passwordHash').lean();
     if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
     if (!isUserActive(user)) return res.status(403).json({ success: false, message: 'Account is suspended or banned.' });
 

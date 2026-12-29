@@ -347,7 +347,7 @@ router.get('/users', adminAuth, async (req, res) => {
     else if (status === 'Inactive') query.isActive = false;
     else if (status === 'Verified') query.emailConfirmed = true;
 
-    const rawUsers = await User.find(query).select('-password -PasswordHash').sort({ createdAt: -1 }).limit(100).lean();
+    const rawUsers = await User.find(query).select('-password -PasswordHash -passwordHash').sort({ createdAt: -1 }).limit(100).lean();
     const now = new Date();
     const users = rawUsers.map((u) => {
       const idStr = u._id ? u._id.toString() : (u.Id || u.id || '');
@@ -467,6 +467,7 @@ router.post('/users/:id/vip', adminAuth, validateBody(adminVipToggleSchema), asy
     const safeUser = user.toObject ? user.toObject() : { ...user };
     delete safeUser.password;
     delete safeUser.PasswordHash;
+    delete safeUser.passwordHash;
 
     return res.json({
       success: true,
@@ -505,6 +506,7 @@ router.post('/users/:id/active', adminAuth, async (req, res) => {
     const safeUser = user.toObject ? user.toObject() : { ...user };
     delete safeUser.password;
     delete safeUser.PasswordHash;
+    delete safeUser.passwordHash;
 
     return res.json({ success: true, isActive: user.isActive, user: safeUser });
   } catch {
@@ -920,7 +922,7 @@ router.get('/database-status', adminAuth, async (req, res) => {
   return res.json({
     activeProvider: 'MongoDB Atlas (Cloud)',
     mongoConnected: mongoose.connection.readyState === 1,
-    mongoDbName: mongoose.connection.name || 'SaveZonixDb',
+    mongoDbName: mongoose.connection.name || 'saveZonix',
     mongoUsersCount: usersCount,
     mongoDownloadsCount: downloadsCount,
     desktopClientStorage: 'Embedded SQLite (streamhelper.db)',
@@ -1615,7 +1617,7 @@ router.put('/users/:id/plan', adminAuth, validateBody(userPlanOverrideSchema), a
 
     adminCache.invalidatePrefix('admin:');
     await recordAudit(req, 'USER_PLAN_OVERRIDE', 'User', user._id, { newPlan: plan.slug, email: user.email });
-    const safeUser = await User.findById(user._id).select('-password -PasswordHash').lean();
+    const safeUser = await User.findById(user._id).select('-password -PasswordHash -passwordHash').lean();
     return res.json({ success: true, message: `User plan updated to ${plan.name}`, user: safeUser });
   } catch {
     return res.status(500).json({ success: false, message: 'Failed to update user plan' });
@@ -1639,6 +1641,7 @@ router.put('/users/:id/limits', adminAuth, validateBody(userLimitsSchema), async
     const safeUser = user.toObject ? user.toObject() : { ...user };
     delete safeUser.password;
     delete safeUser.PasswordHash;
+    delete safeUser.passwordHash;
     return res.json({ success: true, message: 'Custom user limits updated', user: safeUser });
   } catch {
     return res.status(500).json({ success: false, message: 'Failed to update custom user limits' });
@@ -1689,6 +1692,7 @@ router.put('/users/:id/ban', adminAuth, validateBody(userBanSchema), async (req,
     const safeUser = user.toObject ? user.toObject() : { ...user };
     delete safeUser.password;
     delete safeUser.PasswordHash;
+    delete safeUser.passwordHash;
     return res.json({ success: true, message: isBanned ? 'User banned successfully' : 'User unbanned successfully', user: safeUser });
   } catch {
     return res.status(500).json({ success: false, message: 'Failed to update ban state' });

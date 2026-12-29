@@ -148,7 +148,7 @@ export default function EngineTab({
             <div style={{ background: '#060a12', padding: '14px', borderRadius: '8px', border: '1px solid #1a2333' }}>
               <div style={{ color: '#64748b', fontSize: '11.5px' }}>Cloud Data Records</div>
               <div style={{ color: '#f8fafc', fontWeight: 700, fontSize: '14px', marginTop: '4px' }}>{dbStatus.mongoUsersCount ?? 0} Users / {dbStatus.mongoDownloadsCount ?? 0} Downloads</div>
-              <div style={{ color: '#64748b', fontSize: '11px', marginTop: '2px' }}>Cluster: {dbStatus.mongoDbName || 'SaveZonixDb'}</div>
+              <div style={{ color: '#64748b', fontSize: '11px', marginTop: '2px' }}>Cluster: {dbStatus.mongoDbName || 'saveZonix'}</div>
             </div>
 
             <div style={{ background: '#060a12', padding: '14px', borderRadius: '8px', border: '1px solid #1a2333' }}>

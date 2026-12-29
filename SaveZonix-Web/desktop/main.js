@@ -53,15 +53,14 @@ function ensureUserEnvFile() {
 
   starter = starter
     .replace(
-      'MONGO_URI=mongodb+srv://<username>:<password>@<cluster-host>/SaveZonixDb?retryWrites=true&w=majority',
-      'MONGO_URI=mongodb://127.0.0.1:27017/SaveZonixDb'
+      'MONGO_URI=mongodb+srv://<username>:<password>@<cluster-host>/saveZonix?retryWrites=true&w=majority',
+      'MONGO_URI=mongodb://127.0.0.1:27017/saveZonix'
     )
     .replace(/^PRIVATE_MODE=true$/m, 'PRIVATE_MODE=false')
     .replace('REPLACE_WITH_64_CHAR_RANDOM_JWT_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_OTP_AND_IP_HMAC_SECRET', crypto.randomBytes(32).toString('hex'))
     .replace('REPLACE_WITH_SEPARATE_64_CHAR_RANDOM_STREAM_SIGNING_SECRET', crypto.randomBytes(32).toString('hex'))
-    .replace('REPLACE_WITH_RAZORPAY_WEBHOOK_SECRET', crypto.randomBytes(32).toString('hex'))
-    .replace('REPLACE_WITH_STRONG_UNIQUE_ADMIN_PASSWORD', crypto.randomBytes(16).toString('hex'));
+    .replace('REPLACE_WITH_RAZORPAY_WEBHOOK_SECRET', crypto.randomBytes(32).toString('hex'));
 
   fs.mkdirSync(path.dirname(envPath), { recursive: true });
   fs.writeFileSync(envPath, starter, 'utf8');

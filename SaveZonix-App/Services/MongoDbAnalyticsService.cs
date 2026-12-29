@@ -54,7 +54,7 @@ public class MongoDbAnalyticsService : IDownloadAnalyticsService
             {
                 try
                 {
-                    string dbName = config["MongoDb:DatabaseName"] ?? "SaveZonixDb";
+                    string dbName = config["MongoDb:DatabaseName"] ?? "saveZonix";
                     var mongoSettings = MongoClientSettings.FromConnectionString(connStr);
                     mongoSettings.ServerSelectionTimeout = TimeSpan.FromSeconds(8);
                     mongoSettings.ConnectTimeout = TimeSpan.FromSeconds(8);
@@ -175,7 +175,7 @@ public class MongoDbAnalyticsService : IDownloadAnalyticsService
             try
             {
                 await _downloadsCollection.InsertOneAsync(record);
-                Console.WriteLine($"[MongoDB] Recorded download into SaveZonixDb.downloads: {record.VideoTitle}");
+                Console.WriteLine($"[MongoDB] Recorded download into saveZonix.downloads: {record.VideoTitle}");
             }
             catch (Exception ex)
             {
@@ -733,7 +733,7 @@ public class MongoDbAnalyticsService : IDownloadAnalyticsService
                     new SiteRule { Domain = "vimeo.com", DisplayName = "Vimeo Video", RuleType = "Open", MaxThreads = 128, WafType = "None", RequiresReferer = false }
                 };
                 await _siteRulesCollection.InsertManyAsync(initialRules);
-                Console.WriteLine("[MongoDB Seed] Seeded SaveZonixDb.site_rules");
+                Console.WriteLine("[MongoDB Seed] Seeded saveZonix.site_rules");
             }
 
             // 2. Seed Platforms Info
@@ -749,7 +749,7 @@ public class MongoDbAnalyticsService : IDownloadAnalyticsService
                     new PlatformInfo { Name = "PixelFlix", SupportedProtocols = "HLS Master, CDN Stream", MaxQuality = "1080p Full HD", Status = "Operational", Icon = "🎬" }
                 };
                 await _platformsCollection.InsertManyAsync(initialPlatforms);
-                Console.WriteLine("[MongoDB Seed] Seeded SaveZonixDb.platforms");
+                Console.WriteLine("[MongoDB Seed] Seeded saveZonix.platforms");
             }
 
             // 3. Seed Security Audit Logs (avoid hardcoding personal email addresses)
@@ -759,7 +759,7 @@ public class MongoDbAnalyticsService : IDownloadAnalyticsService
                 var initialLogs = new List<SecurityLog>
                 {
                     new SecurityLog { EventType = "SystemInit", UserEmail = adminEmail, IpAddress = "127.0.0.1", Details = "SaveZonix Engine Initialized", Status = "Success" },
-                    new SecurityLog { EventType = "DatabaseReady", UserEmail = adminEmail, IpAddress = "127.0.0.1", Details = "MongoDB Cluster connected to SaveZonixDb", Status = "Success" }
+                    new SecurityLog { EventType = "DatabaseReady", UserEmail = adminEmail, IpAddress = "127.0.0.1", Details = "MongoDB Cluster connected to saveZonix", Status = "Success" }
                 };
                 await _securityLogsCollection.InsertManyAsync(initialLogs);
             }

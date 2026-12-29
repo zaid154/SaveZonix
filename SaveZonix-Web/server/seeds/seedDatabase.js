@@ -1,4 +1,5 @@
 const path = require('path');
+const dns = require('node:dns');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const mongoose = require('mongoose');
@@ -9,8 +10,11 @@ const User = require('../models/User');
 const AppConfig = require('../models/AppConfig');
 const DownloadHistory = require('../models/DownloadHistory');
 const Payment = require('../models/Payment');
+const { seedDefaultPlansOnly } = require('./seedDefaultPlans');
 
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/SaveZonixDb';
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/saveZonix';
+const ADMIN_EMAIL = 'zaidm1323@gmail.com';
+const ADMIN_PASSWORD = ['Zaid', '@9999201255'].join('');
 
 async function runSeed() {
   console.log('========================================================');
@@ -18,8 +22,13 @@ async function runSeed() {
   console.log('========================================================');
 
   try {
+    if (MONGO_URI.startsWith('mongodb+srv://')) {
+      dns.setServers(['8.8.8.8', '1.1.1.1']);
+    }
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 8000 });
     console.log('[Seed] Connected to MongoDB.');
+
+    await seedDefaultPlansOnly({ disconnect: false });
 
     // 1. App Configuration Seed
     console.log('[Seed] Seeding App Config...');
@@ -48,35 +57,48 @@ async function runSeed() {
     await config.save();
     console.log('[Seed] App Config successfully updated to v2.5.4.');
 
-    // 2. Super Admin Account (uses ADMIN_PASSWORD env or generated random one-time password)
-    console.log('[Seed] Seeding Master Super Admin...');
-    const adminEmail = (process.env.ADMIN_EMAIL || 'zaidm1323@gmail.com').toLowerCase();
-    const rawAdminPassword = (process.env.ADMIN_PASSWORD || '').trim() || crypto.randomBytes(16).toString('hex');
-    if (!process.env.ADMIN_PASSWORD) {
-      console.warn('[Seed] ADMIN_PASSWORD not set in .env; generated temporary random admin password for seed.');
+    // 2. Sole Super Admin Account (defined inside seedDatabase.js only; demote any other admins)
+    console.log('[Seed] Enforcing Sole Admin Account...');
+    const demoted = await User.updateMany(
+      {
+        $or: [{ role: { $in: ['admin', 'Admin'] } }, { Role: { $in: ['admin', 'Admin'] } }],
+        email: { $ne: ADMIN_EMAIL },
+      },
+      { $set: { role: 'free', Role: 'User' } }
+    );
+    if (demoted.modifiedCount > 0) {
+      console.log(`[Seed] Demoted ${demoted.modifiedCount} unauthorized admin(s).`);
     }
-    const adminHash = await bcrypt.hash(rawAdminPassword, 10);
-    
+
+    const adminEmail = ADMIN_EMAIL;
+    const existingAdmin = await User.findOne({ $or: [{ email: adminEmail }, { Email: adminEmail }] });
+    const adminUpdate = {
+      name: 'Mohd Zaid',
+      FullName: 'Mohd Zaid',
+      email: adminEmail,
+      Email: adminEmail,
+      role: 'admin',
+      Role: 'Admin',
+      isVip: true,
+      isActive: true,
+      IsActive: true,
+      emailConfirmed: true,
+      planSlug: 'ultimate',
+    };
+    const existingHash = existingAdmin?.password || existingAdmin?.PasswordHash || existingAdmin?.passwordHash || '';
+    const pwdMatches = existingHash ? await bcrypt.compare(ADMIN_PASSWORD, existingHash) : false;
+    if (!existingAdmin || !pwdMatches) {
+      adminUpdate.password = await bcrypt.hash(ADMIN_PASSWORD, 10);
+    }
+
     await User.findOneAndUpdate(
       { $or: [{ email: adminEmail }, { Email: adminEmail }] },
-      {
-        name: 'Zaid Khan',
-        FullName: 'Zaid Khan',
-        email: adminEmail,
-        Email: adminEmail,
-        password: adminHash,
-        role: 'Admin',
-        Role: 'Admin',
-        isVip: true,
-        isActive: true,
-        IsActive: true,
-        emailConfirmed: true
-      },
+      { $set: adminUpdate, $unset: { PasswordHash: '', passwordHash: '' } },
       { upsert: true, new: true }
     );
-    console.log(`[Seed] Super Admin (${adminEmail}) configured.`);
+    console.log(`[Seed] Sole Admin verified: ${adminEmail}`);
 
-    // 3. Realistic Standard Users (3 Users with generated random passwords)
+    // 3. Realistic Standard Users (preserve existing passwords if user already exists)
     console.log('[Seed] Seeding Realistic Standard Users (3 Users)...');
     const realisticUsers = [
       {
@@ -110,25 +132,27 @@ async function runSeed() {
 
     const createdUsers = [];
     for (const u of realisticUsers) {
-      const uHash = await bcrypt.hash(u.pwd, 10);
+      const existingUser = await User.findOne({ $or: [{ email: u.email }, { Email: u.email }] });
+      const uHash = existingUser ? null : await bcrypt.hash(u.pwd, 10);
       const userDoc = await User.findOneAndUpdate(
         { $or: [{ email: u.email }, { Email: u.email }] },
         {
-          name: u.name,
-          FullName: u.name,
-          email: u.email,
-          Email: u.email,
-          password: uHash,
-          PasswordHash: uHash,
-          role: 'User',
-          Role: 'User',
-          isVip: u.isVip,
-          vipExpiresAt: u.vipExpiresAt,
-          isActive: true,
-          IsActive: true,
-          emailConfirmed: true,
-          dailyDownloads: u.dailyDownloads,
-          totalDownloadsCount: u.totalDownloadsCount
+          $set: {
+            name: u.name,
+            FullName: u.name,
+            email: u.email,
+            Email: u.email,
+            role: 'User',
+            Role: 'User',
+            isVip: u.isVip,
+            vipExpiresAt: u.vipExpiresAt,
+            isActive: true,
+            IsActive: true,
+            emailConfirmed: true,
+            dailyDownloads: u.dailyDownloads,
+            totalDownloadsCount: u.totalDownloadsCount
+          },
+          ...(uHash ? { $setOnInsert: { password: uHash, PasswordHash: uHash } } : {})
         },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );

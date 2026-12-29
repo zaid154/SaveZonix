@@ -430,7 +430,7 @@ export default function FinancialsTab({ settings, setSettings, onSaveSettings })
                 autoComplete="off"
                 value={isEditingKeys ? rzpKeyId : (settings?.razorpayKeyId || '')}
                 onChange={(e) => setRzpKeyId(e.target.value)}
-                placeholder={isEditingKeys ? 'e.g. rzp_test_T3SdtTPSdbsaUg' : '(Not Configured - Using Default .env)'}
+                placeholder={isEditingKeys ? 'e.g. rzp_test_xxxxxxxxxxxxxx' : '(Not Configured - Using Default .env)'}
                 style={{
                   width: '100%',
                   padding: '8px 10px',

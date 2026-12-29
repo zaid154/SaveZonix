@@ -34,7 +34,7 @@ flowchart TD
     subgraph "Cloud Web Stack"
         App -->|Auth / Telemetry| API[Express API - SaveZonix-Web/server]
         Web[React Portal - SaveZonix-Web/client] --> API
-        API --> MongoDB[(MongoDB Atlas)]
+        API --> MongoDB[(MongoDB Atlas - saveZonix)]
         API --> Email[Gmail SMTP / Brevo API]
     end
 ```
@@ -45,6 +45,8 @@ flowchart TD
 
 ```text
 SaveZonix/
+├── .github/workflows/release.yml    # GitHub Actions desktop/web release workflow
+├── .gitignore
 ├── build-installer.bat              # Builds app, bundles extension ZIP & compiles Inno Setup EXE
 ├── sync-logo.bat                    # Syncs brand logo assets across desktop, web & extension
 ├── branding/                        # Shared logo.png & sync-branding.ps1
@@ -59,13 +61,13 @@ SaveZonix/
 │   ├── Extension/                   # Unpacked Chromium Extension (Manifest V3)
 │   ├── Extensions/                  # DI registration & security middleware extensions
 │   ├── Hubs/                        # SignalR download progress hub
-│   ├── Models/                      # Domain & API request/response models
-│   ├── Services/                    # YouTubePlaylistService, PlaylistQueueManager, SQLite history
+│   ├── Models/                      # Domain, playlist & API request/response models
+│   ├── Services/                    # YouTubePlaylistService, PlaylistQueueManager, MongoDbAnalyticsService, Redis, Email & SQLite history
 │   ├── ViewComponents/ & ViewModels/# MVC view components & view models
-│   ├── Views/                       # Razor views (Home, Playlist Studio, Downloads, Admin, Account)
+│   ├── Views/                       # Razor views (Home, Playlist Studio, Downloads, Admin, Account, Cinema, Legal)
 │   ├── wwwroot/                     # Desktop frontend scripts, CSS & synced SaveZonix-Extension.zip
 │   ├── deploy/                      # Dockerfile, docker-compose.yml & render.yaml
-│   ├── scripts/                     # Setup/utility batch scripts (e.g. setup-ffmpeg.bat)
+│   ├── scripts/                     # Setup/utility batch & PowerShell scripts (setup-ffmpeg, build_installer)
 │   └── installer/                   # Inno Setup configuration (installer.iss)
 │
 ├── SaveZonixHost/                   # Windows native messaging host launcher
@@ -73,10 +75,24 @@ SaveZonix/
 │
 └── SaveZonix-Web/                   # Hosted web portal, Electron wrapper & API
     ├── client/                      # React + Vite frontend (includes synced public/SaveZonix-Extension.zip)
-    ├── desktop/                     # Electron desktop wrapper & assets
-    ├── docs/                        # Security & release audit checklists
-    ├── scripts/                     # Extension packaging & PII cleanup scripts
-    └── server/                      # Node.js + Express backend (MediaResolver, FFmpegService, quotas, Prisma)
+    ├── desktop/                     # Electron desktop wrapper, afterPack hook & icons
+    ├── docs/                        # Security, extension audit & release checklists
+    ├── scripts/                     # Extension packaging, EXE builder & PII cleanup scripts
+    ├── .env.example                 # Shared root environment template
+    ├── package.json                 # Workspace & dev scripts (concurrently server + client)
+    └── server/                      # Node.js + Express backend (saveZonix MongoDB DB)
+        ├── config/                  # Environment validation & policy config
+        ├── controllers/             # Download & playlist controllers
+        ├── middleware/              # JWT auth, quotas, rate limiters & security headers
+        ├── models/                  # Mongoose models (User, Plan, Payment, Coupon, AuditLog, UsageLog, etc.)
+        ├── prisma/                  # Prisma schema definitions
+        ├── routes/                  # API routes (auth, downloads, playlist, plans, payment, admin, feedback, contact)
+        ├── seeds/                   # Database & default plan seeders (sole admin via seedDatabase.js)
+        ├── services/                # MediaResolver, FFmpegService, DownloadManager, TurboDownloader, ContentPolicy
+        ├── utils/                   # Signed stream URLs, SSRF guard, ResilientCache, cloud auth bridge
+        ├── server.js                # Express + Socket.IO entrypoint
+        ├── .env.example             # Backend environment template
+        └── test_*.js                # Security controls, plan/limit & logging verification suites
 ```
 
 ---
@@ -120,10 +136,13 @@ Starts locally at `http://localhost:50550`.
 dotnet test SaveZonix.Tests/SaveZonix.Tests.csproj --verbosity normal
 ```
 
-### 3. Run Web Frontend & Backend
+### 3. Configure & Run Web Frontend & Backend (`SaveZonix-Web`)
+Copy `SaveZonix-Web/server/.env.example` to `SaveZonix-Web/server/.env` (set `MONGO_URI` to the `saveZonix` database, `JWT_SECRET`, `OTP_SECRET`, `STREAM_SECRET`, `ADMIN_KEY`, and `CLIENT_URL`).
+
 ```powershell
 # Backend API (http://localhost:5001)
 npm --prefix SaveZonix-Web/server install
+npm --prefix SaveZonix-Web/server run seed    # Seeds plans & sole admin (zaidm1323@gmail.com)
 npm --prefix SaveZonix-Web/server start
 
 # Server verification suite
@@ -134,6 +153,8 @@ npm --prefix SaveZonix-Web/client install
 npm --prefix SaveZonix-Web/client run dev
 npm --prefix SaveZonix-Web/client run build
 ```
+
+> **Admin Account Governance:** Only the single admin account (`zaidm1323@gmail.com`) is seeded inside `SaveZonix-Web/server/seeds/seedDatabase.js`; no admin password is stored in `.env`.
 
 ### 4. Build Windows Setup Installer
 ```cmd

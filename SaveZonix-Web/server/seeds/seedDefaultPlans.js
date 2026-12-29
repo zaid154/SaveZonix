@@ -1,12 +1,9 @@
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
-const crypto = require('crypto');
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
 const Plan = require('../models/Plan');
-const User = require('../models/User');
 const AppConfig = require('../models/AppConfig');
 
 const defaultPlans = [
@@ -96,10 +93,12 @@ const defaultPlans = [
   }
 ];
 
-async function seedPlansAndAdmin() {
-  const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/SaveZonixDb';
-  console.log('[Seed] Connecting to MongoDB...');
-  await mongoose.connect(MONGO_URI);
+async function seedDefaultPlansOnly({ disconnect = true } = {}) {
+  const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/saveZonix';
+  if (mongoose.connection.readyState !== 1) {
+    console.log('[Seed] Connecting to MongoDB...');
+    await mongoose.connect(MONGO_URI);
+  }
 
   // 1. Seed or Upsert Plans
   for (const planData of defaultPlans) {
@@ -112,41 +111,7 @@ async function seedPlansAndAdmin() {
     }
   }
 
-  const freePlan = await Plan.findOne({ slug: 'free' });
-  const ultimatePlan = await Plan.findOne({ slug: 'ultimate' });
-
-  // 2. Seed Superadmin User (configurable via ADMIN_EMAIL / ADMIN_PASSWORD)
-  const adminEmail = (process.env.ADMIN_EMAIL || 'zaidm1323@gmail.com').toLowerCase();
-  const existingAdmin = await User.findOne({ email: adminEmail });
-  if (!existingAdmin) {
-    const rawPassword = (process.env.ADMIN_PASSWORD || '').trim() || crypto.randomBytes(16).toString('hex');
-    if (!process.env.ADMIN_PASSWORD) {
-      console.warn(`[Seed] ADMIN_PASSWORD env missing; generated random bootstrap password for ${adminEmail}.`);
-    }
-    const passwordHash = await bcrypt.hash(rawPassword, 10);
-    await User.create({
-      name: 'Super Admin',
-      email: adminEmail,
-      password: passwordHash,
-      role: 'admin',
-      isVip: true,
-      planId: ultimatePlan?._id || null,
-      planSlug: 'ultimate',
-      isActive: true,
-      customDailyLimit: 999999,
-      customMaxQuality: '4K'
-    });
-    console.log(`[Seed] Seeded Superadmin user: ${adminEmail}`);
-  } else {
-    existingAdmin.role = 'admin';
-    existingAdmin.isVip = true;
-    if (ultimatePlan) existingAdmin.planId = ultimatePlan._id;
-    existingAdmin.planSlug = 'ultimate';
-    await existingAdmin.save();
-    console.log(`[Seed] Superadmin updated: ${adminEmail}`);
-  }
-
-  // 3. Ensure AppConfig exists with new limits
+  // 2. Ensure AppConfig exists with standard limits (admin accounts are seeded exclusively via seedDatabase.js)
   let config = await AppConfig.findOne();
   if (!config) {
     config = await AppConfig.create({
@@ -172,12 +137,14 @@ async function seedPlansAndAdmin() {
   // Ensure Free Plan in database has dailyDownloadLimit = 3
   await Plan.updateOne({ slug: 'free' }, { $set: { dailyDownloadLimit: 3 } });
 
-  console.log('[Seed] Database initialization and default plans seeding complete!');
-  await mongoose.disconnect();
+  console.log('[Seed] Default plans seeding complete!');
+  if (disconnect) {
+    await mongoose.disconnect();
+  }
 }
 
 if (require.main === module) {
-  seedPlansAndAdmin()
+  seedDefaultPlansOnly({ disconnect: true })
     .then(() => process.exit(0))
     .catch((err) => {
       console.error('[Seed] Error:', err);
@@ -185,4 +152,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { seedPlansAndAdmin, defaultPlans };
+module.exports = { seedDefaultPlansOnly, defaultPlans };

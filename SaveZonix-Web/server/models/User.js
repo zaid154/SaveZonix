@@ -167,4 +167,14 @@ const UserSchema = new mongoose.Schema({
 
 UserSchema.index({ isVip: 1, role: 1 });
 
+function stripSecrets(_doc, ret) {
+  delete ret.password;
+  delete ret.PasswordHash;
+  delete ret.passwordHash;
+  return ret;
+}
+
+UserSchema.set('toJSON', { transform: stripSecrets });
+UserSchema.set('toObject', { transform: stripSecrets });
+
 module.exports = mongoose.model('User', UserSchema);

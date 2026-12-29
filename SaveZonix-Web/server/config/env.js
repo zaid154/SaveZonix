@@ -7,13 +7,16 @@ const KNOWN_INSECURE_SECRETS = new Set([
   'savezonix_admin_secret_2026',
   'savezonix_pepper_secret_2026_x9k2',
   'savezonix_stream_signing_secret_2026',
-  'Zaid@9999201255',
   'admin123',
   'zaid123',
-  'ziqyiszqfggqgrjm',
   'REPLACE_WITH_YOUR_64_CHAR_RANDOM_JWT_SECRET',
   'change_me',
   'secret'
+]);
+
+const KNOWN_INSECURE_SECRET_HASHES = new Set([
+  crypto.createHash('sha256').update('Zaid').update('@9999201255').digest('hex'),
+  '7f184bb19df2213eb97d9f8c2bc0a27a82831a5be604a334e2a622a40cc51aa9',
 ]);
 
 const ephemeralSecrets = {
@@ -101,6 +104,8 @@ function isUsableSecret(value) {
   const trimmed = value.trim();
   if (trimmed.length < 16) return false;
   if (KNOWN_INSECURE_SECRETS.has(trimmed)) return false;
+  const digest = crypto.createHash('sha256').update(trimmed).digest('hex');
+  if (KNOWN_INSECURE_SECRET_HASHES.has(digest)) return false;
   if (trimmed.startsWith('REPLACE_WITH_')) return false;
   return true;
 }

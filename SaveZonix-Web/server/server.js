@@ -1,6 +1,7 @@
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const dns = require('node:dns');
 if (process.env.SAVEZONIX_ENV_PATH && fs.existsSync(process.env.SAVEZONIX_ENV_PATH)) {
   require('dotenv').config({ path: process.env.SAVEZONIX_ENV_PATH });
 }
@@ -148,7 +149,10 @@ const io = new Server(server, {
 
 const PORT = process.env.PORT || 5001;
 const HOST = process.env.HOST || '0.0.0.0';
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/SaveZonixDb';
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/saveZonix';
+if (MONGO_URI.startsWith('mongodb+srv://')) {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+}
 
 downloadManager.setSocketIO(io);
 
@@ -428,8 +432,8 @@ if (require.main === module) {
         const count = await Plan.countDocuments();
         if (count === 0) {
           console.log('[SaveZonix Server] Initializing default subscription plans...');
-          const { seedPlansAndAdmin } = require('./seeds/seedDefaultPlans');
-          await seedPlansAndAdmin();
+          const { seedDefaultPlansOnly } = require('./seeds/seedDefaultPlans');
+          await seedDefaultPlansOnly({ disconnect: false });
         } else {
           await Plan.updateOne({ slug: 'free', dailyDownloadLimit: { $in: [2, 5, 10] } }, { $set: { dailyDownloadLimit: 3 } });
         }
