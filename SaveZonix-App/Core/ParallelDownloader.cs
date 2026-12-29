@@ -371,8 +371,8 @@ public class ParallelDownloader : IDisposable
 
         int optimizedConcurrency = GetOptimizedConcurrency(fileUrl, maxConcurrency);
         int activeWorkers = isYouTube
-            ? Math.Clamp(Math.Max(maxConcurrency, 8), 4, Math.Min(32, Math.Max(2, numChunks)))
-            : Math.Clamp(optimizedConcurrency, 2, Math.Min(32, Math.Max(2, numChunks)));
+            ? Math.Clamp(Math.Max(maxConcurrency, 8), 1, Math.Min(32, Math.Max(1, numChunks)))
+            : Math.Clamp(optimizedConcurrency, 1, Math.Min(32, Math.Max(1, numChunks)));
 
         var chunks = new List<SegmentItem>();
         for (int i = 0; i < numChunks; i++)
