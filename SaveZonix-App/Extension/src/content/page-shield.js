@@ -222,10 +222,32 @@
         if (!lastClickedElement) return false;
         const now = Date.now();
         if (now - lastUserInteractionTime > 1500) return false;
-        return Boolean(
+        if (
             lastClickedElement.matches('video, audio, .video-player, #movie_player, .html5-video-player, ytd-player') ||
             lastClickedElement.closest('#player, .video-player, #movie_player, .html5-video-player, ytd-player, .vjs-control-bar, .plyr, .jwplayer')
-        );
+        ) {
+            return true;
+        }
+        // Custom React/Tailwind players (e.g. CinoTV / PixelFlix): check if clicked element overlaps or shares a player container with <video>
+        try {
+            const clickRect = lastClickedElement.getBoundingClientRect ? lastClickedElement.getBoundingClientRect() : null;
+            const videos = document.querySelectorAll('video');
+            for (const v of videos) {
+                const container = v.parentElement;
+                if (container && (container.contains(lastClickedElement) || (container.parentElement && container.parentElement.contains(lastClickedElement)))) {
+                    return true;
+                }
+                if (clickRect) {
+                    const vr = v.getBoundingClientRect();
+                    if (vr.width > 120 && vr.height > 80 &&
+                        clickRect.left <= vr.right && clickRect.right >= vr.left &&
+                        clickRect.top <= vr.bottom && clickRect.bottom >= vr.top) {
+                        return true;
+                    }
+                }
+            }
+        } catch { }
+        return false;
     }
 
     function isClickjackElement(el) {
@@ -460,6 +482,37 @@
         // 5. Authentic user clicks to legitimate external websites proceed normally
         return rawWindowOpen.apply(this, arguments);
     };
+
+    // Intercept programmatic <a target="_blank"> / a.click() popunder redirects
+    const rawAnchorClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+        if (isShieldActive) {
+            const href = String(this.getAttribute('href') || this.href || '').trim();
+            if (href && !isSameOriginUrl(href)) {
+                if (isAdOrSuspiciousUrl(href) || isRecentPlayerClick() || !this.isConnected) {
+                    console.warn('[SaveZonix Shield] 🛡️ Blocked programmatic anchor popunder/redirect:', href);
+                    notifyBlocked('popunder_window_blocked', href.toLowerCase());
+                    return;
+                }
+            }
+        }
+        return rawAnchorClick.apply(this, arguments);
+    };
+
+    // Block external <a target="_blank"> clicks triggered inside/over a video player
+    document.addEventListener('click', (e) => {
+        if (!isShieldActive) return;
+        const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!anchor) return;
+        const href = String(anchor.getAttribute('href') || anchor.href || '').trim();
+        if (!href || isSameOriginUrl(href)) return;
+        if (isAdOrSuspiciousUrl(href) || (anchor.target === '_blank' && isRecentPlayerClick())) {
+            console.warn('[SaveZonix Shield] 🛡️ Blocked external player redirect link:', href);
+            notifyBlocked('popunder_window_blocked', href.toLowerCase());
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+    }, true);
 
     // ─────────────────────────────────────────────────────────────
     // 5. Malicious window.onbeforeunload & Tab-Trap Defuser
