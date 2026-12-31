@@ -1069,9 +1069,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 bindCardActions(video, card, currentSiteName);
 
                 // Probe true stream resolution/size via local desktop engine if missing
-                if (!effectiveResolution && !effectiveQualityLabel && isLocalAppOnline && !isYT && !video.isYouTube && video.url && video.url.startsWith('http') && !analyzedQualityCache.has(video.url)) {
+                if (!effectiveResolution && !effectiveQualityLabel && typeof backendBaseUrl === 'string' && backendBaseUrl && !isYT && !video.isYouTube && video.url && video.url.startsWith('http') && !analyzedQualityCache.has(video.url)) {
                     analyzedQualityCache.set(video.url, { pending: true });
-                    fetch(`${LOCAL_API}/api/analyze`, {
+                    fetch(`${backendBaseUrl}/api/analyze`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ url: video.url })
