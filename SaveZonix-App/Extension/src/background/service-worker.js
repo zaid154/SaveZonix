@@ -560,8 +560,8 @@ async function addDetectedVideo(tabId, videoData) {
         });
     }
 
-    const exists = list.some(item => item.url === videoData.url);
-    if (!exists) {
+    const existingIdx = list.findIndex(item => item.url === videoData.url);
+    if (existingIdx < 0) {
         if (!videoData.title && tabTitles[tabId]) {
             videoData.title = tabTitles[tabId];
         }
@@ -569,6 +569,7 @@ async function addDetectedVideo(tabId, videoData) {
             videoData.thumbnail = tabThumbnails[tabId];
         }
 
+        videoData.detectedAt = Date.now();
         list.push(videoData);
 
         // Sort strictly so full main video stream is ALWAYS candidate 0
@@ -585,6 +586,28 @@ async function addDetectedVideo(tabId, videoData) {
         try {
             chrome.runtime.sendMessage({ action: 'videosUpdated', tabId, videos: list }).catch(() => { });
         } catch { }
+    } else {
+        const cur = list[existingIdx];
+        let changed = false;
+        if (videoData.sizeBytes && (!cur.sizeBytes || videoData.sizeBytes > cur.sizeBytes)) {
+            cur.sizeBytes = videoData.sizeBytes;
+            changed = true;
+        }
+        if (videoData.resolution && !cur.resolution) {
+            cur.resolution = videoData.resolution;
+            changed = true;
+        }
+        if (videoData.qualityLabel && !cur.qualityLabel) {
+            cur.qualityLabel = videoData.qualityLabel;
+            changed = true;
+        }
+        cur.detectedAt = Date.now();
+        if (changed) {
+            await chrome.storage.local.set({ [key]: list });
+            try {
+                chrome.runtime.sendMessage({ action: 'videosUpdated', tabId, videos: list }).catch(() => { });
+            } catch { }
+        }
     }
 }
 
@@ -825,11 +848,25 @@ chrome.webRequest.onHeadersReceived.addListener(
             else if (isPhCdn) platformName = 'Pornhub';
             else if (isXnxxCdn) platformName = 'XNXX';
 
+            let sizeBytes = 0;
+            try {
+                const crHeader = details.responseHeaders.find(h => h.name.toLowerCase() === 'content-range');
+                const clHeader = details.responseHeaders.find(h => h.name.toLowerCase() === 'content-length');
+                if (crHeader && crHeader.value) {
+                    const m = crHeader.value.match(/\/(\d+)\s*$/);
+                    if (m) sizeBytes = parseInt(m[1], 10) || 0;
+                }
+                if (!sizeBytes && clHeader && clHeader.value) {
+                    sizeBytes = parseInt(clHeader.value, 10) || 0;
+                }
+            } catch { }
+
             addDetectedVideo(details.tabId, {
                 url: normalizeInstagramMediaUrl(details.url),
                 domain: domain,
                 format: isHls ? 'HLS' : 'MP4',
                 platform: platformName,
+                sizeBytes: sizeBytes,
                 isYouTube: isYtCdn,
                 isDirectMp4: isInstaCdn || isMp4,
                 isDownloadable: !isYtCdn

@@ -661,25 +661,33 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return v.platform !== 'Instagram' && v.platform !== 'YouTube';
             });
 
-            // Prioritize confirmed media stream URLs (Main feature streams first)
+            // Prioritize highest quality / largest / most recently switched stream (so 4K beats initial 360p)
             if (videos.length > 1) {
-                videos.sort((a, b) => {
-                    const isVideosA = (a.url || '').includes('/videos/');
-                    const isVideosB = (b.url || '').includes('/videos/');
-                    if (isVideosA && !isVideosB) return -1;
-                    if (!isVideosA && isVideosB) return 1;
-
-                    const isM3u8A = (a.url || '').includes('.m3u8') || (a.url || '').includes('/hls/');
-                    const isM3u8B = (b.url || '').includes('.m3u8') || (b.url || '').includes('/hls/');
-                    if (isM3u8A && !isM3u8B) return -1;
-                    if (!isM3u8A && isM3u8B) return 1;
-
-                    const isMp4A = (a.url || '').includes('.mp4');
-                    const isMp4B = (b.url || '').includes('.mp4');
-                    if (isMp4A && !isMp4B) return -1;
-                    if (!isMp4A && isMp4B) return 1;
+                const getResRank = (item) => {
+                    const s = `${item.resolution || ''} ${item.qualityLabel || ''} ${item.url || ''}`.toLowerCase();
+                    if (s.includes('4320') || s.includes('8k')) return 4320;
+                    if (s.includes('2160') || s.includes('4k')) return 2160;
+                    if (s.includes('1440') || s.includes('2k')) return 1440;
+                    if (s.includes('1080')) return 1080;
+                    if (s.includes('720')) return 720;
+                    if (s.includes('480')) return 480;
+                    if (s.includes('360')) return 360;
                     return 0;
-                });
+                };
+                videos = videos.map((v, idx) => ({ v, idx })).sort((aObj, bObj) => {
+                    const a = aObj.v, b = bObj.v;
+                    const rankDiff = getResRank(b) - getResRank(a);
+                    if (rankDiff !== 0) return rankDiff;
+
+                    const sizeDiff = (b.sizeBytes || 0) - (a.sizeBytes || 0);
+                    if (sizeDiff !== 0) return sizeDiff;
+
+                    const timeDiff = (b.detectedAt || 0) - (a.detectedAt || 0);
+                    if (timeDiff !== 0) return timeDiff;
+
+                    return bObj.idx - aObj.idx; // newest stream first
+                }).map(x => x.v);
+
                 const withValidUrl = videos.find(v => v.url && ((v.url.includes('/videos/') && v.url.includes('.m3u8')) || v.url.includes('.m3u8') || v.url.includes('/hls/') || v.url.includes('.mp4'))) || videos.find(v => v.url && v.url.startsWith('http'));
                 videos = withValidUrl ? [withValidUrl] : [videos[0]];
             }

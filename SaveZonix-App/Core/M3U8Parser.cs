@@ -504,12 +504,15 @@ public class M3U8Parser
             string ffprobePath = SaveZonix.Core.MediaHelper.GetFfprobePath();
             var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
             string refHeader = referers.FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? $"{mediaUri.Scheme}://{mediaUri.Authority}/";
+            string originHeader = Uri.TryCreate(refHeader, UriKind.Absolute, out var rUri)
+                ? $"{rUri.Scheme}://{rUri.Host}"
+                : $"{mediaUri.Scheme}://{mediaUri.Authority}";
 
             var args = new[]
             {
                 "-v", "error",
-                "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                "-headers", $"Referer: {refHeader}\r\n",
+                "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                "-headers", $"Referer: {refHeader}\r\nOrigin: {originHeader}\r\n",
                 "-select_streams", "v:0",
                 "-show_entries", "stream=width,height",
                 "-of", "csv=p=0:s=x",
@@ -517,7 +520,7 @@ public class M3U8Parser
             };
 
             var (ok, _, stdout, _, _) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
-                ffprobePath, args, TimeSpan.FromMilliseconds(3500), ct);
+                ffprobePath, args, TimeSpan.FromMilliseconds(5000), ct);
 
             if (ok && !string.IsNullOrWhiteSpace(stdout))
             {
