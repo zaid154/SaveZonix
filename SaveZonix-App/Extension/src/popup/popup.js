@@ -958,11 +958,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 else qualityLabel = `${effectiveResolution} (${fmtTag})`;
             }
             qualityLabel = sanitizeStar(qualityLabel);
+
+            const isAlreadyDownloaded = Array.isArray(completedListItems) && completedListItems.some(c => (c.url && c.url === video.url) || c.id === video.id);
             const resBadgeText = isAlreadyDownloaded
                 ? 'Downloaded'
                 : (formatResBadge(effectiveResolution || effectiveQualityLabel) || (isDownloadPossible ? 'Ready' : 'Stream'));
-
-            const isAlreadyDownloaded = Array.isArray(completedListItems) && completedListItems.some(c => (c.url && c.url === video.url) || c.id === video.id);
 
             let buttonLabel = (currentSiteName === 'YouTube' || video.isYouTube)
                 ? 'Download YouTube Video'
