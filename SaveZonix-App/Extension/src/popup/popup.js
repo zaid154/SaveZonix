@@ -929,15 +929,38 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const isDownloadPossible = true;
 
+            const analyzedQualityCache = window.__szAnalyzedQualityCache || (window.__szAnalyzedQualityCache = new Map());
             let qualityLabel = 'Best Quality (Auto)';
+            const formatResBadge = (raw) => {
+                const s = String(raw || '').trim();
+                if (!s) return '';
+                const m = s.match(/(4320p|2160p|1440p|1080p|720p|480p|360p|240p|4K|8K)/i);
+                return m ? m[1].toUpperCase().replace('P', 'p') : s;
+            };
+            const cachedProbe = video.url ? analyzedQualityCache.get(video.url) : null;
+            const effectiveResolution = cachedProbe?.resolution || video.resolution || '';
+            const effectiveQualityLabel = cachedProbe?.qualityLabel || video.qualityLabel || '';
+
             if (currentSiteName === 'Instagram') {
-                qualityLabel = video.resolution ? `Original MP4 (${video.resolution})` : 'Original Quality (MP4)';
+                qualityLabel = effectiveResolution ? `Original MP4 (${effectiveResolution})` : 'Original Quality (MP4)';
             } else if (currentSiteName === 'YouTube') {
-                qualityLabel = video.qualityLabel || (video.resolution ? `${video.resolution} HD (MP4)` : '1080p Full HD (MP4)');
-            } else if (video.qualityLabel) {
-                qualityLabel = video.qualityLabel;
+                qualityLabel = effectiveQualityLabel || (effectiveResolution ? `${effectiveResolution} HD (MP4)` : '1080p Full HD (MP4)');
+            } else if (effectiveQualityLabel) {
+                qualityLabel = effectiveQualityLabel;
+            } else if (effectiveResolution) {
+                const fmtTag = video.format || 'MP4';
+                const rUp = effectiveResolution.toLowerCase();
+                if (rUp.includes('2160') || rUp.includes('4k')) qualityLabel = `2160p 4K Ultra HD (${fmtTag})`;
+                else if (rUp.includes('1440') || rUp.includes('2k')) qualityLabel = `1440p 2K QHD (${fmtTag})`;
+                else if (rUp.includes('1080')) qualityLabel = `1080p Full HD (${fmtTag})`;
+                else if (rUp.includes('720')) qualityLabel = `720p HD (${fmtTag})`;
+                else if (rUp.includes('480')) qualityLabel = `480p SD (${fmtTag})`;
+                else qualityLabel = `${effectiveResolution} (${fmtTag})`;
             }
             qualityLabel = sanitizeStar(qualityLabel);
+            const resBadgeText = isAlreadyDownloaded
+                ? 'Downloaded'
+                : (formatResBadge(effectiveResolution || effectiveQualityLabel) || (isDownloadPossible ? 'Ready' : 'Stream'));
 
             const isAlreadyDownloaded = Array.isArray(completedListItems) && completedListItems.some(c => (c.url && c.url === video.url) || c.id === video.id);
 
@@ -1017,8 +1040,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                             <div class="show-title-text" id="title_${safeId}">${escapeHtml(currentShow)}</div>
                             <div class="show-subtitle-text" id="sub_${safeId}">${escapeHtml(currentSub)}</div>
                             <div class="meta-badges-row">
-                                <span class="badge-tag" id="res_tag_${safeId}">${escapeHtml(sanitizeStar(isAlreadyDownloaded ? 'Downloaded' : (isDownloadPossible ? 'Ready' : 'Stream')))}</span>
-                                <span class="badge-tag badge-size" id="size_tag_${safeId}"></span>
+                                <span class="badge-tag" id="res_tag_${safeId}">${escapeHtml(sanitizeStar(resBadgeText))}</span>
+                                <span class="badge-tag badge-size" id="size_tag_${safeId}">${escapeHtml(cachedProbe?.sizeText || '')}</span>
                                 <span class="badge-tag">${escapeHtml((ytDetails && ytDetails.hasPlaylist) ? 'YouTube Mix' : currentSiteName)}</span>
                             </div>
                         </div>
@@ -1044,19 +1067,55 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 videoList.appendChild(card);
                 bindCardActions(video, card, currentSiteName);
+
+                // Probe true stream resolution/size via local desktop engine if missing
+                if (!effectiveResolution && !effectiveQualityLabel && isLocalAppOnline && !isYT && !video.isYouTube && video.url && video.url.startsWith('http') && !analyzedQualityCache.has(video.url)) {
+                    analyzedQualityCache.set(video.url, { pending: true });
+                    fetch(`${LOCAL_API}/api/analyze`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ url: video.url })
+                    })
+                    .then(r => r.ok ? r.json() : null)
+                    .then(data => {
+                        if (!data || !data.success || !Array.isArray(data.qualities) || data.qualities.length === 0) return;
+                        const topQ = data.qualities[0];
+                        const qLabel = topQ.resolution || topQ.displayName || '';
+                        const sizeText = topQ.formattedEstimatedSize || '';
+                        analyzedQualityCache.set(video.url, { resolution: qLabel, qualityLabel: qLabel, sizeText });
+                        const qualEl = document.getElementById(`qual_${video.id}`);
+                        const resEl = document.getElementById(`res_tag_${video.id}`);
+                        const sizeEl = document.getElementById(`size_tag_${video.id}`);
+                        if (qualEl && qualEl.options[0] && qLabel) {
+                            qualEl.options[0].textContent = sanitizeStar(qLabel);
+                        }
+                        if (resEl && qLabel) {
+                            const shortRes = formatResBadge(qLabel);
+                            if (shortRes) resEl.textContent = shortRes;
+                        }
+                        if (sizeEl && sizeText) {
+                            sizeEl.textContent = sizeText;
+                        }
+                    })
+                    .catch(() => { });
+                }
             } else {
                 const titleEl = card.querySelector(`#title_${video.id}`);
                 const subEl = card.querySelector(`#sub_${video.id}`);
                 const filePrevEl = card.querySelector(`#file_prev_${video.id}`);
                 const thumbBox = card.querySelector(`#thumb_box_${video.id}`);
                 const resTag = card.querySelector(`#res_tag_${video.id}`);
+                const qualEl = card.querySelector(`#qual_${video.id}`);
 
                 if (titleEl && titleEl.textContent !== currentShow) titleEl.textContent = currentShow;
                 if (subEl && subEl.textContent !== currentSub) subEl.textContent = currentSub;
                 if (filePrevEl && filePrevEl.textContent !== safeFileName) filePrevEl.textContent = safeFileName;
 
-                if (isAlreadyDownloaded && resTag && resTag.textContent !== 'Downloaded') {
-                    resTag.textContent = 'Downloaded';
+                if (resTag && resTag.textContent !== resBadgeText) {
+                    resTag.textContent = resBadgeText;
+                }
+                if (qualEl && qualEl.options[0] && qualityLabel && qualEl.options[0].textContent === 'Best Quality (Auto)' && qualityLabel !== 'Best Quality (Auto)') {
+                    qualEl.options[0].textContent = qualityLabel;
                 }
 
                 if (thumbBox && thumbUrl && !thumbUrl.includes('data:image/svg+xml') && !thumbBox.querySelector('.thumb-image')) {

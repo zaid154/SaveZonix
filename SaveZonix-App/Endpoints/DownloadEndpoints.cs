@@ -941,7 +941,14 @@ public static class DownloadEndpoints
                         bool requiresAudio = targetExt == ".mp4" && (!string.IsNullOrWhiteSpace(effectiveAudioUrl) || platform.Contains("Instagram", StringComparison.OrdinalIgnoreCase));
                         finalValidation = await MediaValidator.ValidateMediaFileAsync(tempMergedFile, req.DurationSeconds, targetExt.TrimStart('.'), requiresAudio, effectiveExpectedResolution);
 
-                        if (finalValidation.IsValid) break;
+                        if (finalValidation.IsValid)
+                        {
+                            if (finalValidation.Height > 0)
+                            {
+                                state.Quality = MediaHelper.FormatDatabaseResolutionLabel(finalValidation.Height, finalValidation.Resolution);
+                            }
+                            break;
+                        }
                         if (currentAttempt <= maxValidationRetries)
                         {
                             CleanupTempForRetry(tempDirectory, tempMergedFile);

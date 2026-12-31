@@ -703,8 +703,8 @@ function renderVideoQualities() {
         const isDirect = streamData?.isDirectMediaFile === true;
         const opt = document.createElement('option');
         opt.value = streamUrlInput.value.trim();
-        opt.textContent = isDirect ? '1080p Full HD (Direct File)' : (streamData?.isLiveStream ? '🔴 Live Stream (Adaptive)' : 'Original Quality (HLS Stream)');
-        opt.dataset.res = '1080p';
+        opt.textContent = isDirect ? 'Original Quality (Direct File)' : (streamData?.isLiveStream ? '🔴 Live Stream (Adaptive)' : 'Original Quality (HLS Stream)');
+        opt.dataset.res = isDirect ? 'Original' : 'Auto';
         opt.dataset.estSize = '';
         opt.dataset.estBytes = 0;
         opt.dataset.isDirect = isDirect ? '1' : '0';
@@ -1229,6 +1229,9 @@ function startPollingProgress(taskId, fileName, userMaxThreads) {
             const activeConn = state.activeThreads || userMaxThreads || 256;
             metricWorkers.textContent = `${activeConn} Workers`;
             activeThreadsBadge.textContent = `${activeConn} Active Workers`;
+            if (activeQualityBadge && state.quality) {
+                activeQualityBadge.textContent = state.quality;
+            }
             metricMaxThreadsSub.textContent = `Max: ${userMaxThreads || 256} Concurrency`;
 
             // 5. ETA (Instant Live Countdown)

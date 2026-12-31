@@ -182,7 +182,12 @@
             } catch { }
 
             // 2. Check DOM Video Elements for direct media sources & Hls.js instances
+            let bestDomRes = '';
             document.querySelectorAll('video').forEach((video) => {
+                const vh = video.videoHeight || 0;
+                const domRes = vh >= 2160 ? '2160p' : (vh >= 1440 ? '1440p' : (vh >= 1080 ? '1080p' : (vh >= 720 ? '720p' : (vh >= 480 ? '480p' : (vh > 0 ? `${vh}p` : '')))));
+                if (domRes && !bestDomRes) bestDomRes = domRes;
+
                 const src = video.currentSrc || video.src || video.querySelector('source')?.src;
                 let durationStr = '';
                 if (video.duration && !isNaN(video.duration) && video.duration !== Infinity) {
@@ -223,6 +228,7 @@
                             duration: durationStr,
                             thumbnail: meta.thumbnail,
                             format: isHls ? 'HLS' : (src.includes('.mpd') ? 'DASH' : 'MP4'),
+                            resolution: domRes || bestDomRes || '',
                             platform: meta.platform || 'Stream',
                             isDownloadable: true
                         });
@@ -242,6 +248,7 @@
                             duration: '',
                             thumbnail: meta.thumbnail,
                             format: isHls ? 'HLS' : (url.includes('.mpd') ? 'DASH' : 'MP4'),
+                            resolution: bestDomRes || '',
                             platform: meta.platform || 'Stream',
                             isDownloadable: true
                         });

@@ -159,10 +159,13 @@ public class M3U8Parser
                     }
 
                     bool isM3u8Url = detectedMasterUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+                    string detectedResLabel = isM3u8Url
+                        ? "Original Quality (HLS Stream)"
+                        : await ProbeDirectStreamResolutionAsync(detectedMasterUrl, cancellationToken);
                     result.IsDirectMediaFile = !isM3u8Url && (detectedMasterUrl.Contains(".mp4") || detectedMasterUrl.Contains(".webm"));
                     result.Qualities.Add(new StreamQuality
                     {
-                        Resolution = isM3u8Url ? "1080p Full HD (HLS Stream)" : "1080p Full HD (Direct Stream)",
+                        Resolution = detectedResLabel,
                         Url = detectedMasterUrl,
                         IsDirectFile = result.IsDirectMediaFile,
                         DurationSeconds = result.DurationSeconds,
@@ -274,9 +277,10 @@ public class M3U8Parser
         else
         {
             result.IsDirectMediaFile = true;
+            string probedRes = await ProbeDirectStreamResolutionAsync(url, cancellationToken);
             result.Qualities.Add(new StreamQuality
             {
-                Resolution = "1080p Full HD",
+                Resolution = probedRes,
                 Url = url,
                 IsDirectFile = true
             });
@@ -453,11 +457,13 @@ public class M3U8Parser
             ? (long)((length * 8.0) / result.DurationSeconds)
             : ((length > 0) ? (long)((length * 8.0) / 1800.0) : 0);
 
+        string probedResolutionLabel = await ProbeDirectStreamResolutionAsync(url, ct);
+
         result.Qualities = new List<StreamQuality>
         {
             new StreamQuality
             {
-                Resolution = "1080p Full HD (Direct Stream)",
+                Resolution = probedResolutionLabel,
                 Url = url,
                 DirectContentLengthBytes = length,
                 DurationSeconds = result.DurationSeconds,
@@ -467,6 +473,70 @@ public class M3U8Parser
         };
 
         return result;
+    }
+
+    private static async Task<string> ProbeDirectStreamResolutionAsync(string url, CancellationToken ct)
+    {
+        // 1. Fast URL/filename resolution hint check
+        var urlHint = Regex.Match(url, @"(?:^|[^0-9])(4320p|2160p|1440p|1080p|720p|480p|360p|240p|4k|8k)(?:[^0-9a-z]|$)", RegexOptions.IgnoreCase);
+        if (urlHint.Success)
+        {
+            string h = urlHint.Groups[1].Value.ToLowerInvariant();
+            if (h is "4320p" or "8k") return "4320p 8K Ultra HD (Direct Stream)";
+            if (h is "2160p" or "4k") return "2160p 4K Ultra HD (Direct Stream)";
+            if (h == "1440p") return "1440p 2K QHD (Direct Stream)";
+            if (h == "1080p") return "1080p Full HD (Direct Stream)";
+            if (h == "720p") return "720p HD (Direct Stream)";
+            if (h == "480p") return "480p SD (Direct Stream)";
+            if (h == "360p") return "360p SD (Direct Stream)";
+            if (h == "240p") return "240p (Direct Stream)";
+        }
+
+        // 2. Fast FFprobe stream header probe (max 3.5s)
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var mediaUri) ||
+                !StreamSecurityHelper.IsSafePublicDownloadUrl(url, out _, allowBareYouTubeId: false))
+            {
+                return "Original Quality (Direct Stream)";
+            }
+
+            string ffprobePath = SaveZonix.Core.MediaHelper.GetFfprobePath();
+            var referers = StreamSecurityHelper.GetCandidateReferers(mediaUri);
+            string refHeader = referers.FirstOrDefault(r => !string.IsNullOrEmpty(r)) ?? $"{mediaUri.Scheme}://{mediaUri.Authority}/";
+
+            var args = new[]
+            {
+                "-v", "error",
+                "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                "-headers", $"Referer: {refHeader}\r\n",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height",
+                "-of", "csv=p=0:s=x",
+                mediaUri.AbsoluteUri
+            };
+
+            var (ok, _, stdout, _, _) = await SaveZonix.Core.MediaHelper.RunProcessAsync(
+                ffprobePath, args, TimeSpan.FromMilliseconds(3500), ct);
+
+            if (ok && !string.IsNullOrWhiteSpace(stdout))
+            {
+                var dimMatch = Regex.Match(stdout.Trim(), @"(\d{2,5})x(\d{2,5})");
+                if (dimMatch.Success && int.TryParse(dimMatch.Groups[2].Value, out int height) && height > 0)
+                {
+                    if (height >= 4320) return "4320p 8K Ultra HD (Direct Stream)";
+                    if (height >= 2160) return "2160p 4K Ultra HD (Direct Stream)";
+                    if (height >= 1440) return "1440p 2K QHD (Direct Stream)";
+                    if (height >= 1080) return "1080p Full HD (Direct Stream)";
+                    if (height >= 720) return "720p HD (Direct Stream)";
+                    if (height >= 480) return "480p SD (Direct Stream)";
+                    return $"{height}p (Direct Stream)";
+                }
+            }
+        }
+        catch { }
+
+        return "Original Quality (Direct Stream)";
     }
 
     internal void ExtractMetadataFromHtml(string html, StreamAnalysisResult result)
